@@ -1,0 +1,96 @@
+//! Force systems: everything that pushes on bodies.
+//!
+//! A system is a set of *terms*. Each term acts on at most three bodies and
+//! is a pure function of their states (plus history the system holds, which
+//! changes only in [`ForceSystem::commit`] after a step is accepted). Terms
+//! are written once, generic over [`Real`]; the solver evaluates them with
+//! dual numbers to get the exact Jacobian. The [`forward_terms!`] macro wires
+//! a generic `term` method to the object-safe trait methods.
+
+use crate::body::{BodyId, BodyState, Wrench};
+use crate::math::Dual;
+use core::any::Any;
+
+/// Read-only context available while evaluating terms.
+#[derive(Clone, Copy, Debug)]
+pub struct EvalCtx {
+    /// Time at the end of the step being solved.
+    pub t: f64,
+    /// Step size.
+    pub h: f64,
+}
+
+/// The bodies a term acts on (one to three).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TermBodies {
+    ids: [BodyId; 3],
+    n: u8,
+}
+
+impl TermBodies {
+    pub fn one(a: BodyId) -> Self {
+        Self { ids: [a, a, a], n: 1 }
+    }
+    pub fn two(a: BodyId, b: BodyId) -> Self {
+        assert_ne!(a, b, "a term may not act twice on one body");
+        Self { ids: [a, b, b], n: 2 }
+    }
+    pub fn three(a: BodyId, b: BodyId, c: BodyId) -> Self {
+        assert!(a != b && b != c && a != c, "a term may not act twice on one body");
+        Self { ids: [a, b, c], n: 3 }
+    }
+    pub fn as_slice(&self) -> &[BodyId] {
+        &self.ids[..self.n as usize]
+    }
+}
+
+pub trait ForceSystem: Any {
+    fn name(&self) -> &str;
+    fn term_count(&self) -> usize;
+    fn term_bodies(&self, i: usize) -> TermBodies;
+
+    /// Wrench on each of the term's bodies, in the order of `term_bodies`.
+    fn eval_f64(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<f64>], out: &mut [Wrench<f64>]);
+    fn eval_d6(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<Dual<6>>], out: &mut [Wrench<Dual<6>>]);
+    fn eval_d12(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<Dual<12>>], out: &mut [Wrench<Dual<12>>]);
+    fn eval_d18(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<Dual<18>>], out: &mut [Wrench<Dual<18>>]);
+
+    /// Called once per accepted step with the final states of all bodies
+    /// (indexed by `BodyId`). History-dependent systems update here.
+    fn commit(&mut self, _ctx: &EvalCtx, _states: &[BodyState<f64>]) {}
+
+    /// Stored (elastic) energy, for energy-balance checks. Zero by default.
+    fn potential_energy(&self, _states: &[BodyState<f64>]) -> f64 {
+        0.0
+    }
+
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+/// Implements the evaluation methods of [`ForceSystem`] by forwarding to an
+/// inherent generic method
+/// `fn term<T: Real>(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>])`.
+#[macro_export]
+macro_rules! forward_terms {
+    () => {
+        fn eval_f64(&self, i: usize, ctx: &$crate::system::EvalCtx, s: &[$crate::body::BodyState<f64>], out: &mut [$crate::body::Wrench<f64>]) {
+            self.term(i, ctx, s, out)
+        }
+        fn eval_d6(&self, i: usize, ctx: &$crate::system::EvalCtx, s: &[$crate::body::BodyState<$crate::math::Dual<6>>], out: &mut [$crate::body::Wrench<$crate::math::Dual<6>>]) {
+            self.term(i, ctx, s, out)
+        }
+        fn eval_d12(&self, i: usize, ctx: &$crate::system::EvalCtx, s: &[$crate::body::BodyState<$crate::math::Dual<12>>], out: &mut [$crate::body::Wrench<$crate::math::Dual<12>>]) {
+            self.term(i, ctx, s, out)
+        }
+        fn eval_d18(&self, i: usize, ctx: &$crate::system::EvalCtx, s: &[$crate::body::BodyState<$crate::math::Dual<18>>], out: &mut [$crate::body::Wrench<$crate::math::Dual<18>>]) {
+            self.term(i, ctx, s, out)
+        }
+        fn as_any(&self) -> &dyn core::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
+            self
+        }
+    };
+}

@@ -1,0 +1,29 @@
+# Determinism: native and wasm builds must be bit-identical. Platform libm
+# implementations of transcendental functions differ in the last bits, so the
+# core uses the pure-Rust `libm` crate through `edge_core::math::det` only.
+disallowed-methods = [
+  { path = "f64::sin", reason = "use math::det::sin (deterministic across targets)" },
+  { path = "f64::cos", reason = "use math::det::cos" },
+  { path = "f64::tan", reason = "use math::det::tan" },
+  { path = "f64::asin", reason = "use math::det::asin" },
+  { path = "f64::acos", reason = "use math::det::acos" },
+  { path = "f64::atan", reason = "use math::det::atan" },
+  { path = "f64::atan2", reason = "use math::det::atan2" },
+  { path = "f64::sin_cos", reason = "use math::det::sin/cos" },
+  { path = "f64::exp", reason = "use math::det::exp" },
+  { path = "f64::exp2", reason = "use math::det::exp" },
+  { path = "f64::exp_m1", reason = "use math::det" },
+  { path = "f64::ln", reason = "use math::det::ln" },
+  { path = "f64::log", reason = "use math::det::ln" },
+  { path = "f64::log2", reason = "use math::det::ln" },
+  { path = "f64::log10", reason = "use math::det::ln" },
+  { path = "f64::ln_1p", reason = "use math::det" },
+  { path = "f64::powf", reason = "use math::det::pow" },
+  { path = "f64::powi", reason = "use explicit multiplication or math::det::pow" },
+  { path = "f64::hypot", reason = "use sqrt of sum of squares" },
+  { path = "f64::cbrt", reason = "use math::det::cbrt" },
+  { path = "f64::sinh", reason = "use math::det" },
+  { path = "f64::cosh", reason = "use math::det" },
+  { path = "f64::tanh", reason = "use math::det::tanh" },
+  { path = "f64::mul_add", reason = "fused multiply-add availability differs between targets" },
+]

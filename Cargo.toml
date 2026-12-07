@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["core", "bench", "wasm"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+# Pure-Rust math library: identical results on native and wasm32.
+libm = "0.2"
+edge-core = { path = "core" }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "thin"
+
+[profile.dev]
+opt-level = 1
+
+[workspace.lints.clippy]
+# Index loops are the clearest form for small dense numeric kernels.
+needless_range_loop = "allow"

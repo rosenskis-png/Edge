@@ -1,0 +1,15 @@
+[package]
+name = "edge-wasm"
+description = "C-ABI WebAssembly exports of the Edge physics core for the dev viewer."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+edge-core.workspace = true
+
+[lints]
+workspace = true

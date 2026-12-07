@@ -1,0 +1,45 @@
+# Documented constants
+
+Every number the physics reads appears here with its source and status.
+- **sourced:** taken from a cited measurement or standard reference.
+- **estimate:** derived from first principles or typical published values, with the reasoning given.
+- **provisional:** a placeholder that needs a better source before Milestone 1 sign-off.
+
+Tuning these toward an outcome is forbidden (README principles). They change only when the source changes.
+
+## Materials and geometry (core/src/ski)
+| Constant | Value | Status | Source / reasoning |
+|---|---|---|---|
+| E_steel | 200 GPa | sourced | Standard value for carbon/stainless steel |
+| ρ_steel | 7850 kg/m³ | sourced | Standard value |
+| κ (shear correction, rectangle) | 5/6 | sourced | Timoshenko beam theory |
+| Torsion constant | J = wt³/3·(1 − 0.63 t/w) | sourced | Roark, thin rectangle |
+| `e_flex` | 8–10.5 GPa | estimate | Effective flexural modulus of a wood/glass laminate section. Chosen so underfoot EI lands at 200–480 N·m², the range of published ski flex-distribution measurements. |
+| `g_torsion` | 1.1–1.6 GPa | estimate | Effective laminate shear modulus. First free-free torsion lands at 67–132 Hz. Needs a sourced torsional-stiffness distribution. |
+| `g_core` | 80 MPa | estimate | Transverse shear modulus of a poplar/ash core. Only affects shear flexibility, which is small. |
+| `section_density` | 800 kg/m³ | estimate | Average density of a wood-core laminate section. Gives 1.7–2.1 kg ski mass without binding, the range of manufacturer specs. |
+| `edge_base_mass` | 0.15 kg/m | estimate | Steel edges (2 × 4 mm² × 7850 kg/m³ = 0.063 kg/m) plus a 1.3 mm sintered base (about 0.09 kg/m). |
+| `steel_edge_area` | 4 mm² per edge | estimate | Typical 2 × 2 mm edge profile |
+| `binding_mass` | 1.1 kg (race 1.4 kg) per ski | estimate | Manufacturer specs for alpine bindings. The race plate is separate (0.6 kg). |
+| Plate `ei_add` | 80–90 N·m² | provisional | Race-plate bending stiffness. Needs a sourced measurement. |
+| `loss_factor` | 0.025–0.04 | estimate | Damping ratio ζ = η/2 ≈ 1.2–2 % of the first bending mode, the range reported for alpine skis in vibration studies. Needs a citation. |
+| `sidecut_transition` | 0.3 | provisional | Fraction of the waist-to-widest distance over which the edge turns parallel. Geometric design choice, never fitted to an outcome. |
+| Camber shape | c·sin²(π ξ) | estimate | C¹ camber with zero slope at the contact points. The exact unloaded shape barely matters; smoothness does. |
+
+## Damping model
+- **Structural damping is stiffness-proportional per deformation family:** c = β k, with β = η/ω₁.
+  - ω₁ is the first free-free mode of that family (flap, edge, torsion, axial), estimated by a Rayleigh quotient on the continuous profile.
+  - Shear damping uses the β of the matching bending plane.
+  - The bench confirms ζ = η/2 at the first bending mode (measured 1.506 % vs 1.5 %).
+- **Approximation, recorded:**
+  - Real laminate damping is closer to hysteretic, roughly frequency-independent ζ.
+  - Stiffness-proportional damping over-damps higher modes in proportion to frequency: ζ = η/2 · ω/ω₁.
+  - Revisit if the Milestone 1 chatter behaviour depends on it.
+
+## Solver
+| Constant | Value | Status | Notes |
+|---|---|---|---|
+| Step h | 1 ms (bench default) | provisional | Set by the convergence gate. See docs/decisions/0001-solver.md for BDF2 dispersion. |
+| Newton iterations | 1 | provisional | Set by the convergence gate |
+| `element_length` / `max_turn` | 0.09 m / 0.08 rad | accepted | Structural error ≤ 0.25 % vs the continuum (bench) |
+| `station_spacing` | 0.04 m | provisional | Set by the contact convergence gate |

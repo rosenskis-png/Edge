@@ -1,0 +1,12 @@
+[package]
+name = "edge-core"
+description = "Edge physics core: flexible skis, layered snow with memory, coupled implicit solver."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+libm.workspace = true
+
+[lints]
+workspace = true
