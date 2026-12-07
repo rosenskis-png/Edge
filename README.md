@@ -33,10 +33,30 @@ Replace each piece of the soapbox car with the real thing:
 
 Racing simulators spend most of their compute on four tyre contact patches. Edge spends it on two skis and the half-metre of snow under them. The rest of the mountain is static geometry.
 
+## The fantasy: you are one of the best skiers in the world
+
+This is not "real skiing for a beginner". It is **real skis on real snow, ridden by one of the world's best freeriders — maybe even subtly superhuman.** You should be charging a 50° face and hucking cliffs, not micro-adjusting your weight and falling on greens.
+
+- **High floor.**
+  - The rider you control is a pro. They hold their balance, absorb what the terrain throws at them and recover from small mistakes on their own.
+  - Imprecise thumbs must not cause falls.
+- **Room for skill.**
+  - The player's skill is in line choice, timing and how hard they commit the edge. It's in reading the snow, managing speed, and pops, spins and landings.
+  - Good inputs ski faster, cleaner and bigger than sloppy ones.
+- **Real consequences for real mistakes.**
+  - Falls come from big errors: overcommitting beyond what the snow can hold, landing badly, rocks, a crud hit at speed while in the back seat.
+  - When you go down it's physical: the occasional spectacular ragdoll or tomahawk (a cartwheeling, tumbling crash).
+
+**Forgiveness lives in the rider, never in the snow or the skis.** The pilot is elite, while the skis and snow stay real.
+- The rider's strength, reflex speed, balance recovery, landing absorption and binding retention can be tuned toward elite, or a clearly listed step beyond.
+- No grip multipliers, no "magnetic" edges, no stabilising forces, no air-steering torques. Every superhuman setting is written down in the [list of unreal elements](#list-of-unreal-elements) with its value.
+
 ## What it should feel like
 
 These are the acceptance targets. They are moments an arcade model cannot produce. Each must come out of the physics, never be scripted.
 
+- **Charging a 50° face.** Big, fast, committed turns where the snow, not the game, decides how much you can get away with.
+- **Hucking a cliff.** You set up the takeoff, pop, rotate using only your body and the momentum you took off with, and stomp the landing. Or you get it wrong, in the most entertaining way.
 - **Firm morning corduroy.** The ski bends, locks into the arc and loads you up, then springs you into the next turn.
 - **A shaded ice patch mid-turn.** The sound turns to a scrape, the edge chatters, and you have to soften.
 - **Dropping into a powder bowl.** Your speed settles on its own and the skis rise and plane. Sit back and the tips come up; lean too far forward and they dive.
@@ -55,11 +75,11 @@ The terrain and atmosphere to aim for: Telluride, Aspen Highlands, Crested Butte
 These decide every argument. Any change that conflicts with them is wrong, even if it makes the game look better sooner.
 
 1. **The physics is never bent.** Every external force on the skier comes from contact with snow, terrain or objects. There are no assists, no steering forces, no correction torques and no outcome-specific terms.
-2. **Compromises live only in the interface.** A real skier's nervous system cannot be squeezed through a controller, so the link between the player and the simulated body has to be designed. Any unrealistic part must pass one test: *could a real expert's nervous system do exactly this, with the information it actually has?*
+2. **Compromises live only in the interface.** A real skier's nervous system cannot be squeezed through a controller, so the link between the player and the simulated body has to be designed. Any unrealistic part must pass one test: *could a world-class skier's body and nervous system do exactly this, with the information it actually has?* If not, it must be a clearly bounded step beyond, written down in the list of unreal elements.
 3. **Split control by speed.**
-   - **The player is the conscious skier.** They make the slow, vision-based decisions: line choice, when to start a turn, how hard to commit the edge, fore/aft pressure, and anticipating pops and absorptions.
-   - **The rider model is the trained nervous system.** It runs the fast loops: tracking the lean the player asked for, reflex absorption, ankle stiffness, catching slips.
-   - Reaction times, strength and senses are all human-limited, so the rider can fail.
+   - **The player is the conscious skier.** They make the slow, vision-based decisions: line choice, when to start a turn, how hard to commit the edge, fore/aft intent, and anticipating pops, absorptions and rotations. The player never has to micro-balance.
+   - **The rider model is the trained nervous system of a pro.** It runs the fast loops: tracking the lean the player asked for, reflex absorption, ankle stiffness, catching slips, recovering from small mistakes.
+   - Reaction times, strength and senses are elite and explicitly bounded, not unlimited, so the rider can still fail.
 4. **Control the body, not the path.** Inputs are body movements: tip, pressure, extend, rotate. There is never a heading, a turn radius or an edge-angle target. The rider's goal is "carry out the commanded movement without falling", not "stay balanced". Moving across the skis into a new turn is a deliberate imbalance, so a controller that always balances takes over turn transitions and you're driving again.
 5. **Put fidelity where it's felt.** Resolution goes to the ski–snow contact and the body. Everything the player cannot feel is simplified without guilt.
 6. **Feel is perceived, not simulated.** If the player can't perceive the realism, it is indistinguishable from randomness. The camera, sound and visuals are driven by the physics and are part of the core, not polish.
@@ -77,7 +97,11 @@ These decide every argument. Any change that conflicts with them is wrong, even 
 
 - **Final target:** a desktop PC (RTX 5080 class) played with a PS5 DualSense controller.
 - **Development:** done from a phone until the game nears completion. Every build produces a URL that runs in a phone browser, and headless tests run in the cloud.
-- **The gamepad is the reference controller from day one.** The DualSense pairs with phones over Bluetooth and works through the browser's standard Gamepad API, so the physics and controls are tuned on the controller the game ships with. Touch controls exist for quick checks but are never the tuning reference.
+- **Touch and gamepad are both first-class inputs.**
+  - Touch is the everyday input while developing on the phone. The DualSense is the input for the finished desktop game.
+  - Each device has its own input layer (response curves, dead zones), and both produce the same body commands.
+  - The physics and the rider model are identical whichever device is used. Only the input layer is tuned per device.
+  - The rider's high floor exists partly so that imprecise thumbs on glass don't cause falls.
 - **One physics core, two builds.** The core is Rust. It compiles to WebAssembly for the phone client and to native code for the desktop game and the test runner. Both builds must produce **bit-identical results**. That rules out the platform's own math library, since system `sin`/`cos` differ in the last bits between targets. Both builds use one software math library, and the builds are compared in CI.
 - **Fidelity levels.** The phone may run a cheaper level, such as fewer contact points or a coarser time step, while the desktop runs the full one. This is only allowed because of the convergence rule: a lower level may lose detail, never change behaviour.
 - **Replays.** A run is fully described by its starting state plus its input log. A run recorded on the phone can be replayed headless in the cloud, frame for frame, to find out what went wrong. This is the main troubleshooting tool.
@@ -135,10 +159,21 @@ The dev viewer is a permanent laboratory tool, not a prototype of the game rende
 - **True static friction.** A ski can stand still on a slope and an edge can hold. No speed-based smoothing is allowed to make things creep.
 
 ### Rider
-- **About six bodies:** pelvis, torso and two legs (thigh and shank). Boots are fixed to the skis through bindings that release under realistic torques, and the boot's forward flex is a stiffness.
-- **Joints are driven by torque motors** with human strength limits, adjustable muscle stiffness, and realistic delays: about 30–80 ms for reflexes and about 150 ms for voluntary movement.
+- **About six bodies:** pelvis, torso and two legs (thigh and shank). Boots are fixed to the skis through bindings that release under torques, set at pro-level retention, and the boot's forward flex is a stiffness.
+- **The body collides with the snow.** Torso, head and limbs have collision shapes that touch the snow under the same snow law. This makes crashes, slides, ragdolls and tomahawks physical, and later allows things like hand drags.
+- **Joints are driven by torque motors**, with adjustable muscle stiffness, under an **elite capability profile**:
+  - strength and power at the top of the human range, or a listed step beyond;
+  - reflex delays at the fast end of human (about 30–80 ms; voluntary movement about 150 ms or faster);
+  - landing absorption capacity;
+  - toughness (no injury model).
+
+  These settings are the main place where forgiveness is tuned.
 - The difference between flexed and straight legs is a real mechanic: you get more edge control and more absorption when flexed.
-- **The rider's nervous system** works from human senses: the inner ear (acceleration and lean), foot pressures and joint angles. It carries out the player's body commands with human limits and can genuinely fail.
+- **The rider's nervous system** works from human senses: the inner ear (acceleration and lean), foot pressures, joint angles and vision.
+  - **Vision is allowed to read what is visible:** terrain shape ahead, and the shine and texture of the surface. That's how a pro pre-absorbs a roller or softens before an icy patch.
+  - **Hidden properties stay hidden.** Whether crust will break or what the layers beneath are like can only be guessed or felt, never read.
+  - It carries out the player's body commands, recovers from small mistakes with a pro's repertoire, and can still genuinely fail.
+- **Air control comes only from momentum and body movement.** Rotation comes from the takeoff and from changing body shape (tucking speeds a spin up, extending slows it, twisting the hips against the torso). If that proves too limited, the correct fix is a more articulated body (adding arms), never a steering torque.
 - **Start with a hand-built controller** based on a few general balance principles, with nothing specific to any terrain or snow type. Revisit only if it demonstrably fails to generalise.
 
 ### Solver
@@ -156,15 +191,17 @@ All of these are driven by the simulation:
 
 ## Controls (initial mapping, to be tested)
 
-| Input | Body movement |
-|---|---|
-| Right stick X | Tipping / edging: tip the feet and knees |
-| Right stick Y | Fore/aft pressure: ankles and hips |
-| Left stick Y | Flex / extend: absorb, load up, unweight; a quick extension pops |
-| Left stick X | Rotary: steering effort from the hips against the upper body |
-| Triggers, buttons | Reserved: tuck, pole plants (later) |
+| Body movement | DualSense | Touch (phone) |
+|---|---|---|
+| Tipping / edging: tip the feet and knees | Right stick X | Right floating thumb-stick X |
+| Fore/aft intent: drive the tips, centred, or back to float | Right stick Y | Right floating thumb-stick Y |
+| Flex / extend: absorb, load up, unweight; a quick extension pops | Left stick Y | Left floating thumb-stick Y (flick up to pop) |
+| Rotary: steering effort from the hips against the upper body | Left stick X | Left floating thumb-stick X |
+| Tuck, pole plants (later) | Triggers / buttons | To be designed |
 
-Every input is a body movement. None sets the state of the skis.
+- A floating thumb-stick appears wherever the thumb lands.
+- Letting go returns that input to a neutral, centred stance. The default is forgiving: the rider skis balanced unless told otherwise.
+- Every input is a body movement. None sets the state of the skis.
 
 ---
 
@@ -186,30 +223,36 @@ A carriage loads one ski through a binding. It is explicitly a test fixture, lik
 - The native and WebAssembly builds give identical results.
 
 ### Milestone 2 — two skis and the rider in one test bowl
-A single bowl containing every snow type. The six-body rider is driven by the hand-built controller, with player body commands coming from the DualSense, phone touch or keyboard. The three feel channels are included.
+A single bowl containing every snow type, including a steep face and a cliff band. The six-body rider is driven by the hand-built controller under the elite capability profile. Player body commands come from phone touch (the primary development input), the DualSense or the keyboard. The three feel channels are included.
 
 **Gate.** Using body commands only, with no assists:
-- stand still
-- traverse
-- sideslip
-- snowplough
-- link carved turns
-- catch an edge
-- fall plausibly
-
-Additionally, the snow types must be distinguishable with your eyes closed, by sound and by how the rider's body moves.
+- **Skills:**
+  - stand still
+  - traverse
+  - sideslip
+  - hockey stop
+  - link carved turns
+  - drop off a ledge and land
+  - catch an edge
+  - fall and tumble physically
+- **High floor:** a "sloppy player" input generator (noisy, imprecise, reasonable intent) skis groomed and moderate terrain without falling. Falls need clearly bad inputs, or the snow and terrain exceeding what is physically possible.
+- **Room for skill:** scripted good inputs measurably beat sloppy ones on the same line, in speed, cleanliness and control.
+- **Eyes closed:** the snow types are distinguishable by sound and by how the rider's body moves.
 
 This is the make-or-break milestone. **There is no mountain until this bowl feels incredible.**
 
 ### After that, in order
-1. Controls and feel tuning. Only the rider controller's settings, human limits, camera and sound get tuned, never the physics.
+1. Controls and feel tuning. Tuning toward a forgiving power fantasy is welcome, but only these get tuned, never the snow or ski physics:
+   - the rider's capability profile and recovery repertoire;
+   - the input layers;
+   - the camera and sound.
 2. The mountain. A fictional big-mountain range built from public-domain US elevation data (USGS 3DEP lidar) plus small-scale detail. The skiable surface comes from snowpack processes acting on the ground shape: pillows, wind lips, cornices, rocks through thin cover, filled-in gullies, sastrugi (wind-carved ridges), sun crust. Snow-state data is streamed only near the player. No real resort is recreated or branded.
 3. The desktop client: native rendering, DualSense haptics and adaptive triggers, high-end visuals.
 4. Game layer: scouting a line from the air before dropping in, restarts, and a ragdoll once the physics decides you've fallen.
 
 ### Deliberately deferred
 - Machine-learned controller (only if the hand-built one fails to generalise).
-- Poles.
+- Poles, and arms as separate bodies (needed for richer air control and hand drags).
 - Phone haptics and gyro controls.
 - Sluff and avalanches.
 - Fatigue.
@@ -219,7 +262,9 @@ This is the make-or-break milestone. **There is no mountain until this bowl feel
 ## List of unreal elements
 
 **Accepted.** These are explicit and bounded, and each passes the test from Principle 2:
-- The rider's nervous system is an idealised trained expert. The player inherits that skill; their own skill lies in reading snow and terrain and in timing.
+- The rider's nervous system and body are those of a world-class freerider. The player inherits that skill; their own skill lies in reading snow and terrain, timing, commitment and air.
+- **Superhuman settings**, each recorded here with its value once set: strength and power above the human range, reflex delay, precision of body sensing (no noise), landing absorption capacity, toughness (no injury), binding retention.
+- The rider's vision reads visible terrain and surface appearance ahead, as a pro does. Hidden layers remain hidden.
 - The out-of-body camera view.
 - Scouting a line from the air. This one is actually realistic: heli skiers choose lines from the helicopter.
 - Smoothing of controller input noise.
@@ -234,6 +279,8 @@ This is the make-or-break milestone. **There is no mountain until this bowl feel
 - temperature-dependent glide
 
 **Refused:**
+- Any forgiveness built into the snow or skis: grip multipliers, edge "magnetism", speed limiters.
+- Air-steering torques.
 - Any external force or torque not produced by contact.
 - Any controller input a human couldn't sense.
 - Direct targets for ski state (edge angle, heading, speed).
