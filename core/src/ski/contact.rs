@@ -104,7 +104,15 @@ pub struct SkiContact {
     pub settings: ContactSettings,
     bristles: Vec<Bristle>,
     reports: Vec<StationReport>,
+    /// Station position at the last commit, and at the one before: the
+    /// imprint sweeps the section between them (facets, decision 0003).
+    last_commit: Vec<Option<Vec3>>,
+    sweep_from: Vec<Option<Vec3>>,
 }
+
+/// Longest station travel between commits treated as one continuous sweep
+/// (m); anything longer is a reset and is not swept.
+const MAX_SWEEP: f64 = 0.05;
 
 /// Quadrature piece: face index and parameter range on it. An end on a
 /// memory grid line moves with the face (∇δ_p jumps there).
@@ -225,6 +233,8 @@ impl SkiContact {
             settings,
             bristles: vec![Bristle::default(); n],
             reports: vec![StationReport::default(); n],
+            last_commit: vec![None; n],
+            sweep_from: vec![None; n],
         }
     }
 
@@ -392,6 +402,23 @@ impl SkiContact {
                     first += q * pn;
                 }
             }
+            // Ends on memory lines move with the face. Where δ_p jumps across
+            // such a line (the border of a detailed memory cell), moving it
+            // changes the work by ψ there: −∂/∂x of ∫ψ over a moving range.
+            // Where δ_p is continuous the two pieces' terms cancel.
+            let qm = (va + (vb - va) * ((s0 + s1) * 0.5)).val();
+            for (end, s, sgn) in [(&pc.s0, s0, -1.0), (&pc.s1, s1, 1.0)] {
+                let Some(l) = end.line else { continue };
+                let q = va + (vb - va) * s;
+                let dl = snow.terrain.height(q.x, q.y) - q.z;
+                let dp = mem.eval_in(q.x, q.y, qm.x, qm.y);
+                let psi = pack.energy(dl, dp);
+                let dn = (vb.x - va.x) * l.a + (vb.y - va.y) * l.b;
+                let k = psi * foot * (ds * len * sgn) / dn;
+                let fj = Vec3::new(k * l.a, k * l.b, T::zero());
+                f += fj;
+                m += (q - p).cross(fj);
+            }
         }
         // Friction.
         let mut friction = Vec3::<T>::zero();
@@ -558,9 +585,150 @@ impl SkiContact {
                 }
             }
         }
+        let facets = Self::facet_imprint(sec, self.sweep_from[k], p, &r, half, snow);
         for (gi, gj, v) in marks {
             snow.memory.raise(gi, gj, v);
         }
+        for ((ci, cj), planes) in facets {
+            snow.memory.add_facet(ci, cj, planes);
+        }
+    }
+
+    /// Facets (decision 0003). The station's section, extruded along the ski
+    /// over its slab, swept in a straight line from its position at the
+    /// previous commit (when there is one): for a convex section the swept
+    /// underside is the lower convex hull of the two positions' vertices, so
+    /// its imprint stays one concave min-of-planes (rotation between commits
+    /// is ignored in the sweep). Cells where that imprint kinks below the
+    /// surface (a hull vertex: an edge, a bevel line) or meets it (the front
+    /// where the base leaves the snow) are made detailed here, before the
+    /// commit raises the nodes. Returned: the facet for every detailed cell
+    /// under the sweep, to add after the raise.
+    ///
+    /// δ_p = plastic_after(δ) is linear in δ for a linear column law (exact);
+    /// otherwise each facet is scaled by its secant at the deepest point
+    /// sampled (approximation). Terrain is taken as its tangent plane over a
+    /// cell.
+    #[allow(clippy::type_complexity)]
+    fn facet_imprint(sec: &Section, from: Option<Vec3>, p: Vec3, r: &Mat3, half: f64, snow: &mut Snow) -> Vec<((i64, i64), Vec<[f64; 3]>)> {
+        let xa = r.col(0);
+        let al = (xa.x * xa.x + xa.y * xa.y).sqrt();
+        if al < 1e-9 {
+            return Vec::new();
+        }
+        // u across the ski, w along it (horizontal), and the rise per metre
+        // of w along the extrusion.
+        let across = |q: Vec3| (-xa.y * q.x + xa.x * q.y) / al;
+        let along = |q: Vec3| (xa.x * q.x + xa.y * q.y) / al;
+        let rise = xa.z / al;
+        let w0 = along(p);
+        let to_ref = |q: Vec3| q + xa * ((w0 - along(q)) / al);
+        let mut pts: Vec<(f64, f64, Vec3)> = Vec::new();
+        let shifts: &[Vec3] = match from {
+            Some(q) if (q - p).norm() <= MAX_SWEEP => &[Vec3::zero(), q - p],
+            _ => &[Vec3::zero()],
+        };
+        for &dv in shifts {
+            for v in &sec.verts {
+                let q = to_ref(Self::world_vert(p, r, *v) + dv);
+                pts.push((across(q), q.z, q));
+            }
+        }
+        // Lower convex hull in (u, z) on the line w = w0.
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut hull: Vec<(f64, f64, Vec3)> = Vec::new();
+        for pt in pts {
+            while hull.len() >= 2 {
+                let (o, a) = (hull[hull.len() - 2], hull[hull.len() - 1]);
+                if (a.0 - o.0) * (pt.1 - o.1) - (a.1 - o.1) * (pt.0 - o.0) <= 0.0 {
+                    hull.pop();
+                } else {
+                    break;
+                }
+            }
+            hull.push(pt);
+        }
+        // Each hull edge as a height plane z = c₀ + c_x·x + c_y·y, with its
+        // span across the ski.
+        let mut fp: Vec<(f64, f64, [f64; 3])> = Vec::new();
+        for e in hull.windows(2) {
+            let du = e[1].0 - e[0].0;
+            if du < 1e-12 {
+                continue;
+            }
+            let s = (e[1].1 - e[0].1) / du;
+            // z = z_a + s·(u − u_a) + rise·(w − w0)
+            let (cx, cy) = (-s * xa.y / al + rise * xa.x / al, s * xa.x / al + rise * xa.y / al);
+            fp.push((e[0].0, e[1].0, [e[0].1 - s * e[0].0 - rise * w0, cx, cy]));
+        }
+        if fp.is_empty() {
+            return Vec::new();
+        }
+        let terrain = &snow.terrain;
+        let depth = |x: f64, y: f64| terrain.height(x, y) - fp.iter().map(|f| f.2[0] + f.2[1] * x + f.2[2] * y).fold(f64::NEG_INFINITY, f64::max);
+        // Lines along the ski that trigger detail: interior hull vertices
+        // below the surface, and crossings of the surface between vertices.
+        let mut lines: Vec<Vec3> = Vec::new();
+        let dz: Vec<f64> = hull.iter().map(|h| terrain.height(h.2.x, h.2.y) - h.2.z).collect();
+        for k in 0..hull.len() {
+            if k > 0 && k + 1 < hull.len() && dz[k] > 0.0 {
+                lines.push(hull[k].2);
+            }
+            if k + 1 < hull.len() && (dz[k] > 0.0) != (dz[k + 1] > 0.0) {
+                let t = dz[k] / (dz[k] - dz[k + 1]);
+                lines.push(hull[k].2 + (hull[k + 1].2 - hull[k].2) * t);
+            }
+        }
+        let c = snow.memory.cell();
+        let cell_of = |q: Vec3| ((q.x / c).floor() as i64, (q.y / c).floor() as i64);
+        let steps = ((2.0 * half / (0.125 * c)).ceil() as usize).max(1);
+        let mut cells = std::collections::BTreeSet::new();
+        for &q0 in &lines {
+            for i in 0..=steps {
+                cells.insert(cell_of(q0 + xa * (-half + 2.0 * half * i as f64 / steps as f64)));
+            }
+        }
+        for &(ci, cj) in &cells {
+            snow.memory.make_detailed(ci, cj);
+        }
+        // Every detailed cell under the sweep receives the facet.
+        let (mut x0, mut x1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for h in &hull {
+            for q in [h.2 + xa * half, h.2 - xa * half] {
+                (x0, x1, y0, y1) = (x0.min(q.x), x1.max(q.x), y0.min(q.y), y1.max(q.y));
+            }
+        }
+        cells.extend(snow.memory.detailed_cells_in(x0, y0, x1, y1));
+        let mut out = Vec::new();
+        for (ci, cj) in cells {
+            let (xc, yc) = ((ci as f64 + 0.5) * c, (cj as f64 + 0.5) * c);
+            let corners = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)].map(|(dx, dy)| (xc + dx * c, yc + dy * c));
+            // Deepest point in the cell: a corner or where a line crosses it.
+            let mut dl = corners.iter().map(|&(x, y)| depth(x, y)).fold(f64::NEG_INFINITY, f64::max);
+            for &q0 in &lines {
+                for i in 0..=steps {
+                    let q = q0 + xa * (-half + 2.0 * half * i as f64 / steps as f64);
+                    if cell_of(q) == (ci, cj) {
+                        dl = dl.max(depth(q.x, q.y));
+                    }
+                }
+            }
+            if dl <= 0.0 {
+                continue;
+            }
+            let scale = snow.pack.plastic_after(dl) / dl;
+            let h0 = terrain.height(xc, yc);
+            let (tx, ty) = terrain.gradient(xc, yc);
+            let us = corners.map(|(x, y)| across(Vec3::new(x, y, 0.0)));
+            let (u0, u1) = us.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &u| (lo.min(u), hi.max(u)));
+            let planes: Vec<[f64; 3]> = fp
+                .iter()
+                .filter(|(lo, hi, _)| *hi >= u0 && *lo <= u1)
+                .map(|(_, _, z)| [scale * (h0 - tx * xc - ty * yc - z[0]), scale * (tx - z[1]), scale * (ty - z[2])])
+                .collect();
+            out.push(((ci, cj), planes));
+        }
+        out
     }
 }
 
@@ -583,6 +751,8 @@ impl ForceSystem for SkiContact {
             let (a, b) = self.node_states(k, states);
             let st = &self.stations[k];
             let (p, r) = st.pose(&a, &b);
+            self.sweep_from[k] = self.last_commit[k];
+            self.last_commit[k] = Some(p);
             let Some(plan) = self.plan(k, ctx.snow, p, &r) else {
                 self.bristles[k] = Bristle::default();
                 self.reports[k] = StationReport { centroid: p, ..Default::default() };

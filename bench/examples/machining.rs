@@ -45,10 +45,12 @@ fn main() {
         }
         return;
     }
-    if std::env::args().nth(2).as_deref() == Some("conv") {
+    let mode = std::env::args().nth(2);
+    if matches!(mode.as_deref(), Some("conv") | Some("game")) {
         println!("convergence at 45°, load {load} N/m: F_c/N vs memory cell (tan Ψ = 1)");
         for pack in [Snowpack::groomed(), Snowpack::hard_piste()] {
-            for cell in [2e-3, 1e-3, 0.5e-3, 0.25e-3, 0.125e-3, 0.0625e-3] {
+            let cells: &[f64] = if mode.as_deref() == Some("game") { &[2e-3, 1e-3] } else { &[2e-3, 1e-3, 0.5e-3, 0.25e-3, 0.125e-3, 0.0625e-3] };
+            for &cell in cells {
                 let (e, ratio) = run(&pack, cell, 45f64.to_radians(), load * LENGTH);
                 println!("  {:<12} cell {:7.4} mm  depth {:6.3} mm  cell/depth {:6.3}  F_c/N {ratio:6.3}", pack.name, cell * 1e3, e * 1e3, cell / e);
             }
@@ -140,8 +142,28 @@ fn run(pack: &Snowpack, cell: f64, theta: f64, n_total: f64) -> (f64, f64) {
             sum += -f.y / f.z;
             cnt += 1;
         }
+        if std::env::var("TRACE").is_ok() && i % 20 == 0 {
+            println!("    y {:6.2} mm  depth {:.3} mm  F_c/N {:.3}", y * 1e3, e * 1e3, -f.y / f.z);
+        }
         c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &s);
         c.imprint(&s, &mut snow);
+    }
+    if std::env::var("PROFILE").is_ok() {
+        // Plastic sinkage across the groove at mid-tool, against the edge.
+        let s = at(travel, e);
+        let k = (0..c.stations().len()).min_by(|&i, &j| c.stations()[i].pose(&s[m.bodies[c.stations()[i].node]], &s[m.bodies[c.stations()[i].node + 1]]).0.x.abs().total_cmp(&c.stations()[j].pose(&s[m.bodies[c.stations()[j].node]], &s[m.bodies[c.stations()[j].node + 1]]).0.x.abs())).unwrap();
+        let st = &c.stations()[k];
+        let (p, r) = st.pose(&s[m.bodies[st.node]], &s[m.bodies[st.node + 1]]);
+        let edge = c.sections()[k].verts.iter().map(|v| p + r.mul_vec(Vec3::new(0.0, v[0], v[1]))).min_by(|a, b| a.z.total_cmp(&b.z)).unwrap();
+        println!("    profile (cell {:.4} mm, depth {:.3} mm, facets {}): y − y_edge [mm], δ_p [mm]", cell * 1e3, e * 1e3, snow.memory.facet_count());
+        for i in -20..=20 {
+            let dy = i as f64 * 0.1e-3;
+            print!(" {:+.1}:{:.3}", dy * 1e3, snow.memory.at(p.x, edge.y + dy) * 1e3);
+            if (i + 21) % 8 == 0 {
+                println!();
+            }
+        }
+        println!();
     }
     (e, sum / cnt as f64)
 }

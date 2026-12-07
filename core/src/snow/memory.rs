@@ -5,36 +5,173 @@
 //! linear along any straight segment between grid-line crossings, which is
 //! what the contact integration needs.
 //!
-//! Tiles are allocated only where the snow has been compacted. The grid
-//! smears features narrower than a cell; on hard snow and ice the
-//! micro-groove a sharp edge cuts is below the cell size and is not retained
-//! (documented limitation, docs/decisions/0002-snow-contact.md).
+//! Tiles are allocated only where the snow has been compacted. A linear
+//! interpolant misplaces any kink inside a cell: it under-remembers a
+//! concave one (the groove a sharp edge cuts, far below the cell size on
+//! hard snow) and over-remembers a convex one (the front where a ski base
+//! leaves the surface). So a cell that a ski's imprint kinks in becomes
+//! *detailed* (decision 0003): it keeps its own corner values, frozen when it
+//! became detailed, plus *facets*, the exact imprints of the cross-sections
+//! committed over it since. Its field is max(own corners' interpolant,
+//! facets): piecewise linear with kinks on world-fixed lines. Across the
+//! border of a detailed cell the field may jump; contact integration moves
+//! breakpoints on cell borders with the face, so that is accounted for.
 
 use crate::math::Real;
 use std::collections::BTreeMap;
 
 const TILE: i64 = 64;
+/// Facets kept per cell. Assumption: enough for an edge, its bevel and a
+/// few overlapping passes; the one adding least is dropped beyond it.
+const FACETS_PER_CELL: usize = 4;
+/// Sample rows (and columns) per cell for the facet coverage test.
+const FACET_SAMPLES: usize = 9;
+/// A facet no more than this above the rest of the field is dropped (m).
+const FACET_TOL: f64 = 1e-9;
+/// Slope difference below which two facets count as the same cross-section
+/// in the same orientation, candidates for merging into one sweep.
+const FACET_SLOPE_TOL: f64 = 1e-6;
 
 #[derive(Clone, Debug)]
 pub struct Memory {
     cell: f64,
     tiles: BTreeMap<(i64, i64), Vec<f32>>,
+    detail: BTreeMap<(i64, i64), Detail>,
 }
 
-/// A grid line: x = level (family 0), y = level (1) or x − y = level (2).
+/// A detailed cell: its own corner values (nodes (i, j), (i+1, j),
+/// (i, j+1), (i+1, j+1)) and facets.
+#[derive(Clone, Debug)]
+struct Detail {
+    corners: [f64; 4],
+    facets: Vec<Facet>,
+}
+
+/// The plastic sinkage one committed ski cross-section left over one cell:
+/// δ_p = min_j (c₀ + c_x·x + c_y·y), one plane per lower face, ordered
+/// across the ski. A ski's underside is convex, so its imprint is concave
+/// and a facet holds it exactly at any cell size.
+#[derive(Clone, Debug)]
+struct Facet {
+    planes: Vec<[f64; 3]>,
+}
+
+impl Facet {
+    /// If `other` is the same cross-section in the same orientation (planes
+    /// differing only along one horizontal direction n and in offset), the
+    /// concave envelope of the two, as a facet: the straight sweep from one
+    /// to the other, which is their exact union when the sweeps are
+    /// contiguous (the caller checks that).
+    fn merged(&self, other: &Facet) -> Option<Facet> {
+        let g0 = [self.planes[0][1], self.planes[0][2]];
+        let gl = self.planes[self.planes.len() - 1];
+        let (dx, dy) = (gl[1] - g0[0], gl[2] - g0[1]);
+        let dn = (dx * dx + dy * dy).sqrt();
+        if dn < FACET_SLOPE_TOL {
+            return None;
+        }
+        let n = [dx / dn, dy / dn];
+        // Each plane as φ(u) = c + s·u on u = n·x, after the common g0·x.
+        let to_1d = |p: &[f64; 3]| -> Option<(f64, f64)> {
+            let (ex, ey) = (p[1] - g0[0], p[2] - g0[1]);
+            let s = ex * n[0] + ey * n[1];
+            ((ex - s * n[0]).abs() + (ey - s * n[1]).abs() < FACET_SLOPE_TOL).then_some((p[0], s))
+        };
+        let a: Option<Vec<(f64, f64)>> = self.planes.iter().map(to_1d).collect();
+        let b: Option<Vec<(f64, f64)>> = other.planes.iter().map(to_1d).collect();
+        let (a, b) = (a?, b?);
+        let smax = |v: &[(f64, f64)]| v.iter().map(|q| q.1).fold(f64::NEG_INFINITY, f64::max);
+        let smin = |v: &[(f64, f64)]| v.iter().map(|q| q.1).fold(f64::INFINITY, f64::min);
+        if (smax(&a) - smax(&b)).abs() > FACET_SLOPE_TOL || (smin(&a) - smin(&b)).abs() > FACET_SLOPE_TOL {
+            return None;
+        }
+        // Vertices of each profile (min of lines, slopes descending), plus a
+        // far point on each end ray; the envelope is their upper hull.
+        let verts = |v: &[(f64, f64)]| -> Vec<(f64, f64)> {
+            let mut l = v.to_vec();
+            l.sort_by(|p, q| q.1.total_cmp(&p.1).then(p.0.total_cmp(&q.0)));
+            let mut env: Vec<(f64, f64)> = Vec::new();
+            for line in l {
+                if let Some(last) = env.last()
+                    && (last.1 - line.1).abs() < 1e-15
+                {
+                    continue; // parallel: the lower one (first, by sort) wins
+                }
+                while env.len() >= 2 {
+                    let (p, q) = (env[env.len() - 2], env[env.len() - 1]);
+                    // q is useless if p and line meet at or before p and q do.
+                    let upq = (q.0 - p.0) / (p.1 - q.1);
+                    let upl = (line.0 - p.0) / (p.1 - line.1);
+                    if upl <= upq {
+                        env.pop();
+                    } else {
+                        break;
+                    }
+                }
+                env.push(line);
+            }
+            let far = 1.0;
+            let mut out = Vec::new();
+            let (f, l) = (env[0], env[env.len() - 1]);
+            out.push((-far, f.0 - f.1 * far));
+            for w in env.windows(2) {
+                let u = (w[1].0 - w[0].0) / (w[0].1 - w[1].1);
+                out.push((u, w[0].0 + w[0].1 * u));
+            }
+            out.push((far, l.0 + l.1 * far));
+            out
+        };
+        let mut pts = verts(&a);
+        pts.extend(verts(&b));
+        pts.sort_by(|p, q| p.0.total_cmp(&q.0).then(q.1.total_cmp(&p.1)));
+        let mut hull: Vec<(f64, f64)> = Vec::new();
+        for pt in pts {
+            while hull.len() >= 2 {
+                let (o, q) = (hull[hull.len() - 2], hull[hull.len() - 1]);
+                if (q.0 - o.0) * (pt.1 - o.1) - (q.1 - o.1) * (pt.0 - o.0) >= 0.0 {
+                    hull.pop();
+                } else {
+                    break;
+                }
+            }
+            hull.push(pt);
+        }
+        let planes: Vec<[f64; 3]> = hull
+            .windows(2)
+            .filter(|e| e[1].0 - e[0].0 > 1e-15)
+            .map(|e| {
+                let s = (e[1].1 - e[0].1) / (e[1].0 - e[0].0);
+                [e[0].1 - s * e[0].0, g0[0] + s * n[0], g0[1] + s * n[1]]
+            })
+            .collect();
+        (!planes.is_empty()).then_some(Facet { planes })
+    }
+
+    /// The active (lowest) plane at (x, y) and its value.
+    fn active(&self, x: f64, y: f64) -> ([f64; 3], f64) {
+        let mut best = (self.planes[0], f64::INFINITY);
+        for p in &self.planes {
+            let v = p[0] + p[1] * x + p[2] * y;
+            if v < best.1 {
+                best = (*p, v);
+            }
+        }
+        best
+    }
+}
+
+/// A line a·x + b·y = level: a memory grid line (x, y or x − y constant)
+/// or a kink of a facet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridLine {
-    pub family: u8,
+    pub a: f64,
+    pub b: f64,
     pub level: f64,
 }
 
 impl GridLine {
     fn coord<T: Real>(&self, x: T, y: T) -> T {
-        match self.family {
-            0 => x,
-            1 => y,
-            _ => x - y,
-        }
+        x * self.a + y * self.b
     }
     /// Parameter where the segment (xa, ya) → (xb, yb) crosses this line,
     /// over any [`Real`] (moves with the segment).
@@ -56,7 +193,7 @@ pub struct Breakpoint {
 impl Memory {
     pub fn new(cell: f64) -> Self {
         assert!(cell > 0.0);
-        Self { cell, tiles: BTreeMap::new() }
+        Self { cell, tiles: BTreeMap::new(), detail: BTreeMap::new() }
     }
     pub fn cell(&self) -> f64 {
         self.cell
@@ -64,8 +201,16 @@ impl Memory {
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
     }
+    /// Facets stored, over all cells.
+    pub fn facet_count(&self) -> usize {
+        self.detail.values().map(|d| d.facets.len()).sum()
+    }
     pub fn clear(&mut self) {
         self.tiles.clear();
+        self.detail.clear();
+    }
+    fn cell_of(&self, x: f64, y: f64) -> (i64, i64) {
+        ((x / self.cell).floor() as i64, (y / self.cell).floor() as i64)
     }
 
     fn split(i: i64) -> (i64, usize) {
@@ -100,7 +245,30 @@ impl Memory {
                 return true;
             }
         }
-        false
+        !self.detailed_cells_in(x0, y0, x1, y1).is_empty()
+    }
+    /// Makes cell (i, j) detailed, freezing its corners at the current node
+    /// values (call before raising the nodes for the commit that triggers
+    /// it). No effect on a cell already detailed.
+    pub fn make_detailed(&mut self, i: i64, j: i64) {
+        if !self.detail.contains_key(&(i, j)) {
+            let corners = [self.node(i, j), self.node(i + 1, j), self.node(i, j + 1), self.node(i + 1, j + 1)];
+            self.detail.insert((i, j), Detail { corners, facets: Vec::new() });
+        }
+    }
+    /// Detailed cells within the box spanned by two points (and one cell
+    /// around it).
+    pub fn detailed_cells_in(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<(i64, i64)> {
+        if self.detail.is_empty() {
+            return Vec::new();
+        }
+        let (i0, j0) = self.cell_of(x0.min(x1), y0.min(y1));
+        let (i1, j1) = self.cell_of(x0.max(x1), y0.max(y1));
+        let mut out = Vec::new();
+        for i in i0 - 1..=i1 + 1 {
+            out.extend(self.detail.range((i, j0 - 1)..=(i, j1 + 1)).map(|(k, _)| *k));
+        }
+        out
     }
 
     /// δ_p at a point, by linear interpolation on the triangle containing
@@ -109,6 +277,10 @@ impl Memory {
     /// (from [`Memory::breakpoints`]) being integrated so that derivatives
     /// follow that piece's plane.
     pub fn eval_in<T: Real>(&self, x: T, y: T, xr: f64, yr: f64) -> T {
+        if self.detail.contains_key(&self.cell_of(xr, yr)) {
+            let p = self.plane(xr, yr);
+            return x * p[1] + y * p[2] + p[0];
+        }
         let c = self.cell;
         let (i, j) = ((xr / c).floor() as i64, (yr / c).floor() as i64);
         let fx = x / c - i as f64;
@@ -129,19 +301,175 @@ impl Memory {
         self.eval_in(x, y, x, y)
     }
 
-    /// Plane of the triangle containing (xr, yr): δ_p = v + gx·x + gy·y.
+    /// The plane of the field active at (xr, yr): the raster triangle's or
+    /// a facet's, whichever is highest there.
     fn plane(&self, xr: f64, yr: f64) -> [f64; 3] {
+        let mut best = self.raster_plane(xr, yr);
+        if let Some(d) = self.detail.get(&self.cell_of(xr, yr)) {
+            let mut v = best[0] + best[1] * xr + best[2] * yr;
+            for f in &d.facets {
+                let (p, w) = f.active(xr, yr);
+                if w > v {
+                    (best, v) = (p, w);
+                }
+            }
+        }
+        best
+    }
+
+    /// Records the plastic profile one committed cross-section left over
+    /// cell (i, j): `planes` as in [`Facet`]. A facet that nowhere rises
+    /// more than FACET_TOL above max(raster, other facets) is dropped, and
+    /// beyond FACETS_PER_CELL so is the one adding least. Coverage is tested
+    /// on a sample grid and on each facet's kinks along its rows and
+    /// columns, so narrow ridges are not missed. Dropping a facet that still
+    /// adds something lowers the field slightly: a documented approximation.
+    pub fn add_facet(&mut self, i: i64, j: i64, planes: Vec<[f64; 3]>) {
+        if planes.is_empty() {
+            return;
+        }
         let c = self.cell;
-        let (i, j) = ((xr / c).floor() as i64, (yr / c).floor() as i64);
-        let v00 = self.node(i, j);
-        let v11 = self.node(i + 1, j + 1);
-        let (gx, gy) = if (xr / c - i as f64) >= (yr / c - j as f64) {
-            let v10 = self.node(i + 1, j);
-            ((v10 - v00) / c, (v11 - v10) / c)
-        } else {
-            let v01 = self.node(i, j + 1);
-            ((v11 - v01) / c, (v01 - v00) / c)
+        let n = FACET_SAMPLES;
+        self.make_detailed(i, j);
+        let mut det = self.detail.remove(&(i, j)).expect("detailed");
+        let mut list = std::mem::take(&mut det.facets);
+        let mut new = Facet { planes };
+        // Merge into a facet it continues (one straight sweep), if the
+        // envelope adds nothing beyond the two: contiguous passes only.
+        if let Some(k) = (0..list.len()).rev().find_map(|k| {
+            let m = list[k].merged(&new)?;
+            self.envelope_exact(i, j, &m, &list[k], &new).then(|| {
+                new = m;
+                k
+            })
+        }) {
+            list.remove(k);
+        }
+        list.push(new);
+        let lines: Vec<f64> = (0..n).map(|k| (k as f64 + 0.5) / n as f64 * c).collect();
+        let (x0, y0) = (i as f64 * c, j as f64 * c);
+        let mut pts: Vec<(f64, f64)> = Vec::new();
+        for &u in &lines {
+            for &v in &lines {
+                pts.push((x0 + u, y0 + v));
+            }
+        }
+        for f in &list {
+            for w in f.planes.windows(2) {
+                let (a, b, l) = (w[0][1] - w[1][1], w[0][2] - w[1][2], w[1][0] - w[0][0]);
+                for &u in &lines {
+                    if b.abs() > 1e-12 {
+                        let y = (l - a * (x0 + u)) / b;
+                        if (y0..y0 + c).contains(&y) {
+                            pts.push((x0 + u, y));
+                        }
+                    }
+                    if a.abs() > 1e-12 {
+                        let x = (l - b * (y0 + u)) / a;
+                        if (x0..x0 + c).contains(&x) {
+                            pts.push((x, y0 + u));
+                        }
+                    }
+                }
+            }
+        }
+        let corner_plane = |x: f64, y: f64| Self::tri_plane(c, i, j, det.corners, x, y);
+        let raster: Vec<f64> = pts
+            .iter()
+            .map(|&(x, y)| {
+                let p = corner_plane(x, y);
+                p[0] + p[1] * x + p[2] * y
+            })
+            .collect();
+        let mut vals: Vec<Vec<f64>> = list.iter().map(|f| pts.iter().map(|&(x, y)| f.active(x, y).1).collect()).collect();
+        loop {
+            let m = list.len();
+            if m == 0 {
+                break;
+            }
+            let mut least = (0, f64::INFINITY);
+            for a in 0..m {
+                let mut excess = f64::NEG_INFINITY;
+                for s in 0..pts.len() {
+                    let other = (0..m).filter(|&b| b != a).fold(raster[s], |o, b| o.max(vals[b][s]));
+                    excess = excess.max(vals[a][s] - other);
+                }
+                if excess < least.1 {
+                    least = (a, excess);
+                }
+            }
+            if least.1 <= FACET_TOL {
+                list.remove(least.0);
+                vals.remove(least.0);
+            } else if m > FACETS_PER_CELL {
+                // Bake it into the corners: kept at the nodes, smeared between.
+                let f = list.remove(least.0);
+                vals.remove(least.0);
+                for (k, (di, dj)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                    let (x, y) = ((i + di) as f64 * c, (j + dj) as f64 * c);
+                    det.corners[k] = det.corners[k].max(f.active(x, y).1);
+                }
+            } else {
+                break;
+            }
+        }
+        det.facets = list;
+        self.detail.insert((i, j), det);
+    }
+
+    /// Whether facet `m` equals max(a, b) over cell (i, j), to FACET_TOL, on
+    /// a sample grid and along the kinks of all three.
+    fn envelope_exact(&self, i: i64, j: i64, m: &Facet, a: &Facet, b: &Facet) -> bool {
+        let c = self.cell;
+        let n = FACET_SAMPLES;
+        let lines: Vec<f64> = (0..n).map(|k| (k as f64 + 0.5) / n as f64 * c).collect();
+        let (x0, y0) = (i as f64 * c, j as f64 * c);
+        let ok = |x: f64, y: f64| m.active(x, y).1 <= a.active(x, y).1.max(b.active(x, y).1) + FACET_TOL;
+        for &u in &lines {
+            for &v in &lines {
+                if !ok(x0 + u, y0 + v) {
+                    return false;
+                }
+            }
+        }
+        for f in [m, a, b] {
+            for w in f.planes.windows(2) {
+                let (ka, kb, l) = (w[0][1] - w[1][1], w[0][2] - w[1][2], w[1][0] - w[0][0]);
+                for &u in &lines {
+                    if kb.abs() > 1e-12 {
+                        let y = (l - ka * (x0 + u)) / kb;
+                        if (y0..y0 + c).contains(&y) && !ok(x0 + u, y) {
+                            return false;
+                        }
+                    }
+                    if ka.abs() > 1e-12 {
+                        let x = (l - kb * (y0 + u)) / ka;
+                        if (x0..x0 + c).contains(&x) && !ok(x, y0 + u) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Plane of the raster triangle containing (xr, yr): δ_p = v + gx·x + gy·y,
+    /// from the cell's own corners if it is detailed, else from the nodes.
+    fn raster_plane(&self, xr: f64, yr: f64) -> [f64; 3] {
+        let (i, j) = self.cell_of(xr, yr);
+        let v = match self.detail.get(&(i, j)) {
+            Some(d) => d.corners,
+            None => [self.node(i, j), self.node(i + 1, j), self.node(i, j + 1), self.node(i + 1, j + 1)],
         };
+        Self::tri_plane(self.cell, i, j, v, xr, yr)
+    }
+    /// Plane of the triangle of cell (i, j) containing (xr, yr), from its
+    /// corner values [v00, v10, v01, v11]; the cell is split along its
+    /// (i,j)–(i+1,j+1) diagonal.
+    fn tri_plane(c: f64, i: i64, j: i64, v: [f64; 4], xr: f64, yr: f64) -> [f64; 3] {
+        let [v00, v10, v01, v11] = v;
+        let (gx, gy) = if (xr / c - i as f64) >= (yr / c - j as f64) { ((v10 - v00) / c, (v11 - v10) / c) } else { ((v11 - v01) / c, (v01 - v00) / c) };
         [v00 - gx * (i as f64 * c) - gy * (j as f64 * c), gx, gy]
     }
 
@@ -169,7 +497,7 @@ impl Memory {
         }
         let c = self.cell;
         let mut ts = vec![Breakpoint { t: 0.0, line: None }, Breakpoint { t: 1.0, line: None }];
-        for (family, (a, b)) in [(xa, xb), (ya, yb), (xa - ya, xb - yb)].into_iter().enumerate() {
+        for ((la, lb), (a, b)) in [((1.0, 0.0), (xa, xb)), ((0.0, 1.0), (ya, yb)), ((1.0, -1.0), (xa - ya, xb - yb))] {
             if (b - a).abs() < 1e-15 {
                 continue;
             }
@@ -178,7 +506,30 @@ impl Memory {
                 let level = k as f64 * c;
                 let t = (level - a) / (b - a);
                 if t > 1e-12 && t < 1.0 - 1e-12 {
-                    ts.push(Breakpoint { t, line: Some(GridLine { family: family as u8, level }) });
+                    ts.push(Breakpoint { t, line: Some(GridLine { a: la, b: lb, level }) });
+                }
+            }
+        }
+        // In facet cells, every line where two candidate planes are equal;
+        // the merge below keeps only those where the active plane changes.
+        for (ci, cj) in self.detailed_cells_in(xa, ya, xb, yb) {
+            let (x0, y0) = (ci as f64 * c, cj as f64 * c);
+            let mut planes = vec![self.raster_plane(x0 + 0.75 * c, y0 + 0.25 * c), self.raster_plane(x0 + 0.25 * c, y0 + 0.75 * c)];
+            for f in &self.detail[&(ci, cj)].facets {
+                planes.extend_from_slice(&f.planes);
+            }
+            for (k, p) in planes.iter().enumerate() {
+                for q in &planes[k + 1..] {
+                    let (a, b) = (p[1] - q[1], p[2] - q[2]);
+                    let norm = (a * a + b * b).sqrt();
+                    if norm < 1e-12 {
+                        continue;
+                    }
+                    let line = GridLine { a: a / norm, b: b / norm, level: (q[0] - p[0]) / norm };
+                    let t = line.param(xa, ya, xb, yb);
+                    if t.is_finite() && t > 1e-12 && t < 1.0 - 1e-12 && self.cell_of(xa + (xb - xa) * t, ya + (yb - ya) * t) == (ci, cj) {
+                        ts.push(Breakpoint { t, line: Some(line) });
+                    }
                 }
             }
         }
@@ -264,5 +615,35 @@ mod tests {
         }
         u.breakpoints(-0.03, -0.02, 0.04, 0.03, &mut bps);
         assert_eq!(bps.len(), 2);
+    }
+
+    #[test]
+    fn facets_hold_a_groove_narrower_than_a_cell() {
+        // A tent 0.3 mm deep along x = 1.0 mm, flanks at 45°, inside one
+        // 2 mm cell whose nodes it never reaches.
+        let mut m = Memory::new(0.002);
+        let (e, x0) = (0.3e-3, 1.0e-3);
+        let tent = vec![[e + x0, -1.0, 0.0], [e - x0, 1.0, 0.0]];
+        m.add_facet(0, 0, tent.clone());
+        assert_eq!(m.facet_count(), 1);
+        assert!((m.at(x0, 0.5e-3) - e).abs() < 1e-15);
+        assert!((m.at(x0 + 0.1e-3, 0.5e-3) - (e - 0.1e-3)).abs() < 1e-15);
+        assert_eq!(m.at(x0 + 0.5e-3, 0.5e-3), 0.0); // raster beyond the flank
+        // A segment across the cell is split at the ridge and where each
+        // flank meets the raster, on lines that move with the segment.
+        let mut bps = Vec::new();
+        let (xa, ya, xb, yb) = (0.1e-3, 0.4e-3, 1.9e-3, 0.6e-3);
+        m.breakpoints(xa, ya, xb, yb, &mut bps);
+        assert_eq!(bps.len(), 5);
+        let ridge = bps[2];
+        let px = xa + (xb - xa) * ridge.t;
+        assert!((px - x0).abs() < 1e-12);
+        assert!((ridge.line.unwrap().param(xa, ya, xb, yb) - ridge.t).abs() < 1e-12);
+        // A facet lying under it adds nothing and is dropped; one that rises
+        // above it somewhere is kept.
+        m.add_facet(0, 0, vec![[0.9 * e + x0, -1.0, 0.0], [0.9 * e - x0, 1.0, 0.0]]);
+        assert_eq!(m.facet_count(), 1);
+        m.add_facet(0, 0, vec![[e + 1.6e-3, -1.0, 0.0], [e - 1.6e-3, 1.0, 0.0]]);
+        assert_eq!(m.facet_count(), 2);
     }
 }
