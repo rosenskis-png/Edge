@@ -67,7 +67,16 @@ The snow must be a material, not a surface with a friction coefficient: the ski 
 
 - **Energy.** Frictionless, the total energy (bodies + elastic + stored snow work) never rises over a step. With friction it rises by up to 2·10⁻⁵ J in a step: bristle storage, which the total does not include.
 - **Time-step agreement** within 1 % in force and 1–6 % in sinkage at the same instant of a still-ringing response.
-- **Flag: the rig still rings ±10 % after 1 s.** Unload/reload below the previous maximum is purely elastic (k_e), so after the first compaction the only losses are the ski's material damping and the binding. Real snow reloads with hysteresis (viscoplastic). This is unsourced: no damping is added until there is data. It governs chatter and how fast a ski settles into its groove.
+- **Flag: the rig still rings ±10 % after 1 s.** Unload/reload below the previous maximum is purely elastic (k_e), so after the first compaction the only losses are the ski's material damping and the binding. It governs chatter and how fast a ski settles into its groove.
+
+### Data found for elastic-branch damping (not yet implemented)
+- **Loss factor of snow** (Mellor 1975, *A review of basic snow mechanics*, IAHS Publ. 114:251–291, Figs 4–5, compiling Chae 1967 and Nakaya 1959): tan δ ≈ 0.04–0.15 over 10–10⁴ Hz, decreasing with frequency. At 500 Hz and −9 °C it is 0.04–0.2 over density, higher at lower density, with "indications that tan δ rises to high values, say 0.4" for surface-layer densities. Strongly temperature-dependent between −5 and −20 °C.
+- **Hard-packed snow under a ski base** (Theile et al. 2009, *Tribol. Lett.* 36:223–231, abstract and figure captions only; full text paywalled): about 3 µm of elastic rebound on unloading, plus delayed-elastic (viscoelastic) recovery that is complete after unloading, and a load/unload hysteresis loop. Supports the model's structure: plastic compaction, a stiff elastic branch with a small recoverable part, and a rate-dependent elastic branch.
+- **Rejected as sources:** fitted spring–damper contact laws in skiing simulations (e.g. arXiv 2411.08056 takes a Hunt–Crossley law from a piston–cylinder study and fits it to trajectories). They are curve fits, not snow data.
+- **Implementation options:**
+  1. Kelvin–Voigt on the elastic branch with c = (tan δ/ω_ref)·k_e. This is the ski laminate's approximation: exact at ω_ref, and it over-damps above it, opposite to the measured trend.
+  2. A Zener / Maxwell-branch column with one internal state per column. It can match a flat-to-decreasing tan δ over 10–1000 Hz, and its state would live in the short-term memory.
+  - Presets then need density (also needed for S_f(ρ)) and temperature.
 
 ## Other open items
 - **Deep snow and powder.** Mössner covers compacted piste snow only. The layered law can represent soft-over-hard, but powder needs sourced pressure–sinkage data, and deep snow needs the ski's top surface in the column model (snow above the ski).
