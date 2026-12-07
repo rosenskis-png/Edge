@@ -59,6 +59,10 @@ pub trait ForceSystem: Any {
     fn eval_d12(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<Dual<12>>], out: &mut [Wrench<Dual<12>>]);
     fn eval_d18(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<Dual<18>>], out: &mut [Wrench<Dual<18>>]);
 
+    /// Called before each step (and static solve) with the starting states,
+    /// so a system can fix data that must stay constant during the step.
+    fn prepare(&mut self, _states: &[BodyState<f64>]) {}
+
     /// Called once per accepted step with the final states of all bodies
     /// (indexed by `BodyId`). History-dependent systems update their own
     /// state here; the snow is still as it was during the step.

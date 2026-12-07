@@ -128,11 +128,12 @@ impl Rig {
     }
 
     /// Kinetic + gravitational + elastic energy including the elastic
-    /// energy stored in the snow (memory as it stands).
+    /// energy stored in the snow (memory as it stands) and in the shear
+    /// elements. The friction bristles' stored energy is not included.
     pub fn energy(&self) -> f64 {
         let states = self.world.states();
         let c = self.contact();
         let snow_e: f64 = (0..c.stations().len()).map(|k| c.station_work(k, &self.world.snow, &states)).sum();
-        self.world.energy() + snow_e
+        self.world.energy() + snow_e + c.shear_energy()
     }
 }

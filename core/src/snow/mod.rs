@@ -13,6 +13,12 @@
 //!   load the plastic sinkage becomes max(δ_p, δ − p_col(δ)/k_e). That
 //!   update is a max, so the order in which contacts write it does not
 //!   matter. It requires k_e > sup p_col', asserted in [`Snowpack::new`].
+//! - Snow sheared off sideways is removed (decision 0003): the column is
+//!   then virgin snow whose undisturbed surface is z₀ − r. The law above
+//!   applies with δ and δ_p measured from that surface ([`Memory`]).
+//! - Sideways failure is not part of the column law. It is a separate
+//!   elastoplastic shear element per contact station, with yield
+//!   [`Snowpack::lateral_yield`] (core/src/ski/contact.rs).
 
 pub mod column;
 pub mod memory;
@@ -40,36 +46,68 @@ pub struct Snowpack {
     /// stiffness is k = N / z_ref, so breakaway takes μ_s·z_ref of tangential
     /// displacement. Provisional.
     pub z_ref: f64,
+    /// Lateral failure stress S_f = F_t/(L·e) (Pa): the sideways force per
+    /// unit length of contact and unit depth at which the snow ahead of an
+    /// advancing face shears off (Mössner et al. 2013; decision 0003). An
+    /// independent input: it is not predicted by H_V.
+    pub s_f: f64,
+    /// Pre-failure stiffness of the shear element per unit length of
+    /// contact (Pa), the snow's shear modulus. Provisional.
+    pub g_shear: f64,
 }
 
 impl Snowpack {
-    pub fn new(name: &'static str, column: ColumnLaw, ke: f64, mu_static: f64, mu_kinetic: f64, z_ref: f64) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(name: &'static str, column: ColumnLaw, ke: f64, mu_static: f64, mu_kinetic: f64, z_ref: f64, s_f: f64, g_shear: f64) -> Self {
         assert!(ke > column.max_slope(), "elastic reload stiffness must exceed the virgin stiffness (k_e > sup p_col')");
         assert!(mu_static >= mu_kinetic && mu_kinetic >= 0.0 && z_ref > 0.0);
-        Self { name, column, ke, mu_static, mu_kinetic, z_ref }
+        assert!(s_f > 0.0 && g_shear > 0.0);
+        Self { name, column, ke, mu_static, mu_kinetic, z_ref, s_f, g_shear }
     }
 
-    /// Single-layer snow following Mössner et al. (2013)'s p = H_V·δ, with the
-    /// provisional elastic and friction constants.
-    pub fn mossner(name: &'static str, hv: f64) -> Self {
+    /// Single-layer snow following Mössner et al. (2013)'s p = H_V·δ, with
+    /// lateral failure stress S_f and the provisional elastic, shear and
+    /// friction constants.
+    pub fn mossner(name: &'static str, hv: f64, s_f: f64) -> Self {
         let column = ColumnLaw::new(vec![Layer { hardness: hv, capacity: f64::INFINITY }]);
-        Self::new(name, column, KE_FACTOR * hv, MU_STATIC, MU_KINETIC, Z_REF)
+        Self::new(name, column, KE_FACTOR * hv, MU_STATIC, MU_KINETIC, Z_REF, s_f, G_SHEAR)
     }
 
     /// Prepared piste across the range Mössner et al. (2013) measured with
-    /// the same instrument, H_V = 0.04 … 90 N/mm³ (points chosen in it; see
-    /// docs/constants.md).
+    /// the same instrument: H_V = 0.04 … 90 N/mm³ and S_f = 0.04 … 0.40
+    /// N/mm². Points chosen in both ranges; H_V and S_f are uncorrelated in
+    /// the data, so the pairing is a choice (docs/constants.md).
     pub fn soft_piste() -> Self {
-        Self::mossner("Soft piste", 0.2e9)
+        Self::mossner("Soft piste", 0.2e9, 0.06e6)
     }
     pub fn groomed() -> Self {
-        Self::mossner("Groomed", 1.0e9)
+        Self::mossner("Groomed", 1.0e9, 0.12e6)
     }
     pub fn hard_piste() -> Self {
-        Self::mossner("Hard piste", 10.0e9)
+        Self::mossner("Hard piste", 10.0e9, 0.2e6)
     }
     pub fn glacier() -> Self {
-        Self::mossner("Late-summer glacier", 90.0e9)
+        Self::mossner("Late-summer glacier", 90.0e9, 0.3e6)
+    }
+
+    /// Work per unit area dissipated by compacting a virgin column to depth
+    /// e and releasing it: the cost of plowing sideways at depth e, per unit
+    /// area swept.
+    pub fn plow_work<T: Real>(&self, e: T) -> T {
+        if e.val() <= 0.0 {
+            return T::zero();
+        }
+        self.column.energy(e) - self.column.pressure(e).sq() * (0.5 / self.ke)
+    }
+
+    /// Yield of the shear element per unit length of contact at advancing
+    /// depth e: the cheaper of shearing the snow off (S_f·e) and plowing it
+    /// (compaction work per unit area swept). Returns the value and whether
+    /// shear governs.
+    pub fn lateral_yield<T: Real>(&self, e: T) -> (T, bool) {
+        let shear = e * self.s_f;
+        let plow = self.plow_work(e);
+        if shear.val() <= plow.val() { (shear, true) } else { (plow, false) }
     }
 
     /// Pressure at sinkage δ over plastic sinkage δ_p.
@@ -139,6 +177,9 @@ pub const KE_FACTOR: f64 = 10.0;
 pub const MU_STATIC: f64 = 0.12;
 pub const MU_KINETIC: f64 = 0.04;
 pub const Z_REF: f64 = 0.2e-3;
+/// Pre-failure lateral stiffness of snow per unit contact length (Pa):
+/// estimate of the shear modulus of dense snow (docs/constants.md).
+pub const G_SHEAR: f64 = 1.0e8;
 /// Memory grid cell (m).
 pub const MEMORY_CELL: f64 = 0.002;
 
@@ -158,9 +199,15 @@ impl Snow {
     pub fn new(terrain: Terrain, pack: Snowpack) -> Self {
         Self { terrain, pack, memory: Memory::new(MEMORY_CELL) }
     }
-    /// Current surface height: undisturbed surface minus plastic sinkage.
+    /// No snow memory, with memory cells of size `cell`.
+    pub fn with_cell(mut self, cell: f64) -> Self {
+        self.memory = Memory::new(cell);
+        self
+    }
+    /// Current surface height: undisturbed surface minus removed depth and
+    /// compaction.
     pub fn surface(&self, x: f64, y: f64) -> f64 {
-        self.terrain.height(x, y) - self.memory.at(x, y)
+        self.terrain.height(x, y) - self.memory.removed_at(x, y) - self.memory.at(x, y)
     }
 }
 
@@ -172,7 +219,7 @@ mod tests {
     #[test]
     fn load_path_and_energy() {
         let col = ColumnLaw::new(vec![Layer { hardness: 4.0e7, capacity: 0.03 }, Layer { hardness: 1.0e9, capacity: f64::INFINITY }]);
-        let sp = Snowpack::new("test", col, 1.0e10, 0.12, 0.04, 2e-4);
+        let sp = Snowpack::new("test", col, 1.0e10, 0.12, 0.04, 2e-4, 0.1e6, 1e8);
         // Virgin: on the column curve.
         assert_eq!(sp.pressure(0.01, 0.0), sp.column.pressure_f64(0.01));
         // Load to 2 cm, unload: plastic sinkage, then elastic reload meets

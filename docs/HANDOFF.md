@@ -19,7 +19,12 @@ The plan was revised after the first thread: evidence tiers (docs/constants.md),
   - Settles on all four snow types; frictionless energy never rises; h vs h/2 agree to 1–6 %.
 
 ## Next, in order
-1. **Sideways snow resistance (decision 0003).** The model's sideways resistance is plowing, 10–100× too strong on hard snow and resolution-dependent. Implement Mössner's decomposition: column work for the normal direction, an elastoplastic shear element per station for sideways, removal as a second memory field. Gate: `cargo run --release -p edge-bench --example lateral_shear -- <e_mm> <edge_deg>` gives S_f in 0.04–0.40 N/mm², independent of cell size.
+1. **Done: sideways snow resistance (decision 0003).**
+   - Memory frozen in the station's frame for lateral translation, so there is no plowing and the force is still an exact gradient.
+   - Shear element per station.
+   - Removal as a second memory field.
+   - The `lateral_shear` gate passes at every cell size.
+   - **Its flag is the next problem:** uncoupled vertical/lateral failure predicts a carved turn cannot hold on any preset (4–17× short). Next: a decision record for a coupled (V, H) yield surface, then the static-hold and carving gates. Mössner 2014's full text (doi:10.1111/sms.12035, paywalled) would show how their model held carved turns.
 2. **Sourced inputs needed for (1):**
    - **Done: Mössner 2013 full text read.** There is no per-site table, H_V is unrelated to density and S_f is unrelated to H_V, so presets carry S_f as an independent input (0003). The measured test used a 90° blade.
    - The unloading stiffness source (doi:10.1111/sms.12035) is paywalled. It would retire the k_e patch: it needs a manual download.

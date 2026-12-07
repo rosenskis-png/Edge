@@ -1,9 +1,18 @@
-//! Snow memory: the plastic sinkage δ_p(x, y) left by everything that has
-//! compacted the snow, stored at the nodes of a fine square grid and
+//! Snow memory: two fields stored at the nodes of a fine square grid and
 //! interpolated linearly on triangles (each cell split along its
-//! (i,j)–(i+1,j+1) diagonal). The field is therefore continuous and exactly
-//! linear along any straight segment between grid-line crossings, which is
-//! what the contact integration needs.
+//! (i,j)–(i+1,j+1) diagonal), so both are continuous and exactly linear
+//! along any straight segment between grid-line crossings, which is what the
+//! contact integration needs.
+//!
+//! - **Removed depth r(x, y):** snow sheared off and carried away (decision
+//!   0003). The column below is virgin snow whose surface is z₀ − r.
+//! - **Compaction c(x, y):** plastic sinkage below that surface left by
+//!   everything that has compacted it (δ_p of decision 0002, now measured
+//!   from z₀ − r).
+//!
+//! Removal to a level below the current surface (z₀ − r − c) takes away
+//! the compacted snow with it: r ← level, c ← 0. Removal above the current
+//! surface changes nothing. Both fields only ever lower the surface.
 //!
 //! Tiles are allocated only where the snow has been compacted. The grid
 //! smears features narrower than a cell; on hard snow and ice the
@@ -15,10 +24,17 @@ use std::collections::BTreeMap;
 
 const TILE: i64 = 64;
 
+#[derive(Clone, Copy)]
+enum Field {
+    Compaction = 0,
+    Removed = 1,
+}
+
 #[derive(Clone, Debug)]
 pub struct Memory {
     cell: f64,
-    tiles: BTreeMap<(i64, i64), Vec<f32>>,
+    /// Per node: [compaction c, removed depth r].
+    tiles: BTreeMap<(i64, i64), Vec<[f32; 2]>>,
 }
 
 /// A grid line: x = level (family 0), y = level (1) or x − y = level (2).
@@ -71,24 +87,48 @@ impl Memory {
     fn split(i: i64) -> (i64, usize) {
         (i.div_euclid(TILE), i.rem_euclid(TILE) as usize)
     }
-    /// δ_p at grid node (i, j).
-    pub fn node(&self, i: i64, j: i64) -> f64 {
+    fn field(&self, f: Field, i: i64, j: i64) -> f64 {
         let (ti, li) = Self::split(i);
         let (tj, lj) = Self::split(j);
-        self.tiles.get(&(ti, tj)).map_or(0.0, |t| t[lj * TILE as usize + li] as f64)
+        self.tiles.get(&(ti, tj)).map_or(0.0, |t| t[lj * TILE as usize + li][f as usize] as f64)
     }
-    /// δ_p(i, j) ← max(δ_p(i, j), v). Plastic sinkage never decreases.
+    fn slot(&mut self, i: i64, j: i64) -> &mut [f32; 2] {
+        let (ti, li) = Self::split(i);
+        let (tj, lj) = Self::split(j);
+        let t = self.tiles.entry((ti, tj)).or_insert_with(|| vec![[0.0; 2]; (TILE * TILE) as usize]);
+        &mut t[lj * TILE as usize + li]
+    }
+    /// Compaction c at grid node (i, j).
+    pub fn node(&self, i: i64, j: i64) -> f64 {
+        self.field(Field::Compaction, i, j)
+    }
+    /// Removed depth r at grid node (i, j).
+    pub fn node_removed(&self, i: i64, j: i64) -> f64 {
+        self.field(Field::Removed, i, j)
+    }
+    /// c(i, j) ← max(c(i, j), v). Compaction never decreases (except by
+    /// removal).
     pub fn raise(&mut self, i: i64, j: i64, v: f64) {
         if v <= 0.0 {
             return;
         }
-        let (ti, li) = Self::split(i);
-        let (tj, lj) = Self::split(j);
-        let t = self.tiles.entry((ti, tj)).or_insert_with(|| vec![0.0; (TILE * TILE) as usize]);
-        let k = lj * TILE as usize + li;
+        let n = self.slot(i, j);
         let v = v as f32;
-        if v > t[k] {
-            t[k] = v;
+        if v > n[0] {
+            n[0] = v;
+        }
+    }
+    /// Remove the snow above `level` (depth below the undisturbed surface)
+    /// at node (i, j): if the level is below the current surface r + c, the
+    /// node becomes virgin snow at that level (r ← level, c ← 0).
+    pub fn remove_to(&mut self, i: i64, j: i64, level: f64) {
+        if level <= 0.0 {
+            return;
+        }
+        let n = self.slot(i, j);
+        let level = level as f32;
+        if level > n[0] + n[1] {
+            *n = [0.0, level];
         }
     }
     fn any_tile_in(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
@@ -103,56 +143,75 @@ impl Memory {
         false
     }
 
-    /// δ_p at a point, by linear interpolation on the triangle containing
-    /// the reference point (xr, yr). The field is continuous, so the choice
-    /// only matters for derivatives; pass a point strictly inside the piece
-    /// (from [`Memory::breakpoints`]) being integrated so that derivatives
-    /// follow that piece's plane.
-    pub fn eval_in<T: Real>(&self, x: T, y: T, xr: f64, yr: f64) -> T {
+    fn eval_field_in<T: Real>(&self, f: Field, x: T, y: T, xr: f64, yr: f64) -> T {
         let c = self.cell;
         let (i, j) = ((xr / c).floor() as i64, (yr / c).floor() as i64);
         let fx = x / c - i as f64;
         let fy = y / c - j as f64;
-        let v00 = self.node(i, j);
-        let v11 = self.node(i + 1, j + 1);
+        let v00 = self.field(f, i, j);
+        let v11 = self.field(f, i + 1, j + 1);
         if (xr / c - i as f64) >= (yr / c - j as f64) {
-            let v10 = self.node(i + 1, j);
+            let v10 = self.field(f, i + 1, j);
             fx * (v10 - v00) + fy * (v11 - v10) + v00
         } else {
-            let v01 = self.node(i, j + 1);
+            let v01 = self.field(f, i, j + 1);
             fy * (v01 - v00) + fx * (v11 - v01) + v00
         }
     }
 
-    /// δ_p at a point (f64).
+    /// Compaction c at a point, by linear interpolation on the triangle
+    /// containing the reference point (xr, yr). The field is continuous, so
+    /// the choice only matters for derivatives; pass a point strictly inside
+    /// the piece (from [`Memory::breakpoints`]) being integrated so that
+    /// derivatives follow that piece's plane.
+    pub fn eval_in<T: Real>(&self, x: T, y: T, xr: f64, yr: f64) -> T {
+        self.eval_field_in(Field::Compaction, x, y, xr, yr)
+    }
+    /// Removed depth r at a point (as [`Memory::eval_in`]).
+    pub fn eval_removed_in<T: Real>(&self, x: T, y: T, xr: f64, yr: f64) -> T {
+        self.eval_field_in(Field::Removed, x, y, xr, yr)
+    }
+
+    /// Compaction c at a point (f64).
     pub fn at(&self, x: f64, y: f64) -> f64 {
         self.eval_in(x, y, x, y)
     }
+    /// Removed depth r at a point (f64).
+    pub fn removed_at(&self, x: f64, y: f64) -> f64 {
+        self.eval_removed_in(x, y, x, y)
+    }
 
-    /// Plane of the triangle containing (xr, yr): δ_p = v + gx·x + gy·y.
-    fn plane(&self, xr: f64, yr: f64) -> [f64; 3] {
+    /// Plane of field `f` on the triangle containing (xr, yr):
+    /// value = v + gx·x + gy·y.
+    fn plane(&self, f: Field, xr: f64, yr: f64) -> [f64; 3] {
         let c = self.cell;
         let (i, j) = ((xr / c).floor() as i64, (yr / c).floor() as i64);
-        let v00 = self.node(i, j);
-        let v11 = self.node(i + 1, j + 1);
+        let v00 = self.field(f, i, j);
+        let v11 = self.field(f, i + 1, j + 1);
         let (gx, gy) = if (xr / c - i as f64) >= (yr / c - j as f64) {
-            let v10 = self.node(i + 1, j);
+            let v10 = self.field(f, i + 1, j);
             ((v10 - v00) / c, (v11 - v10) / c)
         } else {
-            let v01 = self.node(i, j + 1);
+            let v01 = self.field(f, i, j + 1);
             ((v11 - v01) / c, (v01 - v00) / c)
         };
         [v00 - gx * (i as f64 * c) - gy * (j as f64 * c), gx, gy]
     }
 
-    /// Gradient (∂δ_p/∂x, ∂δ_p/∂y) on the triangle containing (xr, yr).
+    /// Gradient (∂c/∂x, ∂c/∂y) on the triangle containing (xr, yr).
     pub fn gradient_at(&self, xr: f64, yr: f64) -> (f64, f64) {
-        let pl = self.plane(xr, yr);
+        let pl = self.plane(Field::Compaction, xr, yr);
+        (pl[1], pl[2])
+    }
+    /// Gradient (∂r/∂x, ∂r/∂y) on the triangle containing (xr, yr).
+    pub fn removed_gradient_at(&self, xr: f64, yr: f64) -> (f64, f64) {
+        let pl = self.plane(Field::Removed, xr, yr);
         (pl[1], pl[2])
     }
 
     /// Breakpoints 0 = t₀ < t₁ < … < t_n = 1 splitting the segment
-    /// (xa, ya) → (xb, yb) into pieces on each of which δ_p is one plane:
+    /// (xa, ya) → (xb, yb) into pieces on each of which both fields are one
+    /// plane:
     /// crossings of grid lines and cell diagonals, with neighbouring pieces
     /// on the same plane merged. Appends to `out` (cleared first).
     ///
@@ -186,14 +245,17 @@ impl Memory {
         // Lines through one point (a grid vertex): keep one; the field is
         // continuous so any of them locates the kink to first order.
         ts.dedup_by(|p, q| (p.t - q.t).abs() < 1e-12);
-        let mut prev: Option<[f64; 3]> = None;
+        let mut prev: Option<[[f64; 3]; 2]> = None;
+        let same_plane = |q: &[f64; 3], pl: &[f64; 3]| {
+            let tol = 1e-12 * (1.0 + q[0].abs());
+            (q[0] - pl[0]).abs() <= tol && (q[1] - pl[1]).abs() <= 1e-9 * (1.0 + q[1].abs()) && (q[2] - pl[2]).abs() <= 1e-9 * (1.0 + q[2].abs())
+        };
         for w in ts.windows(2) {
             let tm = 0.5 * (w[0].t + w[1].t);
-            let pl = self.plane(xa + (xb - xa) * tm, ya + (yb - ya) * tm);
+            let (xm, ym) = (xa + (xb - xa) * tm, ya + (yb - ya) * tm);
+            let pl = [self.plane(Field::Compaction, xm, ym), self.plane(Field::Removed, xm, ym)];
             if let Some(q) = prev {
-                let tol = 1e-12 * (1.0 + q[0].abs());
-                let same = (q[0] - pl[0]).abs() <= tol && (q[1] - pl[1]).abs() <= 1e-9 * (1.0 + q[1].abs()) && (q[2] - pl[2]).abs() <= 1e-9 * (1.0 + q[2].abs());
-                if same {
+                if same_plane(&q[0], &pl[0]) && same_plane(&q[1], &pl[1]) {
                     continue;
                 }
                 out.push(w[0]);
@@ -264,5 +326,25 @@ mod tests {
         }
         u.breakpoints(-0.03, -0.02, 0.04, 0.03, &mut bps);
         assert_eq!(bps.len(), 2);
+        // A removal step in the patch splits it again.
+        u.remove_to(5, 3, 5e-3);
+        u.breakpoints(-0.03, 0.006, 0.04, 0.006, &mut bps);
+        assert!(bps.len() > 2);
+    }
+
+    #[test]
+    fn removal_takes_compacted_snow_with_it() {
+        let mut m = Memory::new(0.002);
+        m.raise(0, 0, 1e-3);
+        // Above the current surface (r + c = 1 mm): nothing to remove.
+        m.remove_to(0, 0, 0.5e-3);
+        assert_eq!((m.node(0, 0), m.node_removed(0, 0)), (1e-3f32 as f64, 0.0));
+        // Below it: virgin snow at the new level.
+        m.remove_to(0, 0, 2e-3);
+        assert_eq!((m.node(0, 0), m.node_removed(0, 0)), (0.0, 2e-3f32 as f64));
+        // Compaction is then measured from the removed surface.
+        m.raise(0, 0, 0.3e-3);
+        m.remove_to(0, 0, 2.2e-3);
+        assert_eq!(m.node_removed(0, 0), 2e-3f32 as f64);
     }
 }

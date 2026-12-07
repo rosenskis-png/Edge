@@ -200,6 +200,7 @@ impl World {
     /// Advance one step.
     pub fn step(&mut self) -> Result<StepStats, SolveError> {
         let h = self.h;
+        self.prepare_systems();
         self.topology();
         let topo = self.topo.take().expect("topology");
         let result = self.step_inner(&topo, h);
@@ -522,7 +523,16 @@ impl World {
 
     /// Solve for static equilibrium (F + m g = 0) by Newton's method on the
     /// configuration. Velocities are set to zero.
+    /// Let systems fix per-step data at the step's starting states.
+    fn prepare_systems(&mut self) {
+        let states = self.states();
+        for s in self.systems.iter_mut() {
+            s.prepare(&states);
+        }
+    }
+
     pub fn solve_static(&mut self, tol: f64, max_iters: usize) -> Result<usize, SolveError> {
+        self.prepare_systems();
         self.topology();
         let topo = self.topo.take().expect("topology");
         let r = self.static_inner(&topo, tol, max_iters);

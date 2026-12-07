@@ -2,7 +2,10 @@
 
 A big-mountain freeride ski game built on real ski–snow physics: a body standing on two flexible skis, on snow that behaves like a layered material. It is not a vehicle driving down a road.
 
-**Status:** Milestone 1 in progress. Built and verified: the solver, the flexible ski, snow compaction with memory, friction and the test rig. Sideways snow resistance is being redesigned after it failed its measured test (docs/decisions/0003). Current state: docs/HANDOFF.md.
+**Status:** Milestone 1 in progress.
+- **Built and verified:** the solver, the flexible ski, snow compaction with memory, sideways shear failure with removal (passes Mössner's lateral test at every resolution), friction and the test rig.
+- **Next:** the arithmetic of decision 0003 shows edge hold in a carved turn is missing a mechanism (vertical–lateral coupling).
+- Current state: docs/HANDOFF.md.
 
 This document is the vision and the rules everything gets measured against.
 
