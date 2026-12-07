@@ -155,6 +155,7 @@ The dev viewer is a permanent laboratory tool, not a prototype of the game rende
 - **Memory has two scales:**
   - **Short-term, per ski.** The groove the tip cuts is what the tail rides in moments later. This makes the transition from carving to skidding happen below one degree of slip, and makes edge catches possible: a leading edge driven into uncut snow.
   - **Long-term, coarse.** Tracks in powder and terrain that stays changed.
+- **No snow types.** A location has a snow state: density, compaction resistance, bond strength, temperature, water, damage. Every location obeys the same laws. Powder, hard pack, crud and corn are regimes that emerge from state and motion, never inputs ([decision 0006](docs/decisions/0006-one-snow.md)).
 - **Same law everywhere.** Ice is the same material law at very high hardness, and slush is the same law when wet. Rocks are non-penetrable, high-friction material in the same field.
 - **True static friction.** A ski can stand still on a slope and an edge can hold. No speed-based smoothing is allowed to make things creep.
 

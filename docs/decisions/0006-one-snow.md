@@ -1,0 +1,128 @@
+# 0006 — One snow: continuous local state, one set of laws, emergent "types"
+
+**Status:** proposed. This is the frame the other snow decisions (0002–0005) are held to. Nothing in the code is "powder", "hard pack" or "crud". A location has a snow *state*, every location obeys the *same laws*, and what a skier would call a type is a region of behaviour that comes out of the state and the ski's motion.
+
+Rock and other non-snow materials stay separate (non-penetrable, own friction). Ice is snow at the dense limit, not a separate material.
+
+## Where things stand (audit)
+**Already one law everywhere:**
+- the column compaction law (0002) with layers, memory, elastic reload and exact-gradient forces;
+- bristle friction;
+- the flowing-layer friction (0004).
+
+**Types in disguise:**
+- **Presets.** `soft_piste`, `groomed`, `hard_piste`, `glacier` are four H_V values. They are fine as test fixtures, but nothing beyond tests may select behaviour by name.
+- **k_e = 10·H_V.** An unsourced ratio that ties elastic stiffness to hardness.
+- **Friction constants.** μ_s, μ_k are constant; they should depend on temperature, speed and water.
+- **S_f(ρ).** A density-only regression. The data say density is nowhere near enough (below).
+
+**Missing:**
+- a density field;
+- microstructure, damage and sintering state;
+- inertia of displaced snow (0005);
+- lateral coupling of stiff layers (crust as a plate);
+- water and temperature.
+
+## What the data say about "properties" (Mössner et al. 2013, full text read)
+- **Conditions:**
+  - 236 penetration and 108 shear tests on groomed Alpine slopes, density 420–740 kg/m³;
+  - penetration tool L = 200 mm, W = 62 mm, edge angle 0°–60°, quasi-static loads 12–492 N;
+  - shear measured at the *onset* of failure only.
+- **Results:**
+  - **H_V shows no relation to density** (p = 0.99) or to drop-cone penetrometer hardness (p = 0.83), while it spans 0.04–90 N/mm³.
+  - **S_f relates only weakly to density:** S_f = −0.047 + 0.00031ρ, rmse 0.059 N/mm² on values of 0.04–0.40.
+  - **H_V and S_f are independent of each other** (n = 35, p = 0.52).
+- **Consequences:**
+  1. A density-only snow state cannot produce real snow. At the same density, snow differs by three orders of magnitude in compaction resistance, because of bonding, sintering, temperature and water.
+  2. At least **two independent mechanical properties** exist even within groomed snow:
+     - resistance to further compaction (H_V);
+     - bond strength in shear (S_f).
+  3. Edge hold comes from both. The edge sinks to e ≈ √(2F·tan θ/(H_V·L)) and holds S_f·e·L. So grip ∝ S_f/√H_V.
+     - "Ice" (tiny e despite strong snow) emerges from H_V and S_f, with no ice type.
+     - So does "soft snow that holds" (deep e).
+- **Two findings that correct earlier plans:**
+  - **Locality.** The volume law F_n = H_V·V holds across edge angles 0°–60° with only a 15 % trend, (0.99 + 0.14θ)·H_V·V, although the contact width changes from 62 mm to a few mm.
+    - So the compaction response is local: each point's pressure depends on its own depth, which is the column model's assumption.
+    - My first guess, that H_V hides a zone depth proportional to contact width (so wider skis would see lower H_V), is refuted by this data.
+    - The zero-intercept linear rise of pressure with depth remains physically unexplained (open problem P2).
+  - **Machining theory fails at the onset of failure.** Merchant's shear-plane theory (S_f = 2S·cot((θ − ψ)/2)) predicts a steep rise of shearing resistance at low edge angles. Measured S_f is flat on hard snow and falls slightly on soft snow (S_f = 0.059(1 − 0.266θ)).
+    - 0005's plan to use cutting theory for the advancing face must explain this, or not be used.
+    - Candidate explanation (hypothesis): a wedge of compacted snow forms at the edge (the "dead zone" of soil cutting at large cutting angles). The failure plane is then set by the wedge, not the edge angle.
+    - Continued (dynamic) shearing was not measured. Its speed dependence is still unsourced.
+
+## Proposed: the snow state
+**Per layer of each column**, evolving in play. Every mechanical parameter the laws read is a function of this state, through sourced relations where they exist (level 2). Where they don't, the parameter is carried as a state field with a sourced range (level 1). Level 1 already removes types; level 2 deepens where the properties come from.
+
+| State variable | Meaning | Feeds |
+|---|---|---|
+| ρ | density | inertia, compaction capacity (ρ → ρ_lock), S_f trend, E |
+| compaction resistance (H_V today; plastic hardening modulus over a material length) | how hard further compaction is | column law |
+| bond strength (S_f today; cohesion) | shear failure at an advancing face | 0003 shear element |
+| snow-on-snow friction (tan φ) | residual granular friction | plow pile, flow, chunks |
+| temperature T | bonding, brittleness, base friction | all of the above over time |
+| liquid water θ_w | capillary cohesion, slush, glide | cohesion, friction |
+| damage D (fraction of bonds broken by recent action) | disturbed vs sintered snow at the same density | strength and stiffness; heals by sintering |
+
+- **Microstructure.** Sintering degree (bond/grain size) and grain size are the level-2 variables behind compaction resistance and bond strength. They are the same variables snowpack models such as SNOWPACK carry, so the mountain's snowpack processes can produce them later.
+
+**Evolution laws** (all general, none per type):
+- compaction raises ρ and memory (exists);
+- shear-off removes snow and deposits it as damaged snow (0003, 0005, 0004);
+- damage heals by sintering at a temperature-dependent rate (source to find: age hardening of disturbed or groomed snow);
+- melt and refreeze change θ_w and bonding.
+
+Chop, frozen chunder, corn and crud are then histories, not inputs.
+
+## The laws: one set, everywhere
+1. **Compaction:** the column law (0002) with local compaction resistance and a capacity from density. Local, as Mössner's edge-angle invariance supports.
+2. **Inertia of displaced snow** (0005): the momentum flux of the compaction front, from ρ and the compaction it causes. It is bounded by the elastic impedance where snow barely compacts, and it is the same formula in powder and on ice; only the numbers differ.
+3. **Shear at the advancing face** (0003) with the local bond strength, plus a dynamic term once sourced.
+4. **Granular friction** for retained, flowing or loose snow (0004, 0005 A3).
+5. **Lateral coupling of stiff layers.**
+   - A layer whose stiffness and cohesion make it act as a plate spreads load between columns: plate bending stiffness from its state, failure from its tensile strength.
+   - Breakable crust, wind slab and a frozen surface on soft snow are this one law. It is the missing structural piece for the Milestone 1 crust gate.
+6. **Base friction** of ski on snow, μ(T, v, θ_w, ρ). Not snow-on-snow; it is listed so it doesn't stay constant.
+
+## Emergent "types": a regime map
+What a skier calls a type is where a location sits on a few dimensionless numbers, computed from state and motion, never stored:
+
+| Number | Compares | Large | Small |
+|---|---|---|---|
+| ρ·v_n² / (compaction resistance × depth) | snow inertia vs compaction | powder float, speed settling, tip dive | static sinkage only (groomed) |
+| ρ·v_t² / S_f | inertia vs bond strength at the face | soft-snow skid "wall" | static shear-off |
+| S_f / √(H_V) at the load | edge hold | holds | "ice": edge skates |
+| soft-layer depth / ski width | sinkage capacity vs footprint | deep: float matters | shallow: base reached, "dust on crust" |
+| plate length of a stiff layer / ski length | load spreading | supportive crust | breakable crust |
+| e / grain size | cut depth vs microstructure | continuum | grain-scale bite (hard snow, ice: open problem P3) |
+
+## Open problems (where this may push past current snow science)
+- **P1. Map microstructure to the two independent properties.** Evidence and leads: Johnson & Schneebeli 1999 (penetration force = number of bonds × bond force); elastic modulus vs density and microstructure (Mellor 1975, and later micro-CT studies); the elasto-viscoplastic Cam-Clay family with cohesion, compaction hardening and bond breakage against sintering (Gaume et al. 2018; Li et al. 2021; Bonnetier et al. 2026). Until done, level 1 carries the two properties as state with sourced ranges.
+- **P2. Why is pressure linear in depth with zero intercept, and local?** A crushable column under uniform stress predicts a plateau, not a line.
+  - Candidates:
+    - a near-surface hardness gradient in groomed snow;
+    - hardening concentrated in a band of material thickness;
+    - elastic-plastic grain contacts.
+  - A wrong answer here makes powder (where the law is extrapolated) wrong.
+  - Test: the snow lab (0005) with sourced low-density compression data (crush curves, compaction bands).
+- **P3. Edge bite below the grain scale.** On hard snow, e ≈ 0.05–0.3 mm is below the grain size, so continuum laws are formally invalid. S_f there is a statistical bond property. Leads: Johnson & Schneebeli bond counting; Lieu & Mote 1984 ice machining.
+- **P4. The face failure mechanism** (compacted wedge vs shear plane) and its speed dependence (continued shearing). Data needed: Brown & Outwater 1989 (dynamic shear tool); Hirano & Tada oblique cutting; the later side-slipping "machining snow and ice" paper (not yet retrieved); snow cutting force measurements.
+- **P5. Water.** Capillary cohesion at low θ_w, loss of cohesion and viscous drag at high θ_w (slush). Sources needed.
+
+Method for each: derive, then check against data the derivation was not fitted to. Cross-prediction is the gate. The H_V geometry guess above is the template: it was derived, checked, and refuted within the hour.
+
+## Consequences for the code (in order)
+1. **Snowpack built from a state.** `Snowpack` takes a layer state (compaction resistance, bond strength, ρ, friction, T, θ_w, damage). The four presets become documented example states used by tests only.
+2. **0003 with S_f read from the local state**, not from a preset, from its first commit.
+3. **Density and damage fields** in memory beside δ_p and removal r. Deposits (0004/0005) write damaged, low-density snow.
+4. **The snow lab bench** (0005): every law checked against sourced data across the state space, not per type.
+5. **Plate coupling** for stiff layers before the crust gate.
+6. **Level 2 relations** as P1 yields them.
+
+## References
+- Mössner M., Innerhofer G., Schindelwig K., Kaps P., Schretter H., Nachbauer W. (2013). Measurement of mechanical properties of snow for simulation of skiing. *J. Glaciol.* 59(218):1170–1178, doi:10.3189/2013JoG13J031. Full text read for this record.
+- Johnson J.B., Schneebeli M. (1999). Penetration force F = N·f from microstructure. Cited in Mössner 2013.
+- Gaume J. et al. (2018). Dynamic anticrack propagation in snow. *Nat. Commun.* 9, doi:10.1038/s41467-018-05181-w. Modified Cam-Clay with a cohesion shift; hardening and softening by p₀.
+- Li X. et al. (2021). *Landslides*, doi:10.1007/s10346-021-01692-8. Densification and granulation from one elastoplastic law.
+- Bonnetier et al. (EGU 2026). Elasto-viscoplastic Cam-Clay-type law with compaction hardening and bond breakage against sintering.
+- Huang and Lee; indentation size effects in snow (*J. Glaciol.*, doi:10.3189/2013JoG12J064): strength falls with indenter size; grain size matters.
+- Johnson J.B. et al. (1993). Gas-gun shock compaction of snow, 2–40 MPa (ERDC). Furnish & Boslough (1996), Hugoniot of snow (Sandia). Brown R.L. (1980), pressure waves in snow (*J. Glaciol.*). Compaction-front data; mostly above ski pressures.

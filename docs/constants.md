@@ -41,7 +41,7 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 |---|---|---|---|
 | Penetration law | p = H_V·δ (single layer) | sourced | Mössner et al. 2013, J. Glaciol. 59(218):1170–1178, "p = H_V ε, F_n = H_V V" |
 | H_V presets | 0.2 / 1 / 10 / 90 N/mm³ | sourced range, chosen points | Same paper: H_V measured from 0.04 (fresh snow on pistes) to 90 N/mm³ (late-summer glacier). Soft piste, groomed, hard piste, glacier are points inside the measured range, not fits to any outcome. |
-| Failure shear stress S_f | 0.04–0.40 N/mm² | sourced (not yet used) | Same paper; S_f(ρ) = −0.047 + 0.00031ρ. For the flagged shear-off mechanism (decision 0002). |
+| Failure shear stress S_f | 0.04–0.40 N/mm² | sourced (not yet used) | Same paper; S_f(ρ) = −0.047 + 0.00031ρ with rmse 0.059 N/mm² (weak). Onset of failure only, quasi-static. **H_V and S_f are statistically independent** (n = 35, p = 0.52), and H_V is unrelated to density (p = 0.99) over 420–740 kg/m³. So they are two independent state properties, not functions of density (decision 0006). Tool 200 × 62 mm, loads 12–492 N, edge angle 0°–60°: F_n = (0.99 + 0.14θ)·H_V·V. |
 | k_e (elastic reload) | 10·H_V | provisional | No source. Must exceed the virgin stiffness. Sets rebound and groove-wall stiffness. |
 | μ_k | 0.04 | estimate | Within the 0.02–0.1 range reported for polyethylene bases on snow. Needs a citation tied to temperature and speed. |
 | μ_s | 0.12 | provisional | No source for ski-on-snow static friction. |

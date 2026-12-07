@@ -1,6 +1,6 @@
 # 0005 — Near-field snow: what displaced snow does beneath and around the ski
 
-**Status:** proposed. **This is the priority snow track.** It depends on 0003 (shear at the advancing face), which is implemented first. Sluff and spray (0004) are secondary and receive what this track ejects.
+**Status:** proposed. **This is the priority snow track,** held to the frame of [0006](0006-one-snow.md): one set of laws, local snow state, no snow types. It depends on 0003 (shear at the advancing face), which is implemented first. Sluff and spray (0004) are secondary and receive what this track ejects.
 
 ## Principle
 Every gram of snow the ski displaces is accounted for, and the force on the ski is what that displacement costs. A piece of snow the ski meets can be:
@@ -50,6 +50,7 @@ The README already requires this ("the momentum of the displaced snow adds resis
 - **A1. Shear-off at the advancing face:** 0003.
 - **A2. Inertia of displaced snow.**
   - **Snowplow field tests** split a plow's resistance into rolling, sliding (friction × edge load), cutting and snow-casting (∝ speed²) terms (Tanaka, TRB SR 115). Model tests found cutting resistance growing with cutting speed.
+  - **Caveat (0006):** Mössner et al. 2013 found that Merchant machining theory badly overpredicts the edge-angle dependence of *initial* shear failure. Measured S_f is flat or slightly falling with edge angle. Cutting theory is a candidate only if it explains that, e.g. a compacted dead-zone wedge at the edge.
   - **An edged, skidding ski is an oblique blade.** Shear-plane cutting theory for granular materials includes inertial forces and the oblique-blade ("snow plough") effect (Miedema, Delft Sand, Clay and Rock Cutting Model). It is the candidate framework for A1 and A2 together.
     - It must reduce to Mössner's measured S_f at low speed.
     - It must reproduce measured cutting forces in compacted snow: 400–500 kg/m³, cut depths 10–40 mm, blade angles 15°–90°, with horizontal, lateral and vertical components measured (core.ac.uk 81247132).

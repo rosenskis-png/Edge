@@ -33,6 +33,10 @@
    - native/WASM identical results and the touch dev viewer (not started).
 
 ## Snow-on-snow: priority is the near field (decision 0005), sluff and spray second (0004)
+- **Frame: [0006](decisions/0006-one-snow.md), one snow.**
+  - No snow types in code: a local snow state, the same laws everywhere, types emerge as regimes.
+  - Mössner 2013 full text: H_V and S_f are independent, and neither is set by density. The state needs at least compaction resistance and bond strength, plus density, temperature, water and damage.
+  - Next code step: build `Snowpack` from a layer state (presets become test states), then 0003 reading S_f from that state.
 - **0005 (priority).** What displaced snow does beneath and around the ski: compaction, shear-off, inertia, the plow pile, extrusion, snow above the ski, crust. Every force is inside the coupled solve.
   - Order: implement 0003, read the listed sources, build a ski-less snow lab bench, then add the inertia of displaced snow (the biggest felt gap in soft snow and powder), then the plow pile, deep snow, crust.
 - **0004 (secondary, bar: physically driven and convincing).**
