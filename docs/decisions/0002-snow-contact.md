@@ -55,6 +55,20 @@ The snow must be a material, not a surface with a friction coefficient: the ski 
   2. **A 2D cross-section plasticity model** (Drucker–Prager in the y–z plane per station). Physically richest; an order of magnitude more cost and parameters, few of them sourced.
   3. **Recommendation: option 1.** It uses exactly the data we have (S_f with H_V from the same instrument), adds one mechanism, and keeps energy consistency.
 
+## Measured on the rig (bench/src/rig.rs, `settle` example)
+40 kg carriage on one All-mountain ski, flat snow, dropped from 10 µm, 1 s simulated:
+
+| Snow | H_V (N/mm³) | Max sinkage, h = 0.5 / 0.25 ms (µm) | Fz at 1 s, h / h/2 (N; weight 423) |
+|---|---|---|---|
+| Soft piste | 0.2 | 224 / 226 | 368 / 371 |
+| Groomed | 1 | 59 / 60 | 445 / 448 |
+| Hard piste | 10 | 13.4 / 13.6 | 399 / 402 |
+| Glacier | 90 | 10.6 / 11.3 | 432 / 439 |
+
+- **Energy.** Frictionless, the total energy (bodies + elastic + stored snow work) never rises over a step. With friction it rises by up to 2·10⁻⁵ J in a step: bristle storage, which the total does not include.
+- **Time-step agreement** within 1 % in force and 1–6 % in sinkage at the same instant of a still-ringing response.
+- **Flag: the rig still rings ±10 % after 1 s.** Unload/reload below the previous maximum is purely elastic (k_e), so after the first compaction the only losses are the ski's material damping and the binding. Real snow reloads with hysteresis (viscoplastic). This is unsourced: no damping is added until there is data. It governs chatter and how fast a ski settles into its groove.
+
 ## Other open items
 - **Deep snow and powder.** Mössner covers compacted piste snow only. The layered law can represent soft-over-hard, but powder needs sourced pressure–sinkage data, and deep snow needs the ski's top surface in the column model (snow above the ski).
 - **Breakable crust** needs a plate (bending + fracture) layer; columns cannot represent it.
