@@ -5,7 +5,9 @@
 ## Evidence (bench/examples/lateral_shear.rs)
 Mössner's sideways shear test replicated with prescribed motion: a 0.3 m uniform tool, edged 45°, pressed to depth e (imprinting as it goes), then pushed sideways the way its base faces, at constant depth. Friction excluded. Measured value to compare: S_f = F_t/(L·e) = 0.04–0.40 N/mm² (Mössner et al. 2013, J. Glaciol. 59(218); S_f(ρ) = −0.047 + 0.00031ρ, ρ in kg/m³).
 
-Implied S_f (N/mm²) from the current model, e = 1 mm:
+**Correction from the full text (Mössner 2013).** The field test used a **vertical blade (edge angle 90°)**, except at two sites, rotated by hand until it sheared off (static). Rerun at 90°, the model gives the same implied S_f as at 45° below (groomed 0.45, hard 4.5, glacier 40.5 N/mm² at e = 1 mm, converged from 1 mm cells). The diagnosis holds at the measured geometry. The gate compares at 90°. Other angles are secondary: S_f depends on angle on soft snow only.
+
+Implied S_f (N/mm²) from the current model, e = 1 mm, 45°:
 
 | Snow (H_V, N/mm³) | cell 2 mm | 1 mm | 0.5 mm | 0.25 mm |
 |---|---|---|---|---|
@@ -45,10 +47,10 @@ Consequences:
 - **Edge grip on a slope** is the shear strength of the snow ahead of the edge at its current penetration (S_f·L·e), plus friction. No resolved groove is needed.
 - **Two-scale memory is demoted.** It is no longer required for grip, only for accuracy of vertical groove riding (afterbody in the forebody's groove), and should be built only if a convergence test of vertical groove riding shows the 2 mm raster is insufficient. Memory must still resolve ruts and tracks (cm scale), which the raster does.
 - **Rut guidance** comes through e (a ski pressed toward a rut wall meets a deeper advancing face), not through plowing.
-- **Presets need density** (for S_f(ρ), and for damping and elastic modulus). Assigning density to H_V presets needs a sourced relation or measured pairs (Mössner 2013 reports both per snow type: read the full paper).
+- **Presets need S_f as their own input.** The full paper has no per-site table. H_V shows no relation to density (p = 0.99) and S_f none to H_V (p = 0.52), so neither can be derived from the other. Each preset carries (H_V, S_f) from the measured ranges, endpoints paired by site, and the gates report the spread across S_f for the middle presets. Density is still needed for damping and the elastic modulus, and S_f(ρ) gives a rough cross-check.
 
 ## Acceptance
-- `lateral_shear` reproduces S_f(ρ) within the measured range, independent of memory cell size.
+- `lateral_shear` at a 90° blade returns the preset's S_f (within the measured 0.04–0.40 N/mm²), independent of memory cell size and of H_V.
 - An existing groove still guides a ski.
 - The exact-gradient and Jacobian tests are rewritten for the new split.
 - Then static hold on a slope (dynamic rig) and carve→skid.

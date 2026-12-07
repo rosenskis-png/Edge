@@ -21,7 +21,8 @@ The plan was revised after the first thread: evidence tiers (docs/constants.md),
 ## Next, in order
 1. **Sideways snow resistance (decision 0003).** The model's sideways resistance is plowing, 10–100× too strong on hard snow and resolution-dependent. Implement Mössner's decomposition: column work for the normal direction, an elastoplastic shear element per station for sideways, removal as a second memory field. Gate: `cargo run --release -p edge-bench --example lateral_shear -- <e_mm> <edge_deg>` gives S_f in 0.04–0.40 N/mm², independent of cell size.
 2. **Sourced inputs needed for (1):**
-   - Density for each snow preset (Mössner 2013 full text reports H_V and density per snow type; doi:10.3189/2013JoG13J031).
+   - **Done: Mössner 2013 full text read.** There is no per-site table, H_V is unrelated to density and S_f is unrelated to H_V, so presets carry S_f as an independent input (0003). The measured test used a 90° blade.
+   - The unloading stiffness source (doi:10.1111/sms.12035) is paywalled. It would retire the k_e patch: it needs a manual download.
    - Snow elastic modulus vs density (Mellor 1975, IAHS Publ. 114, Fig. 2; read values from the plot).
 3. **Damping:**
    - **Snow elastic branch.**
