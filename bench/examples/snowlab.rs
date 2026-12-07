@@ -139,4 +139,27 @@ fn main() {
         let e5 = solve(Law::Crush { k: h, sigma_b: s });
         println!("   {name}: L0 ε = {e0:.2} mm;  L5 with σ_b = their S ({s}) ε = {e5:.2} mm  → σ_b ≠ S_f unless ε ≫ measured");
     }
+
+    println!("\n== 6. Snow cutting (Tada & Hirano 2002): ρ 383, vane shear 24.9 kPa, 0.065 m/s, depths 2–6 mm");
+    println!("   measured: forces linear in depth and width; regressions (kPa per depth·width) below");
+    println!("   crush plateau: work per swept volume = σ_b, so P_H = σ_b for any α, γ; with face friction tan φ the");
+    println!("   reaction tilts from the face normal: P_V = P_H·cot(α+φ)/sin γ, P_T = P_H·cot γ (no friction along the edge)");
+    let sa = |a: f64| det::sin(a * deg);
+    let ta = |a: f64| det::tan(a * deg);
+    let ph = |g: f64, a: f64| det::exp(5.212) * det::pow(sa(g), -0.2371) * det::pow(sa(a), 0.2366) * det::pow(ta(a), -0.01530);
+    let pv = |g: f64, a: f64| det::exp(20.84) * det::pow(sa(g), -0.8833) * det::pow(a, -3.993) * det::pow(sa(a), 3.180);
+    let pt = |g: f64, a: f64| det::exp(5.118) * det::pow(ta(g), -0.6279) * det::pow(ta(a), 0.1610);
+    for g in [90.0, 45.0, 30.0] {
+        for a in [15.0, 30.0, 45.0] {
+            let (h, v, t) = (ph(g, a), pv(g, a), pt(g, a));
+            // friction angle implied by the measured V/H at this (α, γ)
+            let phi = det::atan(1.0 / (v * sa(g) / h)) / deg - a;
+            let tpred = h / ta(g);
+            print!("   γ {g:>2}° α {a:>2}°: P_H {h:>4.0}  P_V {v:>4.0} (face normal, no friction: {:>4.0}; implied φ {phi:>4.1}°)", h / ta(a) / sa(g));
+            if g < 90.0 { print!("  P_T {t:>4.0} (pred {tpred:>4.0})"); }
+            println!();
+        }
+    }
+    println!("   crushed density at σ_b ≈ 0.16 MPa: {:.0} kg/m³; σ_b / A&G envelope(383) = {:.0}×; σ_b / vane shear = {:.1}",
+        crushed_density(0.16), 0.16 / sigma_y(383.0), 0.16 / 0.0249);
 }

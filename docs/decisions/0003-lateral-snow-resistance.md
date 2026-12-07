@@ -78,3 +78,7 @@ What this shows:
 - **What still holds:** the resolution finding.
 - **What does not:** the comparison against S_f (0.04–0.40 N/mm², Mössner 2013), which pitted a depth-controlled plowing force against an onset strength.
 - **A version 1 hazard that remains:** at 2 mm cells, under-resolution can make results look right for the wrong reasons. The gate must test converged resolution.
+
+## Update 2026-12-07: the column law, not the resolution or k_e, is the remaining cause
+0006 P6 (snow lab, Abele & Gow 1976, Federolf 2005, Fukue 1977, Tada & Hirano 2002) replaces the linear column law with a crush plateau (L5): an elastic ramp to the onset σ_b, then constant σ_b, then slow hardening. Under a plateau, crush work is σ_b × crushed volume, so the existing column-work gradient on the existing vertical-column memory gives a reaction normal to the face and linear in depth. That is what Tada & Hirano measured on snow (P_H ≈ σ_b for every edge and attack angle; face friction 9–22°). The elastic reload that caused the 0.76·tan Ψ shortfall shrinks to δ_e = σ_b/k ≈ 0.07 mm.
+**Next:** put L5 into `ColumnLaw` (keep the energy and exact-gradient structure; the plateau makes p(δ) concave, so revisit `crossing`'s convexity assumption), add face friction from the existing bristle model, and rerun `machining`. Gate unchanged: F_c/N within tan Ψ … 1.45·tan Ψ, edge-tune effect, tests.
