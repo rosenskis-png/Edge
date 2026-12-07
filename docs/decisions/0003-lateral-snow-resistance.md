@@ -129,3 +129,42 @@ The residual below tan Ψ has two causes:
 **Face friction.** Using the existing station bristle at μ_k it adds ≈ 0.04–0.15·tan Ψ. With the surface k_e, 7 of 8 cells land in tan Ψ … 1.45·tan Ψ; hard at 60° fails (cause 1).
 - Tada & Kobayashi's "tan Ψ + 0.2, independent of angle" (2–5 m/s) is not a face-friction shape: it needs φ ≈ 10° at 15° but ≈ 3° at 60°.
 - An additive, angle-independent sideways term is what Mössner's S·ε onset also shows (0006 P6 item 3). Shear failure of the snow is the candidate. Open.
+
+### Result 2026-12-07 (c): the step sweep (incremental plastic update)
+**Model.** Within a step, the contact now sees the memory committed at the step start plus the floor each section vertex swept since. That floor is a "bridge": a plane over the band between the vertex's old and new across-ski position. Each sweeping vertex is also resisted by D·ds per unit sideways advance. D is the work to crush the column at the vertex from its old δ_p to the vertex's depth, less the elastic part given back.
+- **Why both parts.** This is the incremental potential of rate-independent plasticity, W = (column work over memory + bridges) + (work dissipated in the swept strips). With the bridges alone the hold got worse (0.44 against 0.55 frozen in the unit test).
+- **Where frozen memory gets its sideways force.** In the tool-attached column work, the sideways force comes only from ∇δ_p. Snow first covered within the step has ∇δ_p = 0, so with frozen memory its crushing gives no sideways force. The trailing face's re-crushing of the swept strip had partly hidden that.
+- **What the flux gives.** For a straight cut the flux term gives F_c = tan Ψ·N_base exactly at any step.
+- **Dropped term.** The variational form's strip-depth terms are left out. They add O(step) vertical support that a real constant-depth cut does not have.
+- **Numerical choices:**
+  - The bridges are built from the trial vertex inside the differentiated evaluation, so Newton sees the strip's true stiffness, not k_e against a floor held fixed. Without this the settle phase did not converge.
+  - The sweep blends in over 10–20 µm of sideways travel per step (`SWEEP_RAMP`). Cutting is rate-independent, so the sideways resistance is set-valued at rest, like dry friction; at fine steps near rest this stalled Newton.
+- **Rotation.** Rotation within a step is ignored, as in the imprint.
+
+**Checks:**
+- **Unit test** `step_sweep_removes_step_dependence` (fixed depth, 45°, 1 mm step). F_c/N is 0.9595 after one step and 0.9595 after ten; frozen memory gives 0.5504.
+- **Jacobian** against finite differences to < 10⁻⁴ with the sweep on, groomed and crush snow.
+- **Machining** (average, 45°, k_e 10¹⁰): 0.966 at both 30 and 240 steps.
+- **Skid** (`skid`, rig, 40 kg, 20° edge, 1 m/s sideways, average piste). Deceleration over 20 ms:
+
+  | h | 1 ms | 0.5 ms | 0.25 ms | 0.125 ms |
+  |---|---|---|---|---|
+  | with sweep (m/s²) | 10.29 | 10.36 | 10.60 | 10.67 |
+  | frozen memory (m/s²) | 9.40 | 9.82 | 10.34 | 10.53 |
+
+  At 1 ms that is a 4 % error against 12 % frozen. What remains is dynamics: the ski climbs its groove wall. Newton effort is the same: 5.7 against 5.6 iterations per step.
+
+**Machining table with the sweep** (`STEPS=60 machining 700 crush <deg>`, 2 mm cells), F_c/N in units of tan Ψ:
+
+| state, k_e | μ | 15° | 30° | 45° | 60° |
+|---|---|---|---|---|---|
+| average, plate C | 0 | 0.68 | 0.74 | 0.71 | 0.57 |
+| average, surface | 0 | 0.97 | 0.97 | 0.97 | 0.95 |
+| average, surface | μ_k | 1.13 | 1.06 | 1.04 | 1.03 |
+| hard, plate C | 0 | 0.53 | 0.68 | 0.67 | 0.50 |
+| hard, surface | 0 | 0.92 | 0.94 | 0.93 | 0.88 |
+| hard, surface | μ_k | 1.08 | 1.03 | 1.01 | 0.94 |
+
+- **Resolution.** Hard 60° gives the same at 0.5 mm cells (1.520), so the earlier "2 mm unconverged" reading was the step artifact.
+- **Gate** (tan Ψ … 1.45·tan Ψ): 7 of 8 pass. Hard 60° misses at 0.94, from springback at k_e 10¹⁰. Theile's delay predicts the instantaneous stiffness under a passing edge, which would lift it to ≈ 1.0 (b, cause 1).
+- **Speed.** Tada & Kobayashi's angle-independent +0.2 at speed is still unexplained (shear failure, 0006 P6 item 3).

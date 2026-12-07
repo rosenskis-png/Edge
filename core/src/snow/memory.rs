@@ -303,6 +303,9 @@ impl Memory {
 
     /// The plane of the field active at (xr, yr): the raster triangle's or
     /// a facet's, whichever is highest there.
+    pub fn plane_at(&self, xr: f64, yr: f64) -> [f64; 3] {
+        self.plane(xr, yr)
+    }
     fn plane(&self, xr: f64, yr: f64) -> [f64; 3] {
         let mut best = self.raster_plane(xr, yr);
         if let Some(d) = self.detail.get(&self.cell_of(xr, yr)) {

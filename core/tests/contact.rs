@@ -11,7 +11,9 @@ use edge_core::world::World;
 fn ski(world: &mut World, name: &str, place: Placement) -> (SkiModel, SkiContact) {
     let p = SkiProfile::new(preset(name).unwrap());
     let m = SkiModel::build(world, p, Discretization::default(), place, Some(0.31));
-    let c = SkiContact::new(&m, ContactSettings::default());
+    // Memory frozen within the step: these checks are of the force law over
+    // a fixed field (the step sweep makes the field depend on the pose).
+    let c = SkiContact::new(&m, ContactSettings { step_sweep: false, ..ContactSettings::default() });
     (m, c)
 }
 
@@ -156,11 +158,15 @@ fn flat_press_gives_hardness_times_volume() {
 /// here at ~1e-5 of the contact stiffness).
 #[test]
 fn jacobian_matches_finite_differences() {
-    jacobian_check(Snowpack::groomed());
-    jacobian_check(Snowpack::federolf_plate(1));
+    jacobian_check(Snowpack::groomed(), false);
+    jacobian_check(Snowpack::federolf_plate(1), false);
+    // With the step sweep: the strip the section swept since the last
+    // commit, whose floor moves with the vertex, and the crush-work flux.
+    jacobian_check(Snowpack::groomed(), true);
+    jacobian_check(Snowpack::federolf_average(), true);
 }
 
-fn jacobian_check(pack: Snowpack) {
+fn jacobian_check(pack: Snowpack, sweep: bool) {
     use edge_core::math::{Dual, perturb_rot};
     let mut w = World::new(1e-3);
     let rot = Mat3::exp_rot(Vec3::new(0.0, 0.0, 0.4)).mul(&Mat3::exp_rot(Vec3::new(0.02, 0.0, 0.0))).mul(&Mat3::exp_rot(Vec3::new(0.55, 0.0, 0.0)));
@@ -179,7 +185,12 @@ fn jacobian_check(pack: Snowpack) {
     }
     c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &shifted);
     c.imprint(&shifted, &mut snow);
-    let c = SkiContact::new(&m, ContactSettings::default()); // fresh bristles
+    let mut c = SkiContact::new(&m, ContactSettings { step_sweep: sweep, ..ContactSettings::default() }); // fresh bristles
+    if sweep {
+        // Last commit at the shifted pose (at rest, so the bristles stay at
+        // zero): the section has since moved 0.5 mm across and 0.3 mm up.
+        c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &shifted);
+    }
     let ctx = EvalCtx { t: 0.0, h: 1e-3, snow: &snow };
     let (ia, ib) = (m.bodies[st.node], m.bodies[st.node + 1]);
     let base = [states[ia], states[ib]];
@@ -226,4 +237,58 @@ fn jacobian_check(pack: Snowpack) {
     }
     let rel = (num / den).sqrt();
     assert!(rel < 1e-4, "Jacobian relative error {rel:.3e} (worst entry {worst:.3e}, norm {:.3e})", den.sqrt());
+}
+
+/// Sideways cutting at fixed depth: with the step sweep the force after one
+/// long step matches ten short ones; with memory frozen at the step start
+/// the trailing face re-crushes the strip the edge swept and the sideways
+/// force falls (0003, 2026-12-07 b).
+#[test]
+fn step_sweep_removes_step_dependence() {
+    let (theta, depth, dy) = (45f64.to_radians(), 2e-3, 1e-3);
+    let run = |sweep: bool, steps: usize| -> Vec3 {
+        let mut w = World::new(1e-3);
+        let place = Placement { origin: Vec3::ZERO, rot: Mat3::exp_rot(Vec3::new(theta, 0.0, 0.0)) };
+        let m = SkiModel::build(&mut w, SkiProfile::new(uniform_test_beam(0.3, 0.07, 0.014)), Discretization::default(), place, None);
+        let mut c = SkiContact::new(&m, ContactSettings { step_sweep: sweep, ..ContactSettings::default() });
+        let base = w.states();
+        let lowest = (0..c.stations().len())
+            .flat_map(|k| {
+                let st = &c.stations()[k];
+                let (p, r) = st.pose(&base[m.bodies[st.node]], &base[m.bodies[st.node + 1]]);
+                c.sections()[k].verts.iter().map(move |v| (p + r.mul_vec(Vec3::new(0.0, v[0], v[1]))).z).collect::<Vec<_>>()
+            })
+            .fold(f64::INFINITY, f64::min);
+        let mut snow = Snow::new(Terrain::flat(0.0), Snowpack::federolf_average());
+        snow.memory = edge_core::snow::Memory::new(2e-3);
+        let at = |y: f64| {
+            let mut s = base.clone();
+            for &b in &m.bodies {
+                s[b].x += Vec3::new(0.0, y, -lowest - depth);
+            }
+            s
+        };
+        let step = |c: &mut SkiContact, snow: &mut Snow, y: f64| {
+            let s = at(y);
+            c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow }, &s);
+            c.imprint(&s, snow);
+        };
+        // Cut a groove in short steps, then advance by dy in `steps` steps.
+        for i in 0..=30 {
+            step(&mut c, &mut snow, 1e-4 * i as f64);
+        }
+        for i in 1..steps {
+            step(&mut c, &mut snow, 3e-3 + dy * i as f64 / steps as f64);
+        }
+        let s = at(3e-3 + dy);
+        (0..c.stations().len()).map(|k| c.station_wrench(k, &snow, &s).1).fold(Vec3::ZERO, |a, b| a + b)
+    };
+    let fine = run(true, 10);
+    let swept = run(true, 1);
+    let frozen = run(false, 1);
+    let ratio = |f: Vec3| -f.y / f.z;
+    let (rf, rs, rz) = (ratio(fine), ratio(swept), ratio(frozen));
+    eprintln!("F_c/N fine {rf:.4}, swept {rs:.4}, frozen {rz:.4}");
+    assert!((rs - rf).abs() < 0.1 * (rz - rf).abs(), "F_c/N fine {rf:.4}, swept {rs:.4}, frozen {rz:.4}");
+    assert!(rz < rf, "frozen memory loses hold: {rz:.4} vs {rf:.4}");
 }

@@ -36,6 +36,15 @@
 //! piecewise constant), so those move with the face: the groove wall's
 //! stiffness is exactly that motion.
 //!
+//! Within a step the memory is the one committed at the step's start, plus
+//! the floor the section's vertices swept since (`Bridge`, decision 0003,
+//! 2026-12-07 b), and each sweeping vertex is resisted by the crush work it
+//! does per unit sideways advance. That is the incremental (backward-Euler)
+//! form of the plastic update: with memory frozen at the step start
+//! instead, the sideways hold of a skidding edge falls by ≈ travel per step
+//! × tan Ψ / depth. The bridges move with the trial pose, so this part is
+//! not a gradient of a fixed work; its Jacobian is exact all the same.
+//!
 //! Friction is an elastoplastic bristle per station (true static friction):
 //! tangential displacement z of the snow-side anchor relative to the ski,
 //! force −(N/z_ref)·z with |z| ≤ μ·z_ref, μ = μ_s while stuck, μ_k while
@@ -54,7 +63,7 @@ use super::model::{SkiModel, Station};
 use super::section::Section;
 use crate::body::{BodyId, BodyState, Wrench};
 use crate::math::{Dual, Mat3, Real, Vec3, perturb_rot};
-use crate::snow::{Breakpoint, Snow};
+use crate::snow::{Breakpoint, GridLine, Snow};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 
 /// 3-point Gauss–Legendre on [−1, 1].
@@ -64,11 +73,15 @@ const GAUSS3: [(f64, f64); 3] = [(-0.774_596_669_241_483_4, 5.0 / 9.0), (0.0, 8.
 pub struct ContactSettings {
     /// Longest quadrature piece along a section face (m).
     pub max_piece: f64,
+    /// Count the floor the section's vertices swept since the last commit
+    /// in the force (`Bridge`). Off, memory is frozen at the step start and
+    /// the sideways hold loses ≈ dy·tan Ψ/e per step (0003, 2026-12-07 b).
+    pub step_sweep: bool,
 }
 
 impl Default for ContactSettings {
     fn default() -> Self {
-        Self { max_piece: 0.01 }
+        Self { max_piece: 0.01, step_sweep: true }
     }
 }
 
@@ -114,6 +127,31 @@ pub struct SkiContact {
 /// (m); anything longer is a reset and is not swept.
 const MAX_SWEEP: f64 = 0.05;
 
+/// Sideways travel of a vertex within a step over which its sweep
+/// (`Bridge`: swept floor and crush-work flux) blends in (m): off below
+/// SWEEP_RAMP, full above twice it, smoothstep between. Rate-independent
+/// cutting resists sideways motion like dry friction (±D per unit advance,
+/// set-valued at rest), and bridges appear and vanish as the travel
+/// changes sign; at rest or nearly so that stalls Newton. Below the ramp
+/// the memory is frozen within the step as before, whose error (≈ travel ×
+/// tan Ψ / depth) is then negligible. A numerical regularisation like the
+/// bristle's z_ref; assumption, ≪ any contact width.
+const SWEEP_RAMP: f64 = 1e-5;
+
+/// Blend weight of a sweep for sideways travel `du` (see [`SWEEP_RAMP`]).
+fn sweep_weight<T: Real>(du: T) -> T {
+    let x = du.val().abs() / SWEEP_RAMP - 1.0;
+    if x <= 0.0 {
+        T::zero()
+    } else if x >= 1.0 {
+        T::cst(1.0)
+    } else {
+        // smoothstep in |du|, differentiated through du.
+        let t = du * (du.val().signum() / SWEEP_RAMP) - 1.0;
+        t.sq() * (-t * 2.0 + 3.0)
+    }
+}
+
 /// Quadrature piece: face index and parameter range on it. An end on a
 /// memory grid line moves with the face (∇δ_p jumps there).
 #[derive(Clone, Copy, Debug)]
@@ -121,6 +159,25 @@ struct Piece {
     face: usize,
     s0: Breakpoint,
     s1: Breakpoint,
+    /// For an end where a bridge meets the memory's plane: the bridge and
+    /// that plane. The line moves with the bridge, so with the vertex.
+    k0: Option<(usize, [f64; 3])>,
+    k1: Option<(usize, [f64; 3])>,
+}
+
+/// Face parameter of a piece end, moving with the face and, for a bridge
+/// kink, with the bridge's plane `tb` (see [`Sweep::planes`]).
+fn end_param<T: Real>(bp: &Breakpoint, kink: Option<(usize, [f64; 3])>, tb: &[([T; 3], T)], a: Vec3<T>, b: Vec3<T>) -> T {
+    match kink {
+        Some((i, m)) => {
+            let pl = tb[i].0;
+            let (ca, cb) = (pl[1] - m[1], pl[2] - m[2]);
+            let level = -pl[0] + m[0];
+            let (pa, pb) = (a.x * ca + a.y * cb, b.x * ca + b.y * cb);
+            (level - pa) / (pb - pa)
+        }
+        None => param(bp, a, b),
+    }
 }
 
 fn fixed(t: f64) -> Breakpoint {
@@ -138,6 +195,276 @@ fn param<T: Real>(bp: &Breakpoint, a: Vec3<T>, b: Vec3<T>) -> T {
 /// The f64 structure of a station's contact at the current configuration.
 struct Plan {
     pieces: Vec<Piece>,
+    sweep: Sweep,
+}
+
+/// Across-ski frame of a station: u across the ski and w along it (both
+/// horizontal), and the rise of the ski axis per metre of w.
+struct Frame {
+    xa: Vec3,
+    al: f64,
+    w0: f64,
+    rise: f64,
+}
+
+impl Frame {
+    fn new(p: Vec3, r: &Mat3) -> Option<Self> {
+        let xa = r.col(0);
+        let al = (xa.x * xa.x + xa.y * xa.y).sqrt();
+        (al >= 1e-9).then(|| {
+            let mut f = Self { xa, al, w0: 0.0, rise: xa.z / al };
+            f.w0 = f.along(p);
+            f
+        })
+    }
+    fn across(&self, q: Vec3) -> f64 {
+        (-self.xa.y * q.x + self.xa.x * q.y) / self.al
+    }
+    fn along(&self, q: Vec3) -> f64 {
+        (self.xa.x * q.x + self.xa.y * q.y) / self.al
+    }
+    /// Slides q along the ski onto the line w = w0.
+    fn to_ref(&self, q: Vec3) -> Vec3 {
+        q + self.xa * ((self.w0 - self.along(q)) / self.al)
+    }
+    /// The height plane z = c₀ + c_x·x + c_y·y through (u_a, z_a) on w = w0
+    /// with slope s across the ski, extruded along it.
+    fn plane(&self, ua: f64, za: f64, s: f64) -> [f64; 3] {
+        let (xa, al, rise) = (self.xa, self.al, self.rise);
+        let (cx, cy) = (-s * xa.y / al + rise * xa.x / al, s * xa.x / al + rise * xa.y / al);
+        [za - s * ua - rise * self.w0, cx, cy]
+    }
+}
+
+/// Lower convex hull in (u, z) on w = w0 of the section's vertices at p
+/// and, given `shift`, at p + shift (the straight sweep between them;
+/// rotation ignored). Each point: (u, z, world point, 0 at p / 1 shifted,
+/// vertex index).
+fn swept_hull(sec: &Section, p: Vec3, r: &Mat3, fr: &Frame, shift: Option<Vec3>) -> Vec<(f64, f64, Vec3, u8, usize)> {
+    let mut pts = Vec::new();
+    let shifts: &[Vec3] = match shift {
+        Some(d) => &[Vec3::zero(), d],
+        None => &[Vec3::zero()],
+    };
+    for (tag, &dv) in shifts.iter().enumerate() {
+        for (i, v) in sec.verts.iter().enumerate() {
+            let q = fr.to_ref(SkiContact::world_vert(p, r, *v) + dv);
+            pts.push((fr.across(q), q.z, q, tag as u8, i));
+        }
+    }
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut hull: Vec<(f64, f64, Vec3, u8, usize)> = Vec::new();
+    for pt in pts {
+        while hull.len() >= 2 {
+            let (o, a) = (hull[hull.len() - 2], hull[hull.len() - 1]);
+            if (a.0 - o.0) * (pt.1 - o.1) - (a.1 - o.1) * (pt.0 - o.0) <= 0.0 {
+                hull.pop();
+            } else {
+                break;
+            }
+        }
+        hull.push(pt);
+    }
+    hull
+}
+
+/// Floor swept by one vertex of the section between the last commit and
+/// the current (trial) configuration: a plane of δ_p over the band of u
+/// between where the vertex was (`u_fixed`) and where it is (`u_moving`).
+/// The memory still holds the section's faces at the last commit, and the
+/// column law the faces now; what neither holds is what the vertices
+/// crushed in between: for a convex section in straight translation the
+/// swept underside is exactly those three (decision 0003, 2026-12-07 b).
+/// Counting it is the incremental (backward-Euler) form of the plastic
+/// update: without it the trailing face crushes that strip again at virgin
+/// pressure, a first-order error in the step.
+///
+/// The work dissipated crushing that strip, W_D = ds·∫ D du with D the
+/// work a column took from its old δ_p to the strip's depth less what it
+/// gives back elastically, belongs to the step's incremental potential too:
+/// its gradient acts at the moving vertex (`evaluate`). As the vertex
+/// advances, the strip takes over columns from under the faces, whose
+/// crush work the column law then no longer counts; W_D keeps it. For a
+/// straight cut this gives F_c = tan Ψ·N exactly, whatever the step.
+#[derive(Clone, Copy, Debug)]
+struct Bridge {
+    plane: [f64; 3],
+    u_fixed: f64,
+    u_moving: f64,
+    /// Section vertex at the fixed end (the section as it is, shifted back
+    /// to the last commit's position), and δ_p per metre of depth past δ_e
+    /// (see `facet_imprint`).
+    vertex_fixed: usize,
+    scale: f64,
+    /// Section vertex that swept the strip.
+    vertex: usize,
+}
+
+/// A station's bridges and the across-ski coordinate u = a·x + b·y.
+#[derive(Clone, Debug, Default)]
+struct Sweep {
+    bridges: Vec<Bridge>,
+    a: f64,
+    b: f64,
+    /// Terrain tangent plane at the station, h = hc + tx·x + ty·y, and δ_e.
+    hc: f64,
+    tx: f64,
+    ty: f64,
+    de: f64,
+    /// Station position at the last commit.
+    q0: Vec3,
+}
+
+/// [`Frame`] over any [`Real`], from the station pose.
+struct FrameT<T: Real> {
+    xa: Vec3<T>,
+    inv_al: T,
+    w0: T,
+}
+
+impl<T: Real> FrameT<T> {
+    fn new(p: Vec3<T>, r: &Mat3<T>) -> Self {
+        let xa = r.col(0);
+        let inv_al = T::cst(1.0) / (xa.x * xa.x + xa.y * xa.y).sqrt();
+        let w0 = (xa.x * p.x + xa.y * p.y) * inv_al;
+        Self { xa, inv_al, w0 }
+    }
+    fn across(&self, q: Vec3<T>) -> T {
+        (-self.xa.y * q.x + self.xa.x * q.y) * self.inv_al
+    }
+    fn to_ref(&self, q: Vec3<T>) -> Vec3<T> {
+        let along = (self.xa.x * q.x + self.xa.y * q.y) * self.inv_al;
+        q + self.xa * ((self.w0 - along) * self.inv_al)
+    }
+}
+
+impl Sweep {
+    /// The bridges' δ_p planes with the moving end at the section's vertex
+    /// as given (over any [`Real`]): the floor a vertex swept moves with it,
+    /// so the Newton matrix sees the strip's true (small) stiffness rather
+    /// than k_e against a floor held fixed.
+    fn planes<T: Real>(&self, p: Vec3<T>, r: &Mat3<T>, vert: impl Fn(usize) -> Vec3<T> + Copy) -> Vec<([T; 3], T)> {
+        let fr = FrameT::new(p, r);
+        let (a, b, rise) = (-fr.xa.y * fr.inv_al, fr.xa.x * fr.inv_al, fr.xa.z * fr.inv_al);
+        self.bridges
+            .iter()
+            .map(|br| {
+                let (qf, qm) = self.ends(&fr, br, p, vert);
+                let (uf, um) = (fr.across(qf), fr.across(qm));
+                // z = z_f + sl·(u − u_f) + rise·(w − w0) as c₀ + c_x·x + c_y·y.
+                let sl = (qm.z - qf.z) / (um - uf);
+                let c0 = qf.z - sl * uf - rise * fr.w0;
+                let cx = sl * a + rise * fr.xa.x * fr.inv_al;
+                let cy = sl * b + rise * fr.xa.y * fr.inv_al;
+                let k = br.scale;
+                ([(-c0 + (self.hc - self.de)) * k, (-cx + self.tx) * k, (-cy + self.ty) * k], sweep_weight(um - uf))
+            })
+            .collect()
+    }
+    /// A bridge's fixed and moving ends on w = w0.
+    fn ends<T: Real>(&self, fr: &FrameT<T>, br: &Bridge, p: Vec3<T>, vert: impl Fn(usize) -> Vec3<T>) -> (Vec3<T>, Vec3<T>) {
+        let back = Vec3::<T>::cst(self.q0) - p;
+        (fr.to_ref(vert(br.vertex_fixed) + back), fr.to_ref(vert(br.vertex)))
+    }
+}
+
+/// Plastic sinkage a station sees during a step: memory, raised by its
+/// bridges. The bridges are taken as fixed under differentiation, and the
+/// band of each ends at the vertex, which bounds the faces' pieces, so it
+/// adds no boundary term.
+struct View<'a> {
+    mem: &'a crate::snow::Memory,
+    sw: &'a Sweep,
+}
+
+impl View<'_> {
+    /// Index of the bridge that sets δ_p at (xr, yr), if any.
+    fn bridge_at(&self, xr: f64, yr: f64) -> Option<usize> {
+        if self.sw.bridges.is_empty() {
+            return None;
+        }
+        let u = self.sw.a * xr + self.sw.b * yr;
+        let mut best = (None, self.mem.at(xr, yr));
+        for (i, br) in self.sw.bridges.iter().enumerate() {
+            let (lo, hi) = (br.u_fixed.min(br.u_moving), br.u_fixed.max(br.u_moving));
+            if u > lo && u < hi {
+                let v = br.plane[0] + br.plane[1] * xr + br.plane[2] * yr;
+                if v > best.1 {
+                    best = (Some(i), v);
+                }
+            }
+        }
+        best.0
+    }
+    fn eval_in<T: Real>(&self, x: T, y: T, xr: f64, yr: f64) -> T {
+        match self.bridge_at(xr, yr) {
+            Some(i) => {
+                let pl = self.sw.bridges[i].plane;
+                x * pl[1] + y * pl[2] + pl[0]
+            }
+            None => self.mem.eval_in(x, y, xr, yr),
+        }
+    }
+    fn at(&self, x: f64, y: f64) -> f64 {
+        self.eval_in(x, y, x, y)
+    }
+    /// δ_p and its gradient at (x, y) in the piece around (xr, yr), with the
+    /// bridges' planes `tb` from [`Sweep::planes`].
+    fn eval_t<T: Real>(&self, tb: &[([T; 3], T)], x: T, y: T, xr: f64, yr: f64) -> (T, T, T) {
+        let (gx, gy) = self.mem.gradient_at(xr, yr);
+        let (m, gx, gy) = (self.mem.eval_in(x, y, xr, yr), T::cst(gx), T::cst(gy));
+        match self.bridge_at(xr, yr) {
+            // Blended in by the sweep's weight (continuous where the bridge
+            // meets the memory, so the region test stays exact).
+            Some(i) => {
+                let (pl, w) = tb[i];
+                let b = x * pl[1] + y * pl[2] + pl[0];
+                (m + (b - m) * w, gx + (pl[1] - gx) * w, gy + (pl[2] - gy) * w)
+            }
+            None => (m, gx, gy),
+        }
+    }
+    /// Memory breakpoints plus, for each bridge, its fixed band end and
+    /// the lines where it meets the memory's plane (kinks of δ_p; moving
+    /// with the segment like grid lines).
+    /// Kinks are also listed in `kinks` as (t, bridge, memory plane).
+    fn breakpoints(&self, xa: f64, ya: f64, xb: f64, yb: f64, out: &mut Vec<Breakpoint>, kinks: &mut Vec<(f64, usize, [f64; 3])>) {
+        self.mem.breakpoints(xa, ya, xb, yb, out);
+        kinks.clear();
+        if self.sw.bridges.is_empty() {
+            return;
+        }
+        let mut extra = Vec::new();
+        let inside = |line: &GridLine, lo: f64, hi: f64| {
+            let t = line.param(xa, ya, xb, yb);
+            (t.is_finite() && t > lo.max(1e-12) && t < hi.min(1.0 - 1e-12)).then_some(t)
+        };
+        for br in &self.sw.bridges {
+            let line = GridLine { a: self.sw.a, b: self.sw.b, level: br.u_fixed };
+            if let Some(t) = inside(&line, 0.0, 1.0) {
+                extra.push(Breakpoint { t, line: Some(line) });
+            }
+        }
+        for w in out.windows(2) {
+            let tm = 0.5 * (w[0].t + w[1].t);
+            let m = self.mem.plane_at(xa + (xb - xa) * tm, ya + (yb - ya) * tm);
+            for (i, br) in self.sw.bridges.iter().enumerate() {
+                let (a, b) = (br.plane[1] - m[1], br.plane[2] - m[2]);
+                let norm = (a * a + b * b).sqrt();
+                if norm > 1e-12 {
+                    let line = GridLine { a: a / norm, b: b / norm, level: (m[0] - br.plane[0]) / norm };
+                    if let Some(t) = inside(&line, w[0].t, w[1].t) {
+                        // δ_p is continuous here: no jump term, so no line.
+                        extra.push(Breakpoint { t, line: None });
+                        kinks.push((t, i, m));
+                    }
+                }
+            }
+        }
+        out.extend(extra);
+        out.sort_by(|p, q| p.t.total_cmp(&q.t));
+        out.dedup_by(|p, q| (p.t - q.t).abs() < 1e-12);
+    }
 }
 
 /// Contact forces of one station over any [`Real`].
@@ -282,16 +609,19 @@ impl SkiContact {
             return None;
         }
         let pack = &snow.pack;
-        let mem = &snow.memory;
+        let sweep = self.sweep(k, snow, p, r);
+        let mem = View { mem: &snow.memory, sw: &sweep };
         let mut pieces = Vec::new();
         let mut ts = Vec::new();
+        let mut kinks = Vec::new();
         let mut cuts = Vec::new();
         for j in (0..n).filter(|&j| lower[j]) {
             let (a, b) = (verts[j], verts[(j + 1) % n]);
             let d = b - a;
             let len = d.norm();
             let at = |s: f64| a + d * s;
-            mem.breakpoints(a.x, a.y, b.x, b.y, &mut ts);
+            mem.breakpoints(a.x, a.y, b.x, b.y, &mut ts, &mut kinks);
+            let kink = |t: f64| kinks.iter().find(|k| k.0 == t).map(|k| (k.1, k.2));
             // Subdivide to the longest allowed piece.
             let max_dt = self.settings.max_piece / len;
             cuts.clear();
@@ -343,13 +673,49 @@ impl SkiContact {
                     }
                     let q = at(0.5 * (v[0].t + v[1].t));
                     let dl = depth(q);
-                    if pack.pressure(dl, mem.eval_in(q.x, q.y, q.x, q.y)) > 0.0 {
-                        pieces.push(Piece { face: j, s0: v[0], s1: v[1] });
+                    if pack.pressure(dl, mem.at(q.x, q.y)) > 0.0 {
+                        pieces.push(Piece { face: j, s0: v[0], s1: v[1], k0: kink(v[0].t), k1: kink(v[1].t) });
                     }
                 }
             }
         }
-        Some(Plan { pieces })
+        Some(Plan { pieces, sweep })
+    }
+
+    /// The station's bridges (see [`Bridge`]) from its position at the
+    /// last commit to (p, r).
+    fn sweep(&self, k: usize, snow: &Snow, p: Vec3, r: &Mat3) -> Sweep {
+        let none = Sweep::default();
+        let Some(q0) = self.last_commit[k].filter(|_| self.settings.step_sweep) else { return none };
+        let d = q0 - p;
+        if d.norm() > MAX_SWEEP || d.norm() < 1e-12 {
+            return none;
+        }
+        let Some(fr) = Frame::new(p, r) else { return none };
+        let hull = swept_hull(&self.sections[k], p, r, &fr, Some(d));
+        let terrain = &snow.terrain;
+        let de = snow.pack.elastic_limit();
+        let h0 = terrain.height(p.x, p.y);
+        let (tx, ty) = terrain.gradient(p.x, p.y);
+        let mut bridges = Vec::new();
+        for e in hull.windows(2) {
+            let du = e[1].0 - e[0].0;
+            if e[0].3 == e[1].3 || du < 1e-12 {
+                continue;
+            }
+            let dl = (terrain.height(e[0].2.x, e[0].2.y) - e[0].2.z).max(terrain.height(e[1].2.x, e[1].2.y) - e[1].2.z);
+            if dl <= de {
+                continue;
+            }
+            // δ_p = plastic_after(δ) as in `facet_imprint` (affine past δ_e).
+            let scale = snow.pack.plastic_after(dl) / (dl - de);
+            let z = fr.plane(e[0].0, e[0].1, (e[1].1 - e[0].1) / du);
+            let plane = [scale * (h0 - tx * p.x - ty * p.y - z[0] - de), scale * (tx - z[1]), scale * (ty - z[2])];
+            // Tag 1 is the last commit (fixed), tag 0 the current pose.
+            let (f, m) = if e[0].3 == 1 { (e[0], e[1]) } else { (e[1], e[0]) };
+            bridges.push(Bridge { plane, u_fixed: f.0, u_moving: m.0, vertex_fixed: f.4, scale, vertex: m.4 });
+        }
+        Sweep { bridges, a: -fr.xa.y / fr.al, b: fr.xa.x / fr.al, hc: h0 - tx * p.x - ty * p.y, tx, ty, de, q0 }
     }
 
     /// Contact forces of station `k` given its nodes' states, its plan and
@@ -362,8 +728,9 @@ impl SkiContact {
         let (p, r) = st.pose(a, b);
         let ds = st.tributary;
         let pack = &snow.pack;
-        let mem = &snow.memory;
+        let mem = View { mem: &snow.memory, sw: &plan.sweep };
         let vert = |j: usize| p + r.mul_vec(Vec3::new(T::zero(), T::cst(sec.verts[j][0]), T::cst(sec.verts[j][1])));
+        let tb = plan.sweep.planes(p, &r, vert);
         let mut f = Vec3::<T>::zero();
         let mut m = Vec3::<T>::zero();
         let mut load = T::zero();
@@ -379,18 +746,17 @@ impl SkiContact {
                 let (ya, yb) = (sec.verts[j], sec.verts[(j + 1) % n]);
                 ((yb[0] - ya[0]) * (yb[0] - ya[0]) + (yb[1] - ya[1]) * (yb[1] - ya[1])).sqrt()
             };
-            let (s0, s1) = (param(&pc.s0, va, vb), param(&pc.s1, va, vb));
+            let (s0, s1) = (end_param(&pc.s0, pc.k0, &tb, va, vb), end_param(&pc.s1, pc.k1, &tb, va, vb));
             for (xi, wg) in GAUSS3 {
                 let s = s0 + (s1 - s0) * (0.5 * (1.0 + xi));
                 let q = va + (vb - va) * s;
                 let qv = q.val();
                 let dl = snow.terrain.height(q.x, q.y) - q.z;
-                let dp = mem.eval_in(q.x, q.y, qv.x, qv.y);
+                let (dp, gx, gy) = mem.eval_t(&tb, q.x, q.y, qv.x, qv.y);
                 let pr = pack.pressure(dl, dp);
                 let psi = pack.energy(dl, dp);
                 let psi_p = pack.energy_dp(dl, dp);
                 let (tx, ty) = snow.terrain.gradient(q.x, q.y);
-                let (gx, gy) = mem.gradient_at(qv.x, qv.y);
                 max_sinkage = max_sinkage.max(dl.val());
                 let w = (s1 - s0) * (ds * len * 0.5 * wg);
                 // (p·g − ψ_p·G)·a·w
@@ -413,13 +779,60 @@ impl SkiContact {
                 let Some(l) = end.line else { continue };
                 let q = va + (vb - va) * s;
                 let dl = snow.terrain.height(q.x, q.y) - q.z;
-                let dp = mem.eval_in(q.x, q.y, qm.x, qm.y);
+                let dp = mem.eval_t(&tb, q.x, q.y, qm.x, qm.y).0;
                 let psi = pack.energy(dl, dp);
                 let dn = (vb.x - va.x) * l.a + (vb.y - va.y) * l.b;
                 let k = psi * foot * (ds * len * sgn) / dn;
                 let fj = Vec3::new(k * l.a, k * l.b, T::zero());
                 f += fj;
                 m += (q - p).cross(fj);
+            }
+        }
+        // Work dissipated in the swept strips (W_D, see [`Bridge`]): as the
+        // vertex advances across the ski, each unit of advance crushes one
+        // more column from its old δ_p to the vertex's depth, so
+        // ∂W_D/∂u_m = ds·sgn(u_m − u_f)·D(u_m). The variational form also
+        // has terms in the strip's depth, (z_m − z_f)·∫D_δσ in u and
+        // −L·∫D_δσ in z: an O(step) support from crushing the whole strip
+        // deeper along a straight-line path. A real cut at constant depth
+        // has no such support, and without them the straight cut gives
+        // F_c = tan Ψ·N, F_z = N exactly at any step, so they are left out.
+        let sw = &plan.sweep;
+        let fr = FrameT::new(p, &r);
+        for br in &sw.bridges {
+            let (qf, qm) = sw.ends(&fr, br, p, vert);
+            let du = fr.across(qm) - fr.across(qf);
+            let sg = sweep_weight(du) * du.val().signum();
+            if sg.val() == 0.0 {
+                continue;
+            }
+            let (a_t, b_t) = (-fr.xa.y * fr.inv_al, fr.xa.x * fr.inv_al);
+            let dm = snow.terrain.height(qm.x, qm.y) - qm.z;
+            let qmv = qm.val();
+            // Old δ_p under the vertex, moving with it (its slope is part of
+            // the Newton matrix).
+            let old = snow.memory.eval_in(qm.x, qm.y, qmv.x, qmv.y);
+            // D: work from the old δ_p to the vertex's depth less the
+            // elastic part given back; zero unless the column was crushed.
+            if dm.val() <= pack.crossing(old.val().max(0.0)) {
+                continue;
+            }
+            let d_end = pack.energy(dm, old) - pack.virgin(dm).sq() * (0.5 / pack.ke);
+            let dw_du = d_end * sg * ds;
+            let fd = Vec3::new(-dw_du * a_t, -dw_du * b_t, T::zero());
+            f += fd;
+            m += (qm - p).cross(fd);
+            // Its normal part on the leading face counts as friction load.
+            let lead = [(br.vertex + n - 1) % n, br.vertex]
+                .iter()
+                .map(|&jf| {
+                    let nrm = r.mul_vec(Vec3::new(T::zero(), T::cst(sec.normals[jf][0]), T::cst(sec.normals[jf][1])));
+                    -nrm.dot(fd)
+                })
+                .fold(T::zero(), |a, b| if b.val() > a.val() { b } else { a });
+            if lead.val() > 0.0 {
+                load += lead;
+                first += qm * lead;
             }
         }
         // Friction.
@@ -507,7 +920,7 @@ impl SkiContact {
                 let s = s0 + (s1 - s0) * 0.5 * (1.0 + xi);
                 let q = va + (vb - va) * s;
                 let dl = snow.terrain.height(q.x, q.y) - q.z;
-                let dp = snow.memory.at(q.x, q.y);
+                let dp = View { mem: &snow.memory, sw: &plan.sweep }.at(q.x, q.y);
                 e += snow.pack.energy(dl, dp) * nz.abs() * st.tributary * len * (s1 - s0) * 0.5 * wg;
             }
         }
@@ -615,43 +1028,10 @@ impl SkiContact {
     /// cell.
     #[allow(clippy::type_complexity)]
     fn facet_imprint(sec: &Section, from: Option<Vec3>, p: Vec3, r: &Mat3, half: f64, snow: &mut Snow) -> Vec<((i64, i64), Vec<[f64; 3]>)> {
-        let xa = r.col(0);
-        let al = (xa.x * xa.x + xa.y * xa.y).sqrt();
-        if al < 1e-9 {
-            return Vec::new();
-        }
-        // u across the ski, w along it (horizontal), and the rise per metre
-        // of w along the extrusion.
-        let across = |q: Vec3| (-xa.y * q.x + xa.x * q.y) / al;
-        let along = |q: Vec3| (xa.x * q.x + xa.y * q.y) / al;
-        let rise = xa.z / al;
-        let w0 = along(p);
-        let to_ref = |q: Vec3| q + xa * ((w0 - along(q)) / al);
-        let mut pts: Vec<(f64, f64, Vec3)> = Vec::new();
-        let shifts: &[Vec3] = match from {
-            Some(q) if (q - p).norm() <= MAX_SWEEP => &[Vec3::zero(), q - p],
-            _ => &[Vec3::zero()],
-        };
-        for &dv in shifts {
-            for v in &sec.verts {
-                let q = to_ref(Self::world_vert(p, r, *v) + dv);
-                pts.push((across(q), q.z, q));
-            }
-        }
-        // Lower convex hull in (u, z) on the line w = w0.
-        pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        let mut hull: Vec<(f64, f64, Vec3)> = Vec::new();
-        for pt in pts {
-            while hull.len() >= 2 {
-                let (o, a) = (hull[hull.len() - 2], hull[hull.len() - 1]);
-                if (a.0 - o.0) * (pt.1 - o.1) - (a.1 - o.1) * (pt.0 - o.0) <= 0.0 {
-                    hull.pop();
-                } else {
-                    break;
-                }
-            }
-            hull.push(pt);
-        }
+        let Some(fr) = Frame::new(p, r) else { return Vec::new() };
+        let (xa, across) = (fr.xa, |q: Vec3| fr.across(q));
+        let shift = from.filter(|q| (*q - p).norm() <= MAX_SWEEP).map(|q| q - p);
+        let hull = swept_hull(sec, p, r, &fr, shift);
         // Each hull edge as a height plane z = c₀ + c_x·x + c_y·y, with its
         // span across the ski.
         let mut fp: Vec<(f64, f64, [f64; 3])> = Vec::new();
@@ -660,10 +1040,7 @@ impl SkiContact {
             if du < 1e-12 {
                 continue;
             }
-            let s = (e[1].1 - e[0].1) / du;
-            // z = z_a + s·(u − u_a) + rise·(w − w0)
-            let (cx, cy) = (-s * xa.y / al + rise * xa.x / al, s * xa.x / al + rise * xa.y / al);
-            fp.push((e[0].0, e[1].0, [e[0].1 - s * e[0].0 - rise * w0, cx, cy]));
+            fp.push((e[0].0, e[1].0, fr.plane(e[0].0, e[0].1, (e[1].1 - e[0].1) / du)));
         }
         if fp.is_empty() {
             return Vec::new();
@@ -756,9 +1133,12 @@ impl ForceSystem for SkiContact {
             let (a, b) = self.node_states(k, states);
             let st = &self.stations[k];
             let (p, r) = st.pose(&a, &b);
+            // Evaluated against the step's sweep, as in the solve, before
+            // the position is recorded.
+            let plan = self.plan(k, ctx.snow, p, &r);
             self.sweep_from[k] = self.last_commit[k];
             self.last_commit[k] = Some(p);
-            let Some(plan) = self.plan(k, ctx.snow, p, &r) else {
+            let Some(plan) = plan else {
                 self.bristles[k] = Bristle::default();
                 self.reports[k] = StationReport { centroid: p, ..Default::default() };
                 continue;
