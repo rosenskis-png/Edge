@@ -51,7 +51,11 @@ What this shows:
      - A straight cut is then exact at any cell size, and the cost is K per cut cell.
      - Risk: skidding leaves many overlapping cuts. Pruning down to K must never raise the floor.
    - **(b) A fine raster band following each edge** (two-scale memory, 0002). It is simpler, but at 30 µm × 2 mm cells it still needs about 10⁵ cells per edge. The band is world-fixed while the ski rotates.
-2. **Make k_e scale-aware:** k_e = 0.65·E(state)/(B(1−ν²)), with B the width of the contact patch at the station.
+2. **Replace k_e with measured reload rheology (Theile et al. 2009).**
+   - The E/B idea below is superseded: Theile shows bulk (matrix) elasticity is negligible under a ski (0.5 µm of 22 µm at 150 kPa), and ≈ 20 µm is *delayed* elasticity in the surface grain layer, recovered with τ ≈ 21 ms (Kelvin K ≈ 1.3·10¹⁰ Pa/m, c ≈ 2.7·10⁸ Pa·s/m per area, hard snow).
+   - Model: a stiff instantaneous reload spring in series with a Kelvin element whose state (delayed deflection) lives in memory and relaxes over time. Under a skidding edge the trailing corner passes in ≈ 0.3 ms, so the floor cannot spring back onto it: hold moves toward the stiff end of the sweep (0.87 at 100·H_V).
+   - Open: Theile measured one snow; how K and τ vary with state is unsourced.
+   - Superseded idea: k_e = 0.65·E(state)/(B(1−ν²)), with B the width of the contact patch at the station.
    - This needs E(ρ): read Mellor's Fig. 2, and request under-ski values from Theile et al. 2009.
    - Until then, report the gate at both 10·H_V and 100·H_V.
 3. **Removal stays open (0005).** The model compacts what a real edge cuts away as a chip.
