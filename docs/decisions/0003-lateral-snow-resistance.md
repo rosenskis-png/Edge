@@ -102,3 +102,30 @@ Hard piste with C: 0.672 at 1.48 mm.
 
   So k_e at the edge should be ≥ 10·C, which gives 0.95·tan Ψ before face friction. With Tada & Hirano's face friction (9–22°) that lands inside the measured band, tan Ψ … 1.45·tan Ψ.
 - **Not done yet.** A contact-size- or rate-dependent k_e (stiff at the edge, plate-scale under the base, where rebound governs groove riding) is the next model change. The single-constant alternative, Theile's k_e everywhere, would make base rebound ~25× stiffer than Federolf measured.
+
+### Result 2026-12-07 (b): near-surface k_e, face friction, and a time-step artifact
+**Which stiffness.** Theile's 20 µm recovery was measured on a 5 mm-thick sample, so it is a near-surface property: K ≈ 0.75–1.3·10¹⁰ Pa/m, bulk excluded. Federolf's plate C (0.15–1.15 GPa/m) is mostly bulk compliance, ≈ E/a over a ≈ 0.1 m plate. Under a ski that bulk term is a smooth settlement, p̄·b/E of tens of µm, uniform across a station, so it changes no contact geometry. It is not modelled (feel: contact frequency only).
+- The crush-front states now use `KE_SURFACE` = 1·10¹⁰.
+- `federolf_plate` keeps k_e = C for comparison.
+
+`machining 700 crush <deg>`, cell 2 mm, 240 steps, F_c/N in units of tan Ψ:
+
+| state, k_e | μ | 15° | 30° | 45° | 60° |
+|---|---|---|---|---|---|
+| average, plate C | 0 | 0.65 | 0.74 | 0.71 | 0.57 |
+| average, surface | 0 | 0.93 | 0.95 | 0.96 | 0.94 |
+| average, surface | μ_k 0.04 | 1.09 | 1.04 | 1.04 | 1.03 |
+| hard, plate C | 0 | 0.52 | 0.67 | 0.67 | 0.44 |
+| hard, surface | 0 | 0.90 | 0.93 | 0.93 | 0.82 (0.87 at 1 and 0.5 mm cells) |
+| hard, surface | μ_k 0.04 | 1.06 | 1.02 | 1.01 | 0.85 |
+
+The residual below tan Ψ has two causes:
+1. **Springback, set by k_e.** Hard at 60°, 0.5 mm cells: 0.87 / 0.95 / 0.95 at k_e = 10¹⁰ / 10¹¹ / 10¹². Theile's delay says a passing edge (≪ τ) sees the instantaneous stiffness (≥ 10¹¹), which would remove this. That needs a rate-dependent reload, a Zener column. In it the virgin curve must be indexed by plastic rather than total sinkage. Deferred: it matters only where the springback width is a sizeable fraction of contact width (hard snow, high edge angle).
+2. **A time-step artifact, ≈ 5 % here.** Average, 15°, k_e 10¹¹: 0.95 / 0.97 / 0.99 at 240 / 480 / 960 steps (`STEPS`).
+   - **Cause.** The force at a new pose uses memory imprinted at the old pose. The strip the edge swept in between is still unimprinted, so the trailing face crushes it at virgin pressure, and that pushes the tool forward.
+   - **Size.** The error is ≈ dy·tan Ψ/e. The game has the same structure each step (imprint after commit). In a skid at Ψ 20°, e ≈ 1 mm, h = 0.5 ms, the error is ≈ 18 % at 1 m/s sideways and ≈ 50 % at 3 m/s: a purely numerical loss of hold with skid speed.
+   - **Fix.** Evaluate the force against memory that already includes the floor swept from the step's start pose to the trial pose. This is the incremental potential of rate-independent plasticity: the work of the columns crushed within the step is counted at their maximum depth, and the backward-Euler counterpart of the frozen-memory, forward-Euler update. Next.
+
+**Face friction.** Using the existing station bristle at μ_k it adds ≈ 0.04–0.15·tan Ψ. With the surface k_e, 7 of 8 cells land in tan Ψ … 1.45·tan Ψ; hard at 60° fails (cause 1).
+- Tada & Kobayashi's "tan Ψ + 0.2, independent of angle" (2–5 m/s) is not a face-friction shape: it needs φ ≈ 10° at 15° but ≈ 3° at 60°.
+- An additive, angle-independent sideways term is what Mössner's S·ε onset also shows (0006 P6 item 3). Shear failure of the snow is the candidate. Open.

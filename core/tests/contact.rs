@@ -35,8 +35,11 @@ fn depth(c: &SkiContact, k: usize, states: &[BodyState<f64>], nodes: &[usize], t
 #[test]
 fn force_is_gradient_of_contact_work() {
     gradient_check(Snowpack::groomed());
-    gradient_check(Snowpack::federolf_average());
-    gradient_check(Snowpack::federolf_hard());
+    // Crush-front snow with the plate-scale k_e: its 0.4 mm elastic band is
+    // wide enough for this groove to show every regime (the surface k_e
+    // leaves a 20 µm band; same code path as groomed).
+    gradient_check(Snowpack::federolf_plate(1));
+    gradient_check(Snowpack::federolf_plate(2));
 }
 
 fn gradient_check(pack: Snowpack) {
@@ -154,7 +157,7 @@ fn flat_press_gives_hardness_times_volume() {
 #[test]
 fn jacobian_matches_finite_differences() {
     jacobian_check(Snowpack::groomed());
-    jacobian_check(Snowpack::federolf_average());
+    jacobian_check(Snowpack::federolf_plate(1));
 }
 
 fn jacobian_check(pack: Snowpack) {

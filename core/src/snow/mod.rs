@@ -70,17 +70,27 @@ impl Snowpack {
     }
 
     /// Federolf (2005, Table 4; 2006) piste states from inclined-plate
-    /// tests on Davos pistes (≈ 250 tests): mean pressure A·D + B, unloading
-    /// C. Read under L5 with columns along the plate's motion
-    /// (p̄ = σ_b + h·d/2): σ_b = B, h = 2A (θ ≤ 40°), k_e = C.
+    /// tests on Davos pistes (≈ 250 tests): mean pressure A·D + B. Read under
+    /// L5 with columns along the plate's motion (p̄ = σ_b + h·d/2):
+    /// σ_b = B, h = 2A (θ ≤ 40°). The column's reload stiffness is the
+    /// near-surface one, [`KE_SURFACE`]. Federolf's plate unloading
+    /// C = 0.15–1.15 GPa/m is mostly bulk compliance over a ≈ 0.1 m plate
+    /// (≈ E/a), which under a ski is a smooth settlement of tens of µm
+    /// and is not modelled (docs/decisions/0003, 2026-12-07).
     pub fn federolf_soft() -> Self {
-        Self::crush("Soft piste (Federolf)", 0.0, 0.01e9, 0.15e9)
+        Self::crush("Soft piste (Federolf)", 0.0, 0.01e9, KE_SURFACE)
     }
     pub fn federolf_average() -> Self {
-        Self::crush("Average piste (Federolf)", 0.2e6, 0.05e9, 0.50e9)
+        Self::crush("Average piste (Federolf)", 0.2e6, 0.05e9, KE_SURFACE)
     }
     pub fn federolf_hard() -> Self {
-        Self::crush("Hard piste (Federolf)", 0.4e6, 0.08e9, 1.15e9)
+        Self::crush("Hard piste (Federolf)", 0.4e6, 0.08e9, KE_SURFACE)
+    }
+    /// The same states with Federolf's plate unloading C as k_e: the
+    /// plate-scale reading, kept for the machining comparison.
+    pub fn federolf_plate(state: usize) -> Self {
+        let (b, h, c) = [(0.0, 0.01e9, 0.15e9), (0.2e6, 0.05e9, 0.50e9), (0.4e6, 0.08e9, 1.15e9)][state];
+        Self::crush("Federolf, plate-scale k_e = C", b, h, c)
     }
 
     /// Elastic limit δ_e = σ_b / k_e.
@@ -225,6 +235,15 @@ impl Snowpack {
 
 /// Provisional constants (docs/constants.md): no source yet.
 pub const KE_FACTOR: f64 = 10.0;
+/// Near-surface reload stiffness per unit area (Pa/m): Theile et al. 2009,
+/// hard sintered snow ρ ≈ 500 under a UHMWPE sheet on a 5 mm sample, so
+/// bulk compliance is excluded (0.5 µm of 22 µm). Recoverable ≈ 20 µm at
+/// 150 kPa (secant 7.5·10⁹) and Kelvin fit ≈ 1.3·10¹⁰ per area; 1·10¹⁰
+/// between them. That recovery is delayed (τ ≈ 21 ms), so under a passing
+/// edge (≪ τ) the snow is stiffer still; at δ_e = σ_b/k_e ≈ 20 µm the
+/// difference no longer shows in the sideways hold (`machining crush`).
+/// One snow measured: how it varies with state is unsourced.
+pub const KE_SURFACE: f64 = 1.0e10;
 pub const MU_STATIC: f64 = 0.12;
 pub const MU_KINETIC: f64 = 0.04;
 pub const Z_REF: f64 = 0.2e-3;
@@ -293,7 +312,7 @@ mod tests {
 
     #[test]
     fn crush_front_load_path_and_energy() {
-        let sp = Snowpack::federolf_average();
+        let sp = Snowpack::federolf_plate(1);
         let de = sp.elastic_limit();
         assert!((de - 0.4e-3).abs() < 1e-12);
         // Inside the elastic limit nothing is left behind.

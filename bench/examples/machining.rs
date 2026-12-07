@@ -15,11 +15,14 @@
 //! - compacted snow 550 kg/m³, 2–5 m/s: F_c/N ≈ tan Ψ + 0.2, independent of
 //!   the angle of attack (Tada & Kobayashi, as digitised by Komissarov).
 //!
-//! Friction excluded. Repeated over memory cell sizes.
+//! Friction excluded except in `crush` (μ = 0 and the bristle's μ_k).
+//! Repeated over memory cell sizes.
 //!
-//! Usage: machining [load_N_per_m] [conv | ke]
+//! Usage: machining [load_N_per_m] [conv | ke | crush | crushdiag]
 //! - conv: memory-cell sweep at 45° for groomed and hard piste;
-//! - ke: sensitivity to the elastic reload stiffness (groomed, H_V = 1 N/mm³).
+//! - ke: sensitivity to the elastic reload stiffness (groomed, H_V = 1 N/mm³);
+//! - crush [deg]: Federolf piste states, plate vs surface k_e, μ 0 and μ_k;
+//! - crushdiag <state 0–2> <k_e Pa/m> <cell mm> [deg]: one Federolf state.
 
 use edge_core::body::BodyState;
 use edge_core::math::{Mat3, Vec3, det};
@@ -47,13 +50,16 @@ fn main() {
     }
     let mode = std::env::args().nth(2);
     if mode.as_deref() == Some("crushdiag") {
-        // crushdiag <ke factor> <cell mm>: average piste with k_e scaled.
-        let f: f64 = std::env::args().nth(3).map(|s| s.parse().unwrap()).unwrap_or(1.0);
-        let cell: f64 = std::env::args().nth(4).map(|s| s.parse().unwrap()).unwrap_or(2.0) * 1e-3;
-        let a = Snowpack::federolf_average();
-        let pack = Snowpack::crush("avg", a.onset, 0.05e9, a.ke * f);
-        let (e, ratio) = run(&pack, cell, 45f64.to_radians(), load * LENGTH);
-        println!("k_e ×{f} cell {:.3} mm: δ_e {:.3} mm depth {:.3} mm F_c/N {ratio:.3}", cell * 1e3, pack.elastic_limit() * 1e3, e * 1e3);
+        // crushdiag <state 0–2> <k_e Pa/m> <cell mm> [deg]: one Federolf
+        // state with a given k_e, frictionless.
+        let arg = |i: usize, d: f64| std::env::args().nth(i).map(|s| s.parse().unwrap()).unwrap_or(d);
+        let (state, ke, cell, deg) = (arg(3, 1.0) as usize, arg(4, 1.0e10), arg(5, 2.0) * 1e-3, arg(6, 45.0));
+        let a = Snowpack::federolf_plate(state);
+        let h = a.column.initial_hardness();
+        let pack = Snowpack::crush("diag", a.onset, h, ke);
+        let (e, ratio) = run(&pack, cell, deg.to_radians(), load * LENGTH);
+        let t = det::tan(deg.to_radians());
+        println!("state {state} {deg}° k_e {ke:.2e} cell {:.3} mm: δ_e {:.3} mm depth {:.3} mm F_c/N {ratio:.3} ({:.2} tan Ψ)", cell * 1e3, pack.elastic_limit() * 1e3, e * 1e3, ratio / t);
         return;
     }
     if mode.as_deref() == Some("crush") {
@@ -62,9 +68,14 @@ fn main() {
         let deg: f64 = std::env::args().nth(3).map(|s| s.parse().unwrap()).unwrap_or(45.0);
         let t = det::tan(deg.to_radians());
         println!("crush-front snow, {deg}°, load {load} N/m, cell 2 mm: F_c/N (tan Ψ = {t:.3}, 1.45 tan Ψ = {:.3})", 1.45 * t);
-        for pack in [Snowpack::federolf_average(), Snowpack::federolf_hard()] {
-            let (e, ratio) = run(&pack, 2e-3, deg.to_radians(), load * LENGTH);
-            println!("  {:<26} depth {:6.3} mm  F_c/N {ratio:6.3}  ({:.2} tan Ψ)", pack.name, e * 1e3, ratio / t);
+        let mu_k = edge_core::snow::MU_KINETIC;
+        for (state, pack) in [(1, Snowpack::federolf_average()), (2, Snowpack::federolf_hard())] {
+            for (pk, label) in [(Snowpack::federolf_plate(state), "k_e = C (plate)"), (pack.clone(), "k_e = surface")] {
+                for mu in [0.0, mu_k] {
+                    let (e, ratio) = run_mu(&pk, 2e-3, deg.to_radians(), load * LENGTH, mu);
+                    println!("  {:<26} {label:<16} μ {mu:4.2}  depth {:6.3} mm  F_c/N {ratio:6.3}  ({:.2} tan Ψ)", pack.name, e * 1e3, ratio / t);
+                }
+            }
         }
         return;
     }
@@ -101,6 +112,14 @@ fn main() {
 
 /// Returns (depth at the end, mean F_c/N over the last half of the travel).
 fn run(pack: &Snowpack, cell: f64, theta: f64, n_total: f64) -> (f64, f64) {
+    run_mu(pack, cell, theta, n_total, 0.0)
+}
+
+/// As [`run`], with the station bristle sliding at friction coefficient `mu`
+/// against the sideways motion: −μ·N along the part of the motion
+/// tangential to the station's snow force (the contact model's face
+/// friction, `SkiContact::evaluate`).
+fn run_mu(pack: &Snowpack, cell: f64, theta: f64, n_total: f64, mu: f64) -> (f64, f64) {
     let mut w = World::new(1e-3);
     let rot = Mat3::exp_rot(Vec3::new(theta, 0.0, 0.0));
     let place = Placement { origin: Vec3::ZERO, rot };
@@ -124,7 +143,18 @@ fn run(pack: &Snowpack, cell: f64, theta: f64, n_total: f64) -> (f64, f64) {
         s
     };
     let force = |c: &SkiContact, s: &[BodyState<f64>], snow: &Snow| -> Vec3 {
-        (0..c.stations().len()).map(|k| c.station_wrench(k, snow, s).1).fold(Vec3::ZERO, |a, b| a + b)
+        (0..c.stations().len())
+            .map(|k| {
+                let (_, f, _, load) = c.station_wrench(k, snow, s);
+                if load <= 0.0 || mu == 0.0 {
+                    return f;
+                }
+                let nb = f * (1.0 / f.norm());
+                let v = Vec3::new(0.0, 1.0, 0.0);
+                let t = v - nb * nb.dot(v);
+                f - t * (mu * load / t.norm())
+            })
+            .fold(Vec3::ZERO, |a, b| a + b)
     };
     // Depth carrying the load at sideways position y (bisection; the
     // vertical force grows monotonically with depth).
@@ -153,7 +183,7 @@ fn run(pack: &Snowpack, cell: f64, theta: f64, n_total: f64) -> (f64, f64) {
         c.imprint(&s, &mut snow);
     }
     let travel = (12.0 * e / det::tan(theta)).max(5e-3);
-    let n = 240;
+    let n: usize = std::env::var("STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(240);
     let (mut sum, mut cnt) = (0.0, 0);
     for i in 1..=n {
         let y = travel * i as f64 / n as f64;

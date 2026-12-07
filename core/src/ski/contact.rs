@@ -515,15 +515,16 @@ impl SkiContact {
     }
 
     /// Station force and moment (about the station point) without friction,
-    /// as computed by the force law, for checks.
-    pub fn station_wrench(&self, k: usize, snow: &Snow, states: &[BodyState<f64>]) -> (Vec3, Vec3, Vec3) {
+    /// as computed by the force law, and the friction load N (face-normal
+    /// pressure, integrated), for checks and benches.
+    pub fn station_wrench(&self, k: usize, snow: &Snow, states: &[BodyState<f64>]) -> (Vec3, Vec3, Vec3, f64) {
         let (a, b) = self.node_states(k, states);
         let st = &self.stations[k];
         let (p, r) = st.pose(&a, &b);
-        let Some(plan) = self.plan(k, snow, p, &r) else { return (p, Vec3::ZERO, Vec3::ZERO) };
+        let Some(plan) = self.plan(k, snow, p, &r) else { return (p, Vec3::ZERO, Vec3::ZERO, 0.0) };
         let jac = station_jacobian(st, &a, &b);
         let e = self.evaluate(k, snow, &plan, &jac, 0.0, &a, &b);
-        (p, e.f - e.friction, e.m - (e.centroid - p).cross(e.friction))
+        (p, e.f - e.friction, e.m - (e.centroid - p).cross(e.friction), e.load)
     }
 
     /// Footprint of station `k` in the horizontal plane and its imprint on
