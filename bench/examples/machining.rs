@@ -1,0 +1,147 @@
+//! Load-controlled sideways machining: the setup of skiing, where the normal
+//! load is given and the depth is a response (Komissarov 2021, Sports Eng.
+//! 24:4). Contrast `lateral_shear`, which prescribes the depth as an
+//! industrial cutting machine does.
+//!
+//! An edged tool carries a fixed vertical load per unit length and is pushed
+//! sideways (the way its base faces) through flat snow, imprinting as it
+//! goes. At each position the depth is solved so the vertical snow force
+//! equals the load. Reported: F_c/N, the sideways over the vertical snow
+//! force, against measured machining of snow and ice:
+//! - frictionless rake face: F_c/N = tan Ψ (Komissarov 2021, from Lieu &
+//!   Mote's ice machining: resultant almost normal to the rake face);
+//! - compacted snow 383 kg/m³, 0.07 m/s: F_c/N ≈ 1.45 tan Ψ (Tada & Hirano,
+//!   as digitised by Komissarov);
+//! - compacted snow 550 kg/m³, 2–5 m/s: F_c/N ≈ tan Ψ + 0.2, independent of
+//!   the angle of attack (Tada & Kobayashi, as digitised by Komissarov).
+//!
+//! Friction excluded. Repeated over memory cell sizes.
+//!
+//! Usage: machining [load_N_per_m] [conv | ke]
+//! - conv: memory-cell sweep at 45° for groomed and hard piste;
+//! - ke: sensitivity to the elastic reload stiffness (groomed, H_V = 1 N/mm³).
+
+use edge_core::body::BodyState;
+use edge_core::math::{Mat3, Vec3, det};
+use edge_core::ski::{ContactSettings, Discretization, Placement, SkiContact, SkiModel, SkiProfile, uniform_test_beam};
+use edge_core::snow::{Memory, Snow, Snowpack, Terrain};
+use edge_core::system::{EvalCtx, ForceSystem};
+use edge_core::world::World;
+
+const LENGTH: f64 = 0.3;
+const WIDTH: f64 = 0.07;
+
+fn main() {
+    let load: f64 = std::env::args().nth(1).map(|s| s.parse().unwrap()).unwrap_or(700.0);
+    if std::env::args().nth(2).as_deref() == Some("ke") {
+        // Sensitivity to the unsourced elastic reload stiffness k_e.
+        println!("k_e sensitivity at 45°, groomed, cell 0.125 mm (tan Ψ = 1)");
+        for f in [2.0, 10.0, 100.0] {
+            // Groomed H_V is 1 N/mm³ = 1e9 Pa/m, so k_e = f·H_V.
+            let g = Snowpack::groomed();
+            let pack = Snowpack::new("groomed", g.column.clone(), f * 1.0e9, g.mu_static, g.mu_kinetic, g.z_ref);
+            let (e, ratio) = run(&pack, 0.125e-3, 45f64.to_radians(), load * LENGTH);
+            println!("  k_e = {f:5.0}·H_V  depth {:6.3} mm  F_c/N {ratio:6.3}", e * 1e3);
+        }
+        return;
+    }
+    if std::env::args().nth(2).as_deref() == Some("conv") {
+        println!("convergence at 45°, load {load} N/m: F_c/N vs memory cell (tan Ψ = 1)");
+        for pack in [Snowpack::groomed(), Snowpack::hard_piste()] {
+            for cell in [2e-3, 1e-3, 0.5e-3, 0.25e-3, 0.125e-3, 0.0625e-3] {
+                let (e, ratio) = run(&pack, cell, 45f64.to_radians(), load * LENGTH);
+                println!("  {:<12} cell {:7.4} mm  depth {:6.3} mm  cell/depth {:6.3}  F_c/N {ratio:6.3}", pack.name, cell * 1e3, e * 1e3, cell / e);
+            }
+        }
+        return;
+    }
+    println!("tool {LENGTH} m × {WIDTH} m, vertical load {load} N/m, friction excluded");
+    println!("  snow                 Ψ    cell(mm)  depth(mm)  F_c/N   tanΨ   1.45tanΨ  tanΨ+0.2");
+    for pack in [Snowpack::soft_piste(), Snowpack::groomed(), Snowpack::hard_piste(), Snowpack::glacier()] {
+        for deg in [15.0f64, 30.0, 45.0, 60.0] {
+            for cell in [2e-3, 0.5e-3] {
+                let (e, ratio) = run(&pack, cell, deg.to_radians(), load * LENGTH);
+                let t = det::tan(deg.to_radians());
+                println!(
+                    "  {:<20} {deg:3.0}°  {:6.2}   {:8.3}   {ratio:6.3}  {t:5.3}  {:6.3}    {:6.3}",
+                    pack.name,
+                    cell * 1e3,
+                    e * 1e3,
+                    1.45 * t,
+                    t + 0.2
+                );
+            }
+        }
+    }
+}
+
+/// Returns (depth at the end, mean F_c/N over the last half of the travel).
+fn run(pack: &Snowpack, cell: f64, theta: f64, n_total: f64) -> (f64, f64) {
+    let mut w = World::new(1e-3);
+    let rot = Mat3::exp_rot(Vec3::new(theta, 0.0, 0.0));
+    let place = Placement { origin: Vec3::ZERO, rot };
+    let m = SkiModel::build(&mut w, SkiProfile::new(uniform_test_beam(LENGTH, WIDTH, 0.014)), Discretization::default(), place, None);
+    let mut c = SkiContact::new(&m, ContactSettings::default());
+    let base = w.states();
+    let lowest = (0..c.stations().len())
+        .flat_map(|k| {
+            let st = &c.stations()[k];
+            let (p, r) = st.pose(&base[m.bodies[st.node]], &base[m.bodies[st.node + 1]]);
+            c.sections()[k].verts.iter().map(move |v| (p + r.mul_vec(Vec3::new(0.0, v[0], v[1]))).z).collect::<Vec<_>>()
+        })
+        .fold(f64::INFINITY, f64::min);
+    let mut snow = Snow::new(Terrain::flat(0.0), pack.clone());
+    snow.memory = Memory::new(cell);
+    let at = |dy: f64, depth: f64| -> Vec<BodyState<f64>> {
+        let mut s = base.clone();
+        for &b in &m.bodies {
+            s[b].x += Vec3::new(0.0, dy, -lowest - depth);
+        }
+        s
+    };
+    let force = |c: &SkiContact, s: &[BodyState<f64>], snow: &Snow| -> Vec3 {
+        (0..c.stations().len()).map(|k| c.station_wrench(k, snow, s).1).fold(Vec3::ZERO, |a, b| a + b)
+    };
+    // Depth carrying the load at sideways position y (bisection; the
+    // vertical force grows monotonically with depth).
+    let solve = |c: &SkiContact, snow: &Snow, y: f64| -> f64 {
+        let (mut lo, mut hi) = (0.0, 1e-4);
+        while force(c, &at(y, hi), snow).z < n_total {
+            hi *= 2.0;
+            assert!(hi < 0.5, "load not carried");
+        }
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if force(c, &at(y, mid), snow).z < n_total {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        hi
+    };
+    // Settle in place, then travel sideways ~12 contact widths (at least 5 mm).
+    let mut e = 0.0;
+    for _ in 0..20 {
+        e = solve(&c, &snow, 0.0);
+        let s = at(0.0, e);
+        c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &s);
+        c.imprint(&s, &mut snow);
+    }
+    let travel = (12.0 * e / det::tan(theta)).max(5e-3);
+    let n = 240;
+    let (mut sum, mut cnt) = (0.0, 0);
+    for i in 1..=n {
+        let y = travel * i as f64 / n as f64;
+        e = solve(&c, &snow, y);
+        let s = at(y, e);
+        let f = force(&c, &s, &snow);
+        if i > n / 2 {
+            sum += -f.y / f.z;
+            cnt += 1;
+        }
+        c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &s);
+        c.imprint(&s, &mut snow);
+    }
+    (e, sum / cnt as f64)
+}

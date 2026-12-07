@@ -57,7 +57,7 @@ Rock and other non-snow materials stay separate (non-penetrable, own friction). 
 |---|---|---|
 | ρ | density | inertia, compaction capacity (ρ → ρ_lock), S_f trend, E |
 | compaction resistance (H_V today; plastic hardening modulus over a material length) | how hard further compaction is | column law |
-| bond strength (S_f today; cohesion) | shear failure at an advancing face | 0003 shear element |
+| bond strength (S_f today; cohesion) | chip formation, crust breaking, sluff release; not the edge hold, which follows machining (0003) |
 | snow-on-snow friction (tan φ) | residual granular friction | plow pile, flow, chunks |
 | temperature T | bonding, brittleness, base friction | all of the above over time |
 | liquid water θ_w | capillary cohesion, slush, glide | cohesion, friction |
@@ -67,7 +67,7 @@ Rock and other non-snow materials stay separate (non-penetrable, own friction). 
 
 **Evolution laws** (all general, none per type):
 - compaction raises ρ and memory (exists);
-- shear-off removes snow and deposits it as damaged snow (0003, 0005, 0004);
+- snow cut at an advancing face leaves as damaged snow (0005, 0004);
 - damage heals by sintering at a temperature-dependent rate (source to find: age hardening of disturbed or groomed snow);
 - melt and refreeze change θ_w and bonding.
 
@@ -76,7 +76,7 @@ Chop, frozen chunder, corn and crud are then histories, not inputs.
 ## The laws: one set, everywhere
 1. **Compaction:** the column law (0002) with local compaction resistance and a capacity from density. Local, as Mössner's edge-angle invariance supports.
 2. **Inertia of displaced snow** (0005): the momentum flux of the compaction front, from ρ and the compaction it causes. It is bounded by the elastic impedance where snow barely compacts, and it is the same formula in powder and on ice; only the numbers differ.
-3. **Shear at the advancing face** (0003) with the local bond strength, plus a dynamic term once sourced.
+3. **Cutting at the advancing face** (0003): the column law under load gives F_c ≈ N·tan Ψ, as machining data show. Bond strength shapes the chip, not the hold.
 4. **Granular friction** for retained, flowing or loose snow (0004, 0005 A3).
 5. **Lateral coupling of stiff layers.**
    - A layer whose stiffness and cohesion make it act as a plate spreads load between columns: plate bending stiffness from its state, failure from its tensile strength.
@@ -112,7 +112,7 @@ Method for each: derive, then check against data the derivation was not fitted t
 
 ## Consequences for the code (in order)
 1. **Snowpack built from a state.** `Snowpack` takes a layer state (compaction resistance, bond strength, ρ, friction, T, θ_w, damage). The four presets become documented example states used by tests only.
-2. **0003 with S_f read from the local state**, not from a preset, from its first commit.
+2. **0003 with k_e (through E) read from the local state**, not from a preset, from its first commit.
 3. **Density and damage fields** in memory beside δ_p and removal r. Deposits (0004/0005) write damaged, low-density snow.
 4. **The snow lab bench** (0005): every law checked against sourced data across the state space, not per type.
 5. **Plate coupling** for stiff layers before the crust gate.

@@ -1,59 +1,76 @@
-# 0003 — Sideways snow resistance: shear at the advancing face, not plowing through memory
+# 0003 — Sideways snow resistance: keep the column law, resolve the edge
 
-**Status:** proposed, not implemented. Supersedes the "shear-off as a second branch of the column work" option in 0002 and changes the role of two-scale memory. Next thread starts here.
+**Status:** revised 2026-12-07; not implemented. Version 1 proposed replacing plowing with a Mössner shear element. It is withdrawn: it rested on comparing the model at a prescribed depth against an onset strength, which is the wrong test for skiing. Its evidence is kept at the end, reinterpreted. The next thread starts here.
 
-## Evidence (bench/examples/lateral_shear.rs)
-Mössner's sideways shear test replicated with prescribed motion: a 0.3 m uniform tool, edged 45°, pressed to depth e (imprinting as it goes), then pushed sideways the way its base faces, at constant depth. Friction excluded. Measured value to compare: S_f = F_t/(L·e) = 0.04–0.40 N/mm² (Mössner et al. 2013, J. Glaciol. 59(218); S_f(ρ) = −0.047 + 0.00031ρ, ρ in kg/m³).
+## What changed
+In skiing the load is given and the depth is the response. Machining of snow and ice under those conditions has been measured (Komissarov 2021, Sports Eng. 24:4, synthesising Tada & Hirano, Tada & Kobayashi and Lieu & Mote): the sideways force is F_c ≈ N·tan Ψ to 1.45·N·tan Ψ, with little dependence on hardness. The snow pushes back almost normal to the base. Hardness sets the depth, not the ratio.
 
-Implied S_f (N/mm²) from the current model, e = 1 mm:
+The column-work gradient gives the same result in its sharp, rigid-plastic limit. Every column under a face of slope tan Ψ contributes ∂W/∂y = tan Ψ·∂W/∂z, so F_c = N·tan Ψ.
 
-| Snow (H_V, N/mm³) | cell 2 mm | 1 mm | 0.5 mm | 0.25 mm |
-|---|---|---|---|---|
-| Soft piste (0.2) | 0.049 | 0.090 | 0.090 | 0.090 |
-| Groomed (1) | 0.247 | 0.450 | 0.450 | 0.450 |
-| Hard piste (10) | 2.47 | 4.50 | 4.50 | 4.50 |
-| Glacier (90) | 22.2 | 40.5 | 40.5 | 40.5 |
+Version 1 found the model "10–100× too strong on hard snow", but only at a fixed 1 mm depth. On hard snow, a skier's load reaches only a fraction of that depth.
 
-At e = 0.2 mm (typical on hard snow) it is unconverged down to 0.25 mm cells (groomed 0.012 → 0.088; hard 0.115 → 0.884, doubling with every halving).
+Mössner's S_f (2013) is the force at which a plate pushed sideways at a fixed depth starts to shear the snow. That is a different quantity, and Mössner reports that Merchant cutting theory does not predict it.
+
+## Evidence (bench/examples/machining.rs)
+- **Setup:** a 0.3 m uniform tool edged at Ψ, carrying 700 N/m (load control). It is pushed sideways the way its base faces, imprinting as it goes, with the depth solved at every step. Friction is excluded, and the edge radius is 0.05 mm.
+- **Reported:** the mean F_c/N over the second half of the travel. At 45°, tan Ψ = 1.
+
+| Memory cell | 2 mm | 1 | 0.5 | 0.25 | 0.125 | 0.0625 |
+|---|---|---|---|---|---|---|
+| Groomed (depth 1.08 mm) | 0.475 | 0.522 | 0.659 | 0.723 | 0.750 | 0.759 |
+| Hard piste (depth 0.32 mm) | 0.147 | 0.279 | 0.441 | 0.524 | 0.623 | 0.655 |
+
+Glacier at 2 mm: 0.03.
+
+Sensitivity to the elastic reload stiffness (groomed, 0.125 mm cell):
+
+| k_e | 2·H_V | 10·H_V (current) | 100·H_V |
+|---|---|---|---|
+| F_c/N | 0.313 | 0.750 | 0.871 |
 
 What this shows:
-1. **Wrong mechanism.** The column model's sideways resistance is the plowing work, (1 − H_V/k_e)·H_V·e²/2 per unit length at 45°: implied S_f ≈ 0.45·H_V·e. It scales with hardness. The measured S_f barely does: it spans 0.04–0.4 N/mm² while H_V spans three orders of magnitude. The model is plausible for soft and groomed snow at mm depths, and 10–100× too strong on hard snow and ice.
-2. **Wrong resolution.** Sideways resistance comes from the memory gradient at the notch wall, which needs cells of about e/4 to converge. On hard snow (e = 0.05–0.3 mm) that is 10–80 µm.
-3. **They cancel by accident.** At 2 mm cells on hard snow, under-resolution (8× low at e = 0.2 mm) offsets the wrong mechanism (10× high). Results could have looked right for the wrong reasons. The bench must test converged resolution.
+1. **The mechanism is right; the resolution is wrong.**
+   - At the game's 2 mm raster, hard snow holds at 15 % of the measured value and glacier ice at 3 %. In play, edges would wash out on firm snow for a numerical reason.
+   - Results converge only with cells ≲ depth/10, which is 30 µm on hard snow and less on ice.
+   - Two-scale memory, or something that replaces it, is back on the critical path.
+2. **The unsourced elastic constant sets the converged value.**
+   - In the column law the groove floor behind the edge springs back by p/k_e. It then bears on the trailing corner and carries load the cutting face never sees.
+   - The deficit fits 1 − F_c/N ≈ 0.12 + 1.2·H_V/k_e. That is a three-point fit, not a law.
+   - The 0.12 floor is unexplained. Suspects: the 0.05 mm edge radius against a 1 mm depth, or residual resolution.
+3. **k_e should not be a per-snow constant.**
+   - The elastic (Winkler) stiffness of a strip of width B on an elastic half-space is k ≈ 0.65·E/(B(1−ν²)) (Vesić 1961, the twelfth-root stiffness-ratio factor dropped: it stays within about 3× of 1 for any plausible ski).
+   - For dry, bonded snow, E spans three or more orders of magnitude across field densities (Mellor 1975, Fig. 2; values not yet read off the plot). Take roughly 10⁷–10⁹ Pa.
+   - Under the edge (B ≈ 1 mm) that gives k_e ≈ 10–1000·H_V for groomed snow. Under a wide base on soft snow (B ≈ 50 mm) it gives ≈ 0.2–20·H_V.
+   - The fixed 10·H_V is plausible for the base and probably too soft at the edge. The springback deficit in point 2 is therefore likely an artefact.
 
-## Why "shear-off as a second branch of the column work" (0002 option 1) is ill-posed
-- A column pressed straight down cannot shear off: the snow has nowhere to go. That is why Mössner's penetration law F = H_V·V holds at pressures far above S_f.
-- Only a face advancing sideways, with a free surface ahead, fails the snow in shear.
-- The failure mode therefore depends on the direction the face moves. A per-column work density that depends only on the column's depth cannot express that. min(ψ, S_f·δ) per column would cap vertical pressure at S_f, contradicting the penetration data.
-
-## Proposal: Mössner's decomposition, made energy-consistent
-Mössner et al. 2014 (Scand. J. Med. Sci. Sports 24(3):577–585) split the snow force into a penetration force normal to the surface (volume law, hypoplastic memory), a shear force parallel to it, and friction. They matched measured trajectories with it. Proposed:
-
-1. **Normal: the column work, unchanged in substance.** Compaction, memory, rebound. But its sideways force from memory gradients (the −ψ_p·∇δ_p in-plane component, i.e. plowing) is removed. Two candidate formulations, to be settled with an exact-gradient test:
-   - (a) Evaluate the step's column work with the memory frozen in the station's frame for in-plane translation.
-   - (b) Project the in-plane memory-gradient force out at the station level and account the work separately.
-2. **Sideways: one elastoplastic shear element per station**, like the friction bristle.
-   - Anchor z_s in the snow plane, perpendicular to the ski axis.
-   - Pre-failure stiffness from the snow's elastic shear modulus. Mellor 1975, Fig. 2 (Young's modulus vs density, dynamic tests) is the source; values still to be read off the plot.
-   - Yield force per station = ds·min(S_f(ρ)·e, plowing work per unit swept area at depth e).
-   - e is the depth of the advancing face's lowest point below the local snow surface on the side it moves toward. It is measured geometrically, so it needs no notch wall resolved. The plowing alternative keeps compaction where it is cheaper (soft snow).
-   - Slip is shear-off: the work S_f·e per unit swept area is dissipated.
-3. **Removal as a second memory field.** Sheared snow is removed (it becomes spray), not compacted. *Where it goes, and the momentum it takes, is 0004: negligible on hard snow, a large speed-dependent force in soft snow and powder (0005, A2–A3).* A column then reloads from its new, lowered surface at zero stress, unlike a compacted column. The memory stores both removed depth r and compaction δ_p; the column law acts on δ − r.
-4. **Friction (bristle), unchanged,** in parallel.
-
-Consequences:
-- **Edge grip on a slope** is the shear strength of the snow ahead of the edge at its current penetration (S_f·L·e), plus friction. No resolved groove is needed.
-- **Two-scale memory is demoted.** It is no longer required for grip, only for accuracy of vertical groove riding (afterbody in the forebody's groove), and should be built only if a convergence test of vertical groove riding shows the 2 mm raster is insufficient. Memory must still resolve ruts and tracks (cm scale), which the raster does.
-- **Rut guidance** comes through e (a ski pressed toward a rut wall meets a deeper advancing face), not through plowing.
-- **Presets need density** (for S_f(ρ), and for damping and elastic modulus). Assigning density to H_V presets needs a sourced relation or measured pairs (Mössner 2013 reports both per snow type: read the full paper).
+## Plan
+1. **Resolve the edge without a fine raster everywhere.** Prototype against the gate in this order:
+   - **(a) Facet memory (recommended).**
+     - Each memory cell stores the profiles of the last K committed ski cross-sections that cut it: each a convex wedge (base plane and sidewall plane, with the edge's roundness), instead of one depth per cell.
+     - Plastic depth is δ_p = max over those cuts. The column work integrates analytically over the cell: depth is piecewise linear, so the work is piecewise quadratic.
+     - A straight cut is then exact at any cell size, and the cost is K per cut cell.
+     - Risk: skidding leaves many overlapping cuts. Pruning down to K must never raise the floor.
+   - **(b) A fine raster band following each edge** (two-scale memory, 0002). It is simpler, but at 30 µm × 2 mm cells it still needs about 10⁵ cells per edge. The band is world-fixed while the ski rotates.
+2. **Make k_e scale-aware:** k_e = 0.65·E(state)/(B(1−ν²)), with B the width of the contact patch at the station.
+   - This needs E(ρ): read Mellor's Fig. 2, and request under-ski values from Theile et al. 2009.
+   - Until then, report the gate at both 10·H_V and 100·H_V.
+3. **Removal stays open (0005).** The model compacts what a real edge cuts away as a chip.
+   - Under load control, the work per unit sweep is N·tan Ψ either way.
+   - This choice changes the groove left behind and the spray mass, not the hold.
+4. **No shear element.** S_f stays in constants.md as measured onset data. A use for it must come from a test that fails without it.
 
 ## Acceptance
-- `lateral_shear` reproduces S_f(ρ) within the measured range, independent of memory cell size.
-- An existing groove still guides a ski.
-- The exact-gradient and Jacobian tests are rewritten for the new split.
-- Then static hold on a slope (dynamic rig) and carve→skid.
+- **Convergence and the theoretical limit.** `machining` at the game's raster, Ψ = 30–60°, all presets:
+  - frictionless F_c/N within 5 % of its converged value;
+  - the converged value ≥ 0.9·tan Ψ when the depth is much larger than the edge radius (the frictionless machining limit is tan Ψ).
+- **With bristle friction included:** within the measured band, tan Ψ to 1.45·tan Ψ.
+- **Edge tune.** On ice, F_c/N falls when the depth is ≲ the edge radius (DULL against SHARP; Komissarov's edge force). Qualitative until there is data.
+- **Existing tests.** Grooves still guide, and the exact-gradient and Jacobian tests pass.
+- **Then the dynamic rig:** static hold on a slope, and carve → skid.
 
-## Open questions for the implementer
-- Which of 1(a) or 1(b) keeps the normal force an exact gradient. Prototype both against `force_is_gradient_of_contact_work`.
-- Direction of e when the slip direction reverses inside a step: take e for the trial slip direction, as the bristle takes μ for its mode.
-- Whether the shear element also needs a component along the ski (snow ahead of the tip when the ski is pushed axially into a wall). Probably yes; same law with the tip's section.
+## Version 1 evidence, reinterpreted (bench/examples/lateral_shear.rs)
+- **Test:** depth prescribed at e = 1 mm and the tool pushed sideways.
+- **Result:** the model's implied S_f ≈ 0.45·H_V·e, i.e. groomed 0.45 N/mm² and hard piste 4.5 N/mm². It converged at cells ≈ e/4, and at e = 0.2 mm it was unconverged down to 0.25 mm cells.
+- **What still holds:** the resolution finding.
+- **What does not:** the comparison against S_f (0.04–0.40 N/mm², Mössner 2013), which pitted a depth-controlled plowing force against an onset strength.
+- **A version 1 hazard that remains:** at 2 mm cells, under-resolution can make results look right for the wrong reasons. The gate must test converged resolution.

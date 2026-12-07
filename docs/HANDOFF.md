@@ -17,7 +17,7 @@
   - Settles on all four snow types; frictionless energy never rises; h vs h/2 agree to 1–6 %.
 
 ## Next, in order
-1. **Sideways snow resistance (decision 0003).** The model's sideways resistance is plowing, 10–100× too strong on hard snow and resolution-dependent. Implement Mössner's decomposition: column work for the normal direction, an elastoplastic shear element per station for sideways, removal as a second memory field. Gate: `cargo run --release -p edge-bench --example lateral_shear -- <e_mm> <edge_deg>` gives S_f in 0.04–0.40 N/mm², independent of cell size.
+1. **Sideways snow resistance (decision 0003, revised).** The column law has the right mechanism: under load control the snow pushes normal to the base, F_c ≈ N·tan Ψ, as machining data show. But it is unconverged at the 2 mm raster (hard piste holds at 15 %, glacier at 3 %), and its converged value depends on the unsourced k_e. Next: prototype facet memory, then make k_e scale-aware. Gate: `cargo run --release -p edge-bench --example machining -- 700 conv` within 5 % of converged at the game raster, ≥ 0.9·tan Ψ.
 2. **Sourced inputs needed for (1):**
    - Density for each snow preset (Mössner 2013 full text reports H_V and density per snow type; doi:10.3189/2013JoG13J031).
    - Snow elastic modulus vs density (Mellor 1975, IAHS Publ. 114, Fig. 2; read values from the plot).
@@ -36,9 +36,9 @@
 - **Frame: [0006](decisions/0006-one-snow.md), one snow.**
   - No snow types in code: a local snow state, the same laws everywhere, types emerge as regimes.
   - Mössner 2013 full text: H_V and S_f are independent, and neither is set by density. The state needs at least compaction resistance and bond strength, plus density, temperature, water and damage.
-  - Next code step: build `Snowpack` from a layer state (presets become test states), then 0003 reading S_f from that state.
+  - Next code step: 0003 (facet memory), then build `Snowpack` from a layer state (presets become test states).
 - **0005 (priority).** What displaced snow does beneath and around the ski: compaction, shear-off, inertia, the plow pile, extrusion, snow above the ski, crust. Every force is inside the coupled solve.
-  - Order: implement 0003, read the listed sources, build a ski-less snow lab bench, then add the inertia of displaced snow (the biggest felt gap in soft snow and powder), then the plow pile, deep snow, crust.
+  - Order: implement 0003 (revised), read the listed sources, build a ski-less snow lab bench, then add the inertia of displaced snow (the biggest felt gap in soft snow and powder), then the plow pile, deep snow, crust.
 - **0004 (secondary, bar: physically driven and convincing).**
   - **Built:**
     - `core/src/snow/flow.rs`: depth-averaged flowing layer, staggered grid, Coulomb projection with the yield decided per cell, mass then momentum, counted outflow;

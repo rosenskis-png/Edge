@@ -1,25 +1,25 @@
 # 0005 — Near-field snow: what displaced snow does beneath and around the ski
 
-**Status:** proposed. **This is the priority snow track,** held to the frame of [0006](0006-one-snow.md): one set of laws, local snow state, no snow types. It depends on 0003 (shear at the advancing face), which is implemented first. Sluff and spray (0004) are secondary and receive what this track ejects.
+**Status:** proposed. **This is the priority snow track,** held to the frame of [0006](0006-one-snow.md): one set of laws, local snow state, no snow types. It depends on 0003 (sideways resistance at the edge, resolved), which is implemented first. Sluff and spray (0004) are secondary and receive what this track ejects.
 
 ## Principle
 Every gram of snow the ski displaces is accounted for, and the force on the ski is what that displacement costs. A piece of snow the ski meets can be:
 - **compacted:** it stays, denser (0002);
-- **sheared off** at the advancing face (0003);
+- **cut** at the advancing face, the machining chip (0003; the model compacts it for now);
 - **accelerated:** given momentum it did not have;
 - **retained** ahead of the face as a pile that is shoved along;
 - **extruded** sideways from under the base;
 - **ejected** (hand-off to 0004).
 
-Where several modes are possible, the snow takes the one that costs least, each cost from its own sourced law. This is how 0003 already chooses min(S_f·e, plowing). It's a rule of mechanics (the weakest failure mechanism governs), not a tuning knob.
+Where several modes are possible, the snow takes the one that costs least, each cost from its own sourced law, evaluated the way skiing controls it: load given, depth responding. 0003 version 1 failed that test by setting a prescribed-depth force against an onset strength. It's a rule of mechanics (the weakest failure mechanism governs), not a tuning knob.
 
 ## How much each part is felt
 Order-of-magnitude estimates (mine, unsourced; for prioritising only). The inertial force is about ρ·e·L·v_n², where e is the depth of the advancing face, L its length and v_n its speed into the snow.
 
 | Situation | Snow inertia | Compare with | Verdict |
 |---|---|---|---|
-| Hard piste skid (ρ 500, e 0.2 mm, v 5 m/s) | ~3 N | shear-off S_f·L·e ≈ 70 N | negligible: deleting removed snow (0003) is right |
-| Soft snow skid (ρ 250, e 3 cm, v 5 → 10 m/s) | ~200 → 900 N | shear-off ~1 kN, rider weight ~800 N | large, ∝ v²: fast skids in soft snow hit a wall, slow smears don't |
+| Hard piste skid (ρ 500, e 0.2 mm, v 5 m/s) | ~3 N | machining F_c ≈ N·tan Ψ, hundreds of N | negligible: the chip's fate does not change the hold |
+| Soft snow skid (ρ 250, e 3 cm, v 5 → 10 m/s) | ~200 → 900 N | machining N·tan Ψ ~0.5–1 kN, rider weight ~800 N | large, ∝ v²: fast skids in soft snow hit a wall, slow smears don't |
 | Powder at 15 m/s, 10° attack (ρ₀ 100 → 300) | ~1 kPa (ρ₀v_n²·ρ₁/(ρ₁−ρ₀), compaction front) | a skier's planing pressure, a few kPa | same order: float, speed settling, tip dive |
 | Powder at 5 m/s | ~0.1 kPa | same | small: slow skiers sink |
 
@@ -47,7 +47,7 @@ The README already requires this ("the momentum of the displaced snow adds resis
 - **B5. Layer failure:** breakable crust (plate bending, punching) and weak-layer collapse under the ski. This is the Milestone 1 crust gate; it needs sourced crust data.
 
 ### Around the ski
-- **A1. Shear-off at the advancing face:** 0003.
+- **A1. Cutting at the advancing face:** 0003 (machining under load; where the chip goes is A2–A3).
 - **A2. Inertia of displaced snow.**
   - **Snowplow field tests** split a plow's resistance into rolling, sliding (friction × edge load), cutting and snow-casting (∝ speed²) terms (Tanaka, TRB SR 115). Model tests found cutting resistance growing with cutting speed.
   - **Caveat (0006):** Mössner et al. 2013 found that Merchant machining theory badly overpredicts the edge-angle dependence of *initial* shear failure. Measured S_f is flat or slightly falling with edge angle. Cutting theory is a candidate only if it explains that, e.g. a compacted dead-zone wedge at the edge.
@@ -65,7 +65,7 @@ The README already requires this ("the momentum of the displaced snow adds resis
 - Every force here is contact force inside the one coupled solve (README principles 1 and 7, decision 0001).
 - **Rate terms** (B2, A2) are dissipative and velocity-dependent. A force ∝ v_n² has a convex dissipation potential ∝ |v_n|³, so it fits the incremental-potential Newton solve.
 - **Pile state** (A3) is either extra degrees of freedom per station or eliminated quasi-statically. Decide with the exact-gradient test.
-- **Memory** gains the added-layer field shared with 0004 (deposits) beside δ_p and 0003's removal r.
+- **Memory** gains the added-layer field shared with 0004 (deposits) beside δ_p, and a removal field r if chips are separated from compaction (0003 plan 3).
 
 ## The bench: a snow lab before the ski
 Ski-less tools with prescribed motion: plate, plunger, edged blade, oblique blade. Speeds run from 1 mm/s to 20 m/s, in each snow type. This extends `lateral_shear`. Each mechanism must reproduce its measured data in isolation before it enters the ski:
@@ -81,7 +81,7 @@ Ski-less tools with prescribed motion: plate, plunger, edged blade, oblique blad
 Then the ski gates (Milestone 1) run on top.
 
 ## Sequence
-1. **Implement 0003:** shear element, removal field, normal/shear split, exact-gradient tests.
+1. **Implement 0003 (revised):** facet memory, converged edge hold, scale-aware k_e.
 2. **Read the sources** above and record values in constants.md:
    - Mössner 2013 density per preset;
    - the snow-cutting paper;
