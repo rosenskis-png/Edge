@@ -128,6 +128,22 @@ What a skier calls a type is where a location sits on a few dimensionless number
       - Abele & Gow is slow compression of initially light snow. Fast, sintered snow sits higher (Federolf lab B = 0.0006·e^{0.0158ρ} MPa), so the envelope must depend on bonding, which is this decision's state variable.
       - Wong's deep-snow punching (a plug pushed ahead over dm) is a different regime and is not claimed.
     - **Code consequences.** The column law becomes p(δ; h) with h from the local contact width per station, which the contact code already knows. Density in memory (consequence 3) raises the onset for compacted snow: harder groove walls follow without a rule. L1–L3 remain as comparisons.
+  - **L5, crush front (supersedes L4's mechanism, 2026-12-07, after Abele & Gow 1976).** Abele & Gow 1976 (CRREL 76-21) compressed compacted snow (ρ0 = 0.28–0.76 g/cm³) uniaxially at 40 cm/s (strain rate 1–10 s⁻¹, ski-like), −1 to −34 °C. Findings:
+    - **Yield envelope.** The stress needed to start any deformation of snow at density ρ is σ_y ≈ 0.05 MPa·e^{0.0154(ρ − 500)} (0.5 bar at 0.5 g/cm³, 50 bar at 0.8 g/cm³, mean of −1 and −34 °C).
+    - **Compaction paths.** After yield the paths climb toward the same envelope, so the snow behaves as critical-state: a compacted layer of density ρ yields at σ_y(ρ).
+    - **Temperature.** It matters only near 0 °C and below 10 bar.
+    - **Recrystallization.** Rapid compaction recrystallizes the grains, so compacted snow sinters fast; Federolf saw the same in his bulbs.
+    - **The exponent is independent.** Federolf's lab onset B = 0.0006·e^{0.0158ρ} (sintered samples, 1 cm² piston) has the same exponent, 0.0158 vs 0.0154, from different snow, device and lab. Only the amplitude differs, ≈ 30× (sintering).
+    - **Mechanism.** Fresh bonded snow resists elastically until its bond-breaking onset σ_b (state: density × sintering, Federolf's B). Then a crush front advances. Each layer it passes is crushed to the density whose envelope stress equals the applied pressure: ρ1 = 500 + ln(σ_b/0.05 MPa)/0.0154. The pressure stays at the plateau σ_b, which is Fukue's brittle sawtooth and Federolf's B-dominated plates. Hardening (Federolf's small A) is geometric: shear along the contact perimeter (Fukue, Federolf) and bulb growth. On the 1 cm² piston, A = 0.052 MPa/mm corresponds to a perimeter shear τ ≈ 0.13 MPa, the range of Mössner's S_f.
+    - **Cross-prediction (no fit).** Federolf's sample at ρ0 = 450 has σ_b = 0.73 MPa, so the law predicts a bulb density ρ1 ≈ 674 kg/m³. Federolf measured 710 (0.5 mm below the piston) and 690 (4.1 mm).
+    - **The elastic ramp.** The ramp before σ_b is Federolf's 2.35 MPa/mm over ≈ 0.7 mm. At mm contacts that ramp is what Mössner's H_V measures.
+    - **Free memory.** A crushed column has density ρ1 and reloads elastically up to σ_y(ρ1) = the pressure that made it, which is exactly the plastic memory we already keep. Sintering then raises σ_b of the compacted snow over time.
+    - **Sideways force.** The column-work gradient gives ≈ σ_b·e per length, Mössner's S_f·e with S_f ≈ σ_b (0.04–0.3 vs 0–0.4 MPa).
+    - **Constants.**
+      - *Sourced.* The envelope (k = 0.0154 m³/kg; amplitude for broken snow from A&G).
+      - *State variables.* σ_b and τ; the ramp stiffness is the elastic modulus with a depth scale.
+      - *Retired.* L4's c and h_min.
+    - **Open, for the bench.** Whether the ramp and perimeter shear reproduce Mössner's convex F(e) for edges.
   - **Snow-lab bench, targets** (one parameter set per snow state; each row is data the law was not fitted to):
     1. *Indentation vs depth and width.* Federolf 2005 piston ramp→plateau (one sample, internally consistent), inclined plates (A(θ), B, D = 3–30 mm, the 40° transition); Mössner 2013 flat 62 mm tool vs 45° edge and the H_A ≈ H_V tie; Wong 1990 (no size term at cm–dm in deep snow). Fukue 1977 brittle plate (plateau sawtooth) and 1.2 mm blade (constant force). Missing: one dense snow tested at both mm and cm contact widths.
     2. *Unload stiffness vs contact size.* Theile 2009 grain-scale delayed elasticity (≈ 13 MPa/mm per area); Federolf 2010 plate unloading C = 0.15–1.15 MPa/mm (vs loading 2A = 0.01–0.08); Mössner 2014 unload branch 10–100× the load branch. Grain-to-plate, unload stiffness falls ~10–100× as the contact widens, the E/b pattern, now with Theile's delay on top.
