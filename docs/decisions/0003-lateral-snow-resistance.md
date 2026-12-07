@@ -38,7 +38,7 @@ Mössner et al. 2014 (Scand. J. Med. Sci. Sports 24(3):577–585) split the snow
    - Yield force per station = ds·min(S_f(ρ)·e, plowing work per unit swept area at depth e).
    - e is the depth of the advancing face's lowest point below the local snow surface on the side it moves toward. It is measured geometrically, so it needs no notch wall resolved. The plowing alternative keeps compaction where it is cheaper (soft snow).
    - Slip is shear-off: the work S_f·e per unit swept area is dissipated.
-3. **Removal as a second memory field.** Sheared snow is removed (it becomes spray), not compacted. *Where it goes, and the momentum it takes, is 0004: negligible on hard snow, a large speed-dependent force in soft snow and powder (0004 step 2).* A column then reloads from its new, lowered surface at zero stress, unlike a compacted column. The memory stores both removed depth r and compaction δ_p; the column law acts on δ − r.
+3. **Removal as a second memory field.** Sheared snow is removed (it becomes spray), not compacted. *Where it goes, and the momentum it takes, is 0004: negligible on hard snow, a large speed-dependent force in soft snow and powder (0005, A2–A3).* A column then reloads from its new, lowered surface at zero stress, unlike a compacted column. The memory stores both removed depth r and compaction δ_p; the column law acts on δ − r.
 4. **Friction (bristle), unchanged,** in parallel.
 
 Consequences:

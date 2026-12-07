@@ -32,24 +32,16 @@
    - h/resolution convergence of each;
    - native/WASM identical results and the touch dev viewer (not started).
 
-## Parallel track: local snow transport (decision 0004)
-Spray, sluff (the "swoosh" of each turn) and deposits, within a window around the player. Independent of the ski until 0003 provides removed snow as a source.
-- **Built:**
-  - `core/src/snow/flow.rs`: a depth-averaged flowing layer on a slope-aligned staggered grid. Coulomb friction is an exact projection with the yield decided per cell. Mass then momentum. Outflow is counted.
-  - Tests: `core/tests/flow.rs`.
-  - Bench: `cargo run --release -p edge-bench --example sluff_chute [dambreak|rest|regimes]`.
-- **Verified:**
-  - exact Coulomb acceleration;
-  - exact static rest, with no creep;
-  - dam break on an incline converging to the exact solution;
-  - mass to rounding.
-- **Finding:** constant μ gives no steady-uniform chute regime (stops below atan μ, accelerates above). The measured natural-snow chute (Rognon et al., Col du Lac Blanc, 30°–45°) reportedly has one.
-- **Next, ordered by what is felt (0004):**
-  1. After 0003: the inertia of displaced snow at the advancing face, inside the solve. It is a large, speed-dependent force in soft snow and powder.
-  2. Deposits and the plow pile.
-  3. The ski as a source.
-  4. Chute rheology (Rognon et al. full paper needed).
-  5. Spray parcels, then the moving window.
+## Snow-on-snow: priority is the near field (decision 0005), sluff and spray second (0004)
+- **0005 (priority).** What displaced snow does beneath and around the ski: compaction, shear-off, inertia, the plow pile, extrusion, snow above the ski, crust. Every force is inside the coupled solve.
+  - Order: implement 0003, read the listed sources, build a ski-less snow lab bench, then add the inertia of displaced snow (the biggest felt gap in soft snow and powder), then the plow pile, deep snow, crust.
+- **0004 (secondary, bar: physically driven and convincing).**
+  - **Built:**
+    - `core/src/snow/flow.rs`: depth-averaged flowing layer, staggered grid, Coulomb projection with the yield decided per cell, mass then momentum, counted outflow;
+    - tests: `core/tests/flow.rs`;
+    - bench: `cargo run --release -p edge-bench --example sluff_chute [dambreak|rest|regimes]`.
+  - **Verified:** exact Coulomb acceleration, exact static rest without creep, dam break converging to the exact solution, mass to rounding.
+  - **Finding:** constant μ has no steady-uniform chute regime. Rheology waits for the Rognon et al. chute data.
 
 ## Flags and known limitations
 - **Unsourced constants** (docs/constants.md):

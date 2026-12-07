@@ -255,7 +255,7 @@ This is the make-or-break milestone. **There is no mountain until this bowl feel
 - Machine-learned controller (only if the hand-built one fails to generalise).
 - Poles, and arms as separate bodies (needed for richer air control and hand drags).
 - Phone haptics and gyro controls.
-- Slab avalanches. (Local sluff and spray around the player: in development, [decision 0004](docs/decisions/0004-local-snow-transport.md).)
+- Slab avalanches. (Local sluff and spray around the player: in development, [decision 0004](docs/decisions/0004-local-snow-transport.md). The displaced snow beneath and around the ski is the priority track, [0005](docs/decisions/0005-near-field-snow.md).)
 - Fatigue.
 
 ---
