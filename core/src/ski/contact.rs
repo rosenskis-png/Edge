@@ -145,13 +145,18 @@ struct Eval<T: Real> {
     max_sinkage: f64,
 }
 
-/// Root of `g` in [a, b] given a sign change (Illinois regula falsi).
+/// Root of `g` in [a, b] given a sign change: Illinois regula falsi with a
+/// bisection fallback, to full f64 precision. (Kinks of the integrand sit at
+/// these roots; a misplaced root makes the force jump as the pose moves.)
 fn root(g: impl Fn(f64) -> f64, mut a: f64, mut b: f64, mut ga: f64, mut gb: f64) -> f64 {
     let mut side = 0;
-    for _ in 0..100 {
-        let c = (a * gb - b * ga) / (gb - ga);
-        if !(c > a && c < b) || (b - a) < 1e-14 {
-            return 0.5 * (a + b);
+    for _ in 0..300 {
+        let mut c = (a * gb - b * ga) / (gb - ga);
+        if !(c > a && c < b) {
+            c = 0.5 * (a + b);
+            if !(c > a && c < b) {
+                break; // a and b are adjacent floats
+            }
         }
         let gc = g(c);
         if gc == 0.0 {
@@ -173,7 +178,7 @@ fn root(g: impl Fn(f64) -> f64, mut a: f64, mut b: f64, mut ga: f64, mut gb: f64
             side = 1;
         }
     }
-    0.5 * (a + b)
+    if ga.abs() <= gb.abs() { a } else { b }
 }
 
 /// Jacobian of the station map at the current configuration: rows are the

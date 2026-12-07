@@ -1,0 +1,138 @@
+//! The Milestone 1 test rig: a carriage loads one ski through a binding.
+//!
+//! Explicitly a test fixture, like a ski-testing machine. The carriage is a
+//! rigid mass; the binding is two stiff six-DOF joints (toe, heel) between
+//! the carriage and the ski's toe and heel nodes, the heel softer along the
+//! ski (forward-pressure spring) so the ski can bend under the boot. A guide
+//! (rotational spring to the ground) holds the carriage's orientation, as a
+//! testing machine's frame would; translation is free. Binding and guide
+//! constants are fixture properties, provisional (docs/constants.md).
+
+use edge_core::body::{Body, BodyId};
+use edge_core::joint::{Joint6, Joints};
+use edge_core::math::{Mat3, Quat, Vec3};
+use edge_core::ski::{ContactSettings, Discretization, Placement, SkiContact, SkiModel, SkiProfile, preset};
+use edge_core::snow::{Snow, Snowpack, Terrain};
+use edge_core::world::{SystemId, World};
+
+/// Boot sole length (m), a mid-size adult boot.
+pub const BOOT_SOLE: f64 = 0.31;
+/// Binding toe/heel translational stiffness (N/m) and the heel's
+/// forward-pressure spring along the ski (N/m). Provisional.
+pub const BINDING_K: f64 = 2.0e6;
+pub const HEEL_K_LONG: f64 = 1.0e5;
+/// Binding rotational stiffness at each piece (N·m/rad). Provisional.
+pub const BINDING_KR: f64 = 2.0e4;
+/// Binding damping time constant β = c/k (s). Provisional.
+pub const BINDING_BETA: f64 = 2.0e-4;
+/// Guide rotational stiffness (N·m/rad) and damping time constant (s).
+pub const GUIDE_KR: f64 = 2.0e5;
+pub const GUIDE_BETA: f64 = 2.0e-3;
+
+#[derive(Clone, Debug)]
+pub struct RigSpec {
+    pub ski: &'static str,
+    pub pack: Snowpack,
+    /// Slope of the snow (rad); the fall line is −x.
+    pub slope: f64,
+    /// Carriage mass (kg).
+    pub load: f64,
+    /// Edge angle of the ski relative to the snow surface (rad), held by the guide.
+    pub edge_angle: f64,
+    /// Heading: angle of the ski axis from the fall line's horizontal (rad);
+    /// π/2 puts the ski across the slope.
+    pub heading: f64,
+    pub h: f64,
+    pub disc: Discretization,
+    pub contact: ContactSettings,
+}
+
+impl RigSpec {
+    pub fn new(ski: &'static str, pack: Snowpack) -> Self {
+        Self { ski, pack, slope: 0.0, load: 40.0, edge_angle: 0.0, heading: 0.0, h: 5e-4, disc: Discretization::default(), contact: ContactSettings::default() }
+    }
+}
+
+pub struct Rig {
+    pub world: World,
+    pub ski: SkiModel,
+    pub contact: SystemId,
+    pub carriage: BodyId,
+}
+
+impl Rig {
+    /// Build the rig with the ski's lowest point just touching the snow.
+    pub fn build(spec: &RigSpec) -> Self {
+        let mut world = World::new(spec.h);
+        // Snow plane through the origin, fall line −x.
+        let terrain = Terrain::Slope { origin: Vec3::ZERO, slope: spec.slope, waves: vec![] };
+        // Ski frame: along the heading in the slope plane, rolled by the
+        // edge angle about its own axis.
+        let tilt = Mat3::exp_rot(Vec3::new(0.0, -spec.slope, 0.0));
+        let rot = tilt.mul(&Mat3::exp_rot(Vec3::new(0.0, 0.0, spec.heading))).mul(&Mat3::exp_rot(Vec3::new(spec.edge_angle, 0.0, 0.0)));
+        let profile = SkiProfile::new(preset(spec.ski).expect("ski preset"));
+        let half = 0.5 * profile.length();
+        // Centre the ski chord over the origin, then lift it clear.
+        let origin = rot.mul_vec(Vec3::new(-half, 0.0, 0.0)) + tilt.mul_vec(Vec3::new(0.0, 0.0, 0.05));
+        let ski = SkiModel::build(&mut world, profile, spec.disc, Placement { origin, rot }, Some(BOOT_SOLE));
+        let contact_sys = SkiContact::new(&ski, spec.contact);
+        // Lower the ski until its lowest section vertex is 10 µm above the
+        // snow (measured normal to the slope).
+        let normal = tilt.mul_vec(Vec3::Z);
+        let states = world.states();
+        let mut gap = f64::INFINITY;
+        for (k, st) in contact_sys.stations().iter().enumerate() {
+            let (p, r) = st.pose(&states[ski.bodies[st.node]], &states[ski.bodies[st.node + 1]]);
+            for v in &contact_sys.sections()[k].verts {
+                let q = p + r.mul_vec(Vec3::new(0.0, v[0], v[1]));
+                gap = gap.min((q.z - terrain.height(q.x, q.y)) * normal.z);
+            }
+        }
+        let shift = normal * (-(gap - 1e-5));
+        for &b in &ski.bodies {
+            world.bodies[b].x += shift;
+        }
+        let placement = Placement { origin: origin + shift, rot };
+        // Carriage over the boot centre, CoM 0.1 m above the boot sole.
+        let (toe, heel) = (ski.toe.expect("binding"), ski.heel.expect("binding"));
+        let toe_w = world.bodies[ski.bodies[toe.node]].point(toe.local);
+        let heel_w = world.bodies[ski.bodies[heel.node]].point(heel.local);
+        let centre = (toe_w + heel_w) * 0.5 + rot.mul_vec(Vec3::new(0.0, 0.0, 0.1));
+        let m = spec.load;
+        let (lx, ly, lz) = (0.3, 0.12, 0.2);
+        let inertia = Mat3::diag(Vec3::new(m * (ly * ly + lz * lz) / 12.0, m * (lx * lx + lz * lz) / 12.0, m * (lx * lx + ly * ly) / 12.0));
+        let carriage = world.add_body(Body::new("carriage", m, inertia, centre, Quat::from_mat(&rot)));
+        let ground = world.add_body(Body::fixed("ground", centre, Quat::from_mat(&rot)));
+        let states = world.states();
+        let kb = |kx: f64| [kx, BINDING_K, BINDING_K, BINDING_KR, BINDING_KR, BINDING_KR];
+        let cb = |k: [f64; 6]| k.map(|x| x * BINDING_BETA);
+        let toe_k = kb(BINDING_K);
+        let heel_k = kb(HEEL_K_LONG);
+        let binding = vec![
+            Joint6::at_rest(carriage, &states[carriage], ski.bodies[toe.node], &states[ski.bodies[toe.node]], toe_w, &rot, toe_k, cb(toe_k)),
+            Joint6::at_rest(carriage, &states[carriage], ski.bodies[heel.node], &states[ski.bodies[heel.node]], heel_w, &rot, heel_k, cb(heel_k)),
+        ];
+        world.add_system(Box::new(Joints::new("binding", binding)));
+        let gk = [0.0, 0.0, 0.0, GUIDE_KR, GUIDE_KR, GUIDE_KR];
+        let guide = Joint6::at_rest(ground, &states[ground], carriage, &states[carriage], centre, &rot, gk, gk.map(|x| x * GUIDE_BETA));
+        world.add_system(Box::new(Joints::new("guide", vec![guide])));
+        let contact = world.add_system(Box::new(contact_sys));
+        world.snow = Snow::new(terrain, spec.pack.clone());
+        let mut ski = ski;
+        ski.placement = placement;
+        Self { world, ski, contact, carriage }
+    }
+
+    pub fn contact(&self) -> &SkiContact {
+        self.world.system::<SkiContact>(self.contact)
+    }
+
+    /// Kinetic + gravitational + elastic energy including the elastic
+    /// energy stored in the snow (memory as it stands).
+    pub fn energy(&self) -> f64 {
+        let states = self.world.states();
+        let c = self.contact();
+        let snow_e: f64 = (0..c.stations().len()).map(|k| c.station_work(k, &self.world.snow, &states)).sum();
+        self.world.energy() + snow_e
+    }
+}

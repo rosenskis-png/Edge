@@ -14,7 +14,10 @@
 //!
 //! with P̂ = (4P_n − P_{n−1})/3. Writing the rotational equation for angular
 //! momentum makes world angular momentum exactly conserved in free flight.
-//! Newton's method from the extrapolated velocities solves G = 0; the
+//! Newton's method from the extrapolated velocities solves G = 0 to
+//! convergence, with a backtracking line search on ‖G‖ (contact makes F
+//! continuous but only piecewise smooth, so undamped steps can overshoot).
+//! A step that does not converge is an error, never silently accepted. The
 //! Jacobian comes from dual-number evaluation of every term, seeded so that
 //! one pass gives ∂F/∂v + γh·∂F/∂x.
 
@@ -38,9 +41,30 @@ pub enum SolveError {
 pub struct StepStats {
     /// Largest velocity correction (m/s or rad/s) of the last Newton iteration.
     pub last_correction: f64,
-    /// ‖G‖∞ after the step (only when residual diagnostics are on), N·s.
-    pub residual: Option<f64>,
+    /// ‖G‖∞ at the accepted solution, N·s.
+    pub residual: f64,
+    /// Newton iterations taken.
+    pub iterations: usize,
+    /// Line-search halvings over all iterations.
+    pub backtracks: usize,
     pub bdf2: bool,
+}
+
+/// Newton convergence settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NewtonSettings {
+    /// Converged when the largest velocity correction (m/s, rad/s) or the
+    /// largest residual (N·s, N·m·s) falls below these.
+    pub tol_velocity: f64,
+    pub tol_residual: f64,
+    /// Iterations before the step fails.
+    pub max_iters: usize,
+}
+
+impl Default for NewtonSettings {
+    fn default() -> Self {
+        Self { tol_velocity: 1e-12, tol_residual: 1e-12, max_iters: 40 }
+    }
 }
 
 struct Topology {
@@ -58,10 +82,10 @@ pub struct World {
     pub snow: Snow,
     pub t: f64,
     h: f64,
-    /// Newton iterations per step.
-    pub newton_iters: usize,
-    /// Compute the post-step residual (one extra evaluation per step).
-    pub residual_diagnostics: bool,
+    pub newton: NewtonSettings,
+    /// When set, each Newton iteration of every step appends
+    /// (‖G‖∞ before, step length α, ‖G‖∞ after, max |Δu|) here.
+    pub newton_trace: Option<Vec<[f64; 4]>>,
     topo: Option<Topology>,
 }
 
@@ -85,8 +109,8 @@ impl World {
             snow: Snow::none(),
             t: 0.0,
             h,
-            newton_iters: 1,
-            residual_diagnostics: false,
+            newton: NewtonSettings::default(),
+            newton_trace: None,
             topo: None,
         }
     }
@@ -203,36 +227,67 @@ impl World {
         let ctx = EvalCtx { t: self.t + h, h, snow: &self.snow };
         let mut mat = topo.matrix.clone();
         let mut g = vec![[0.0; 6]; nv];
-        let mut last_correction = 0.0;
-        for _ in 0..self.newton_iters.max(1) {
+        let mut d = vec![[0.0; 6]; nv];
+        let mut u_try = u.clone();
+        let mut g_try = vec![[0.0; 6]; nv];
+        let norm2 = |v: &[Vec6]| v.iter().flatten().map(|x| x * x).sum::<f64>().sqrt();
+        let norm_inf = |v: &[Vec6]| v.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+        let mut stats = StepStats { bdf2, ..Default::default() };
+        let settings = self.newton;
+        let mut converged = false;
+        for it in 0..settings.max_iters.max(1) {
             let states = self.states_from_u(topo, &pred, &u, gh);
             mat.clear();
             self.residual_and_jacobian(topo, &pred, &u, &states, gh, &ctx, &mut g, Some(&mut mat));
+            stats.iterations = it + 1;
+            let r0 = norm_inf(&g);
+            if it > 0 && r0 <= settings.tol_residual {
+                stats.residual = r0;
+                converged = true;
+                break;
+            }
             mat.factor(&topo.pattern).map_err(|Singular { var }| {
                 let body = topo.body_of_var[var];
                 SolveError::Singular { body, name: self.bodies[body].name.clone() }
             })?;
-            for r in g.iter_mut() {
-                for x in r.iter_mut() {
-                    *x = -*x;
+            for (di, gi) in d.iter_mut().zip(g.iter()) {
+                for k in 0..6 {
+                    di[k] = -gi[k];
                 }
             }
-            mat.solve(&topo.pattern, &mut g);
-            last_correction = 0.0;
-            for (ui, di) in u.iter_mut().zip(g.iter()) {
-                for k in 0..6 {
-                    ui[k] += di[k];
-                    last_correction = f64::max(last_correction, di[k].abs());
+            mat.solve(&topo.pattern, &mut d);
+            // Backtracking line search on ‖G‖₂.
+            let m0 = norm2(&g);
+            let mut alpha = 1.0;
+            loop {
+                for ((ut, ui), di) in u_try.iter_mut().zip(u.iter()).zip(d.iter()) {
+                    for k in 0..6 {
+                        ut[k] = ui[k] + alpha * di[k];
+                    }
                 }
+                let st = self.states_from_u(topo, &pred, &u_try, gh);
+                self.residual_f64(topo, &pred, &u_try, &st, gh, &ctx, &mut g_try);
+                if norm2(&g_try) <= (1.0 - 1e-4 * alpha) * m0 || alpha < 1.0 / 1024.0 {
+                    break;
+                }
+                alpha *= 0.5;
+                stats.backtracks += 1;
+            }
+            core::mem::swap(&mut u, &mut u_try);
+            stats.last_correction = alpha * norm_inf(&d);
+            stats.residual = norm_inf(&g_try);
+            let trace_row = [r0, alpha, stats.residual, norm_inf(&d)];
+            if let Some(t) = self.newton_trace.as_mut() {
+                t.push(trace_row);
+            }
+            if stats.last_correction <= settings.tol_velocity || stats.residual <= settings.tol_residual {
+                converged = true;
+                break;
             }
         }
-        let states = self.states_from_u(topo, &pred, &u, gh);
-        let residual = if self.residual_diagnostics {
-            self.residual_and_jacobian(topo, &pred, &u, &states, gh, &ctx, &mut g, None);
-            Some(g.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs())))
-        } else {
-            None
-        };
+        if !converged {
+            return Err(SolveError::NoConvergence { iterations: stats.iterations, last_correction: stats.last_correction });
+        }
         // Accept.
         for (k, &bi) in topo.body_of_var.iter().enumerate() {
             let p = &pred[k];
@@ -255,7 +310,7 @@ impl World {
         for s in self.systems.iter() {
             s.imprint(&states, &mut self.snow);
         }
-        Ok(StepStats { last_correction, residual, bdf2 })
+        Ok(stats)
     }
 
     fn states_from_u(&self, topo: &Topology, pred: &[Pred], u: &[Vec6], gh: f64) -> Vec<BodyState<f64>> {
@@ -307,6 +362,41 @@ impl World {
         }
         // Forces: G −= γh·W, J −= γh·∂W/∂u.
         assemble_forces(&self.systems, topo, states, gh, 1.0, -gh, ctx, g, mat);
+    }
+
+    /// The residual alone, in f64 (line search).
+    #[allow(clippy::too_many_arguments)]
+    fn residual_f64(&self, topo: &Topology, pred: &[Pred], u: &[Vec6], states: &[BodyState<f64>], gh: f64, ctx: &EvalCtx, g: &mut [Vec6]) {
+        for (k, &bi) in topo.body_of_var.iter().enumerate() {
+            let b = &self.bodies[bi];
+            let p = &pred[k];
+            let r = &states[bi].r;
+            let l = r.mul(&b.inertia).mul(&r.transpose()).mul_vec(states[bi].w);
+            let lin = Vec3::new(u[k][0], u[k][1], u[k][2]) * b.mass - p.ph - self.gravity * (b.mass * gh);
+            g[k] = [lin.x, lin.y, lin.z, l.x - p.lh.x, l.y - p.lh.y, l.z - p.lh.z];
+        }
+        let mut out = [Wrench::<f64>::zero(); 3];
+        for s in &self.systems {
+            for i in 0..s.term_count() {
+                let tb = s.term_bodies(i);
+                let ids = tb.as_slice();
+                let n = ids.len();
+                let mut st = [states[ids[0]]; 3];
+                for (j, &b) in ids.iter().enumerate() {
+                    st[j] = states[b];
+                }
+                s.eval_f64(i, ctx, &st[..n], &mut out[..n]);
+                for (j, &b) in ids.iter().enumerate() {
+                    if let Some(v) = topo.var_of_body[b] {
+                        let w = &out[j];
+                        let c = [w.f.x, w.f.y, w.f.z, w.t.x, w.t.y, w.t.z];
+                        for r in 0..6 {
+                            g[v][r] -= gh * c[r];
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Solve for static equilibrium (F + m g = 0) by Newton's method on the

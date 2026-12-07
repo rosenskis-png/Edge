@@ -21,7 +21,6 @@ fn tumbling_world(h: f64) -> World {
 #[test]
 fn free_rigid_body_conserves_momentum() {
     let mut w = tumbling_world(1e-3);
-    w.newton_iters = 3;
     let (p0, l0) = w.bodies[0].momentum();
     let e0 = w.bodies[0].kinetic_energy();
     for _ in 0..3000 {
@@ -92,7 +91,6 @@ fn jointed_pair_momentum() {
     let run = |h: f64| -> (f64, f64, f64, f64) {
         let mut w = World::new(h);
         w.gravity = Vec3::ZERO;
-        w.newton_iters = 2;
         let i = Mat3::diag(Vec3::new(2e-4, 3e-3, 3e-3));
         let a = w.add_body(Body::new("a", 0.3, i, Vec3::new(-0.05, 0.0, 0.0), Quat::IDENTITY));
         let b = w.add_body(Body::new("b", 0.4, i, Vec3::new(0.05, 0.0, 0.0), Quat::IDENTITY));

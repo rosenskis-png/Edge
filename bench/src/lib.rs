@@ -5,6 +5,7 @@
 
 pub mod beam;
 pub mod linalg;
+pub mod rig;
 
 use std::fmt;
 
