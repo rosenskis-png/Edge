@@ -67,7 +67,12 @@ The snow must be a material, not a surface with a friction coefficient: the ski 
 
 - **Energy.** Frictionless, the total energy (bodies + elastic + stored snow work) never rises over a step. With friction it rises by up to 2·10⁻⁵ J in a step: bristle storage, which the total does not include.
 - **Time-step agreement** within 1 % in force and 1–6 % in sinkage at the same instant of a still-ringing response.
-- **Flag: the rig still rings ±10 % after 1 s.** Unload/reload below the previous maximum is purely elastic (k_e), so after the first compaction the only losses are the ski's material damping and the binding. It governs chatter and how fast a ski settles into its groove.
+- **The rig rings after touchdown; diagnosed (`ring` example).**
+  - **The mode:** the 40 kg carriage bouncing on the ski's bending, at 21 Hz (soft piste) to 25 Hz (hard piste).
+  - **Its damping:** ζ ≈ 1.5–2.7 % (noisy estimate), from the laminate loss factor plus the binding fixture. The envelope falls by e every ~0.3 s, so it does shed energy, at about the rate the ski's laminate sets.
+  - **Snow holds almost none of this mode's energy.** Halving k_e moves the frequency by < 3 % on groomed and not measurably on soft piste: the snow is a near-rigid support for this mode. Its share of the modal strain energy is ≲ 2 %, so snow damping at the measured tan δ ≤ 0.4 would add ≲ 0.4 % to ζ.
+  - **Why it rings longer than a ski under a skier:** the fixture is a lossless dead mass on stiff, lightly damped bindings. A real skier's boots, legs and muscles are the dominant energy sink for this mode. The ringing is a property of the test machine, not evidence that the ski or snow is wrong.
+  - **Where snow damping does matter:** modes and contacts where the snow is about as compliant as the structure. That means soft snow, an edge-only contact patch on hard snow (small area, so low contact stiffness), and chatter. It is still to be implemented, because it is real and sourced, but it is not the fix for the rig's ringing.
 
 ### Data found for elastic-branch damping (not yet implemented)
 - **Loss factor of snow** (Mellor 1975, *A review of basic snow mechanics*, IAHS Publ. 114:251–291, Figs 4–5, compiling Chae 1967 and Nakaya 1959): tan δ ≈ 0.04–0.15 over 10–10⁴ Hz, decreasing with frequency. At 500 Hz and −9 °C it is 0.04–0.2 over density, higher at lower density, with "indications that tan δ rises to high values, say 0.4" for surface-layer densities. Strongly temperature-dependent between −5 and −20 °C.

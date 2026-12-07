@@ -2,7 +2,9 @@
 
 A big-mountain freeride ski game built on real ski–snow physics: a body standing on two flexible skis, on snow that behaves like a layered material. It is not a vehicle driving down a road.
 
-**Status:** pre-Milestone 1. Nothing is built yet. This document is the vision and the rules everything gets measured against.
+**Status:** Milestone 1 in progress. Built and verified: the solver, the flexible ski, snow compaction with memory, friction and the test rig. Sideways snow resistance is being redesigned after it failed its measured test (docs/decisions/0003). Current state: docs/HANDOFF.md.
+
+This document is the vision and the rules everything gets measured against.
 
 ---
 
@@ -85,11 +87,15 @@ These decide every argument. Any change that conflicts with them is wrong, even 
 6. **Feel is perceived, not simulated.** If the player can't perceive the realism, it is indistinguishable from randomness. The camera, sound and visuals are driven by the physics and are part of the core, not polish.
 7. **Honesty is checked, not promised.**
    - **List of unreal elements:** every unrealistic element is written down with its justification ([below](#list-of-unreal-elements)).
-   - **Documented constants:** every physical constant records its source and its plausible range.
-   - **Convergence:** results must not change when the time step or resolution is halved. Otherwise we are tuning numerical side effects, not physics.
-   - **Limited senses:** the rider controller sees only what a human could sense, with human delays.
+   - **Documented evidence:** every physical constant records its evidence (docs/constants.md).
+     - Either it is **sourced**, or it is **extrapolated** from linked sources, with the logic, the scaling, a plausible range and how much the outcomes depend on it.
+     - Patches and approximations in the model's form are registered in docs/approximations.md.
+   - **Scaling first.** An approximation must have the right mechanism, and must change the right way with depth, speed, hardness and angle. Getting the magnitude right at one point with the wrong scaling is how a game turns into slop: plausible-looking pieces that are each slightly wrong combine into nonsense. New mechanisms are tested together with the existing ones, not only alone.
+   - **Convergence:** results must not change when the time step or resolution is halved. Otherwise we are tuning numerical side effects, not physics. For chaotic outcomes (skids, chatter, falls), whose trajectories diverge however small the step, the gate is on observables and their statistics, not on exact trajectories.
+   - **Limited senses:** the rider controller sees only what a human could sense, with human delays. *Under review for Milestone 2 (Open decisions).*
    - **Interface separation:** the controller can only output joint torques, and the physics only accepts external force from contact.
-8. **The stop rule.** If a gate fails and the only available fix is a term that exists to produce an outcome, work stops and the failure is reported. Nothing gets patched to make a demo. A milestone that honestly fails beats one that is faked into passing.
+8. **The stop rule.** If a gate fails and the only available fix is a term that exists to produce an outcome, work stops and the failure is reported. Nothing gets patched to make a demo. A milestone that honestly fails beats one that is faked into passing. Missing data is not a stop: it calls for an extrapolated estimate under the evidence policy.
+9. **Ideal model first, fast model second.** No shortcut is taken for speed until the ideal model is trusted. After that, cheaper models are allowed, each validated against the ideal model on the bench's gates, the way the convergence rule validates resolution.
 
 ---
 
@@ -102,7 +108,9 @@ These decide every argument. Any change that conflicts with them is wrong, even 
   - Each device has its own input layer (response curves, dead zones), and both produce the same body commands.
   - The physics and the rider model are identical whichever device is used. Only the input layer is tuned per device.
   - The rider's high floor exists partly so that imprecise thumbs on glass don't cause falls.
-- **One physics core, two builds.** The core is Rust. It compiles to WebAssembly for the phone client and to native code for the desktop game and the test runner. Both builds must produce **bit-identical results**. That rules out the platform's own math library, since system `sin`/`cos` differ in the last bits between targets. Both builds use one software math library, and the builds are compared in CI.
+- **One physics core, two builds.** The core is Rust. It compiles to WebAssembly for the phone client and to native code for the desktop game and the test runner. **Each build is deterministic:** the same build, start state and inputs reproduce a run bit for bit.
+  - A phone run is replayed by running the same WebAssembly build headless in the cloud, so native and WebAssembly need not match each other bit for bit. They are compared in CI to a tolerance on the bench's observables.
+  - Transcendental math uses one software library, which WebAssembly determinism needs anyway. Native builds may switch to faster math at the optimisation stage.
 - **Fidelity levels.** The phone may run a cheaper level, such as fewer contact points or a coarser time step, while the desktop runs the full one. This is only allowed because of the convergence rule: a lower level may lose detail, never change behaviour.
 - **Replays.** A run is fully described by its starting state plus its input log. A run recorded on the phone can be replayed headless in the cloud, frame for frame, to find out what went wrong. This is the main troubleshooting tool.
 - **Desktop-only features come later.** These include DualSense haptics and adaptive triggers (for example, trigger resistance following leg load) and high-end rendering. They need native APIs and arrive with the desktop client. They must stay driven by the physics.
@@ -155,7 +163,11 @@ The dev viewer is a permanent laboratory tool, not a prototype of the game rende
 - **Memory has two scales:**
   - **Short-term, per ski.** The groove the tip cuts is what the tail rides in moments later. This makes the transition from carving to skidding happen below one degree of slip, and makes edge catches possible: a leading edge driven into uncut snow.
   - **Long-term, coarse.** Tracks in powder and terrain that stays changed.
-- **Same law everywhere.** Ice is the same material law at very high hardness, and slush is the same law when wet. Rocks are non-penetrable, high-friction material in the same field.
+- **One material state; mechanisms chosen by state, never by label.**
+  - Every snow is described by the same physical state variables: density, temperature, liquid water, bond strength, layering.
+  - Real snow changes mechanism across regimes: compaction, shear failure, flow of displaced snow, brittle fracture of crusts, lubrication when wet. The model may change mechanism too, if the switch comes from the state variables and the transitions are continuous.
+  - There is never an `if powder` branch.
+  - Rocks are non-penetrable, high-friction material in the same field.
 - **True static friction.** A ski can stand still on a slope and an edge can hold. No speed-based smoothing is allowed to make things creep.
 
 ### Rider
@@ -174,11 +186,11 @@ The dev viewer is a permanent laboratory tool, not a prototype of the game rende
   - **Hidden properties stay hidden.** Whether crust will break or what the layers beneath are like can only be guessed or felt, never read.
   - It carries out the player's body commands, recovers from small mistakes with a pro's repertoire, and can still genuinely fail.
 - **Air control comes only from momentum and body movement.** Rotation comes from the takeoff and from changing body shape (tucking speeds a spin up, extending slows it, twisting the hips against the torso). If that proves too limited, the correct fix is a more articulated body (adding arms), never a steering torque.
-- **Start with a hand-built controller** based on a few general balance principles, with nothing specific to any terrain or snow type. Revisit only if it demonstrably fails to generalise.
+- **Controller approach: open** (see Open decisions). Whatever is chosen, it has nothing specific to any terrain or snow type.
 
 ### Solver
 - One coupled solve of the whole system: skis, rider, bindings and contacts. Subsystems never pass each other values from the previous step, and nothing quietly falls back when a solve fails.
-- **The first candidate** is many small XPBD-style steps, a common simple and robust physics approach. **The alternative** is an implicit Newton solve. The Milestone 1 checks decide, and the decision gets recorded.
+- **Decided (docs/decisions/0001):** implicit BDF2 with Newton iterated to convergence and automatic-differentiation Jacobians. Small XPBD-style steps were rejected: they cannot express a history-dependent distributed contact law consistently, and their numerical damping would erase the difference between damp and lively skis.
 - Real masses everywhere. The step rate is around 1–2 kHz and must pass the convergence check.
 
 ### Feel channels
@@ -207,34 +219,64 @@ All of these are driven by the simulation:
 
 ## Milestones
 
-### Milestone 1 — one ski on a test bench
-A carriage loads one ski through a binding. It is explicitly a test fixture, like a real ski-testing machine, and has no rider and no game. The ski runs on layered, uneven snow with short-term memory and true static friction. The dev viewer shows it running on a phone.
+### Milestone 1 — one ski on a test bench, on piste snow
+A carriage loads one ski through a binding. It is explicitly a test fixture, like a real ski-testing machine, and has no rider and no game. The ski runs on prepared piste snow across the measured hardness range, with memory and true static friction.
 
-**Gate.** All of these must pass with zero unreal terms:
+**Gate.** All of these must pass with zero unreal terms, and every constant a gate depends on must be sourced or extrapolated (docs/constants.md):
 - Penetration depth falls within sourced ranges for each snow type.
 - Mössner's measured tool experiments, replicated on the bench with prescribed motion: penetration force H_V·V at any tilt up to 60°, and sideways failure S_f = F_t/(L·e) within the measured 0.04–0.40 N/mm² (`lateral_shear` example), converged in resolution.
-- Bending and twisting match analytic beam results, and vibration frequencies are plausible.
+- Bending and twisting match analytic beam results, and vibration frequencies and damping are plausible.
 - The ski holds still on a slope.
 - A groove forms and the tail rides in it.
 - The carving radius falls within the measured band around Howe's formula, the classic sidecut prediction (`R ≈ R_sidecut · cos θ`, where θ is the edge angle).
 - The carving speed limit `v² ≲ g·R·tan θ` emerges on its own.
 - The transition from carving to skidding emerges on its own.
-- Breakable crust breaks under load and holds under less.
-- Results don't change when the time step or resolution is halved.
-- The native and WebAssembly builds give identical results.
+- The gated observables don't change when the time step or resolution is halved.
+- Each build reproduces a run bit for bit.
 
-### Milestone 2 — two skis and the rider in one test bowl
-A single bowl containing every snow type, including a steep face and a cliff band. The six-body rider is driven by the hand-built controller under the elite capability profile. Player body commands come from phone touch (the primary development input), the DualSense or the keyboard. The three feel channels are included.
+**Order of work:**
+1. Sideways snow resistance (decision 0003).
+2. Density for each preset.
+3. Damping:
+   - snow elastic-branch damping;
+   - frequency-independent laminate damping (needed before any chatter result is trusted; see docs/approximations.md).
+4. Dynamic-rig gates.
+
+### Milestone 2 — a playable slice
+Two skis and a minimal rider on a groomed slope with an ice patch, in the dev viewer on a phone, with touch input, a camera carried by the body, and basic contact sound. Slow motion is allowed until the optimisation stage.
+
+- **Purpose:**
+  - close the loop from thumb to snow and back for the first time;
+  - find out which physics is actually perceptible, which decides where fidelity goes next.
+- **Rule:** feel tests may tune only the rider, the input layers, the camera and the sound, never the snow or the skis.
+- **The rider:** the approach is open (see Open decisions). What binds it:
+  - only contact produces external force;
+  - actuation is internal and bounded;
+  - every superhuman setting is listed.
 
 **Gate.** Using body commands only, with no assists:
-- **Skills:**
+- **Skills on firm snow:**
   - stand still
   - traverse
   - sideslip
   - hockey stop
   - link carved turns
-  - drop off a ledge and land
   - catch an edge
+- **Eyes closed:** groomed snow and ice are distinguishable by sound and by how the rider's body moves.
+- **Field validation:** carved turns compare with measured turns of expert and World Cup skiers on piste (satellite-positioning and force studies): radius, speed, and how hard the snow pushes through the turn.
+
+### Milestone 3 — the bowl: every snow type
+One bowl containing corn, chop, breakable crust and powder, plus a steep face and a cliff band.
+- **Under the evidence policy:** most of these lack direct measurements. Each new mechanism has extrapolated constants with links, logic, scaling and ranges, and is tested together with the rest.
+- **New mechanisms:**
+  - a plate layer that bends and fractures, for crust;
+  - momentum of displaced snow, for powder float, planing and tip dive;
+  - wet lubrication, for corn and slush.
+
+**Gate.** Using body commands only, with no assists:
+- **Skills:**
+  - everything from Milestone 2, in every snow type
+  - drop off a ledge and land, in deep snow and on hardpack
   - fall and tumble physically
 - **High floor:** a "sloppy player" input generator (noisy, imprecise, reasonable intent) skis groomed and moderate terrain without falling. Falls need clearly bad inputs, or the snow and terrain exceeding what is physically possible.
 - **Room for skill:** scripted good inputs measurably beat sloppy ones on the same line, in speed, cleanliness and control.
@@ -243,16 +285,18 @@ A single bowl containing every snow type, including a steep face and a cliff ban
 This is the make-or-break milestone. **There is no mountain until this bowl feels incredible.**
 
 ### After that, in order
-1. Controls and feel tuning. Tuning toward a forgiving power fantasy is welcome, but only these get tuned, never the snow or ski physics:
+1. **Fit fast models to the ideal one** (principle 9).
+   - Reduced models become allowed: precomputed contact responses, coarser snow, fewer stations, lagged coupling.
+   - Each is validated against the ideal model on the bench's gates. The ideal model stays in the repo as the reference.
+2. Controls and feel tuning. Tuning toward a forgiving power fantasy is welcome, but only these get tuned, never the snow or ski physics:
    - the rider's capability profile and recovery repertoire;
    - the input layers;
    - the camera and sound.
-2. The mountain. A fictional big-mountain range built from public-domain US elevation data (USGS 3DEP lidar) plus small-scale detail. The skiable surface comes from snowpack processes acting on the ground shape: pillows, wind lips, cornices, rocks through thin cover, filled-in gullies, sastrugi (wind-carved ridges), sun crust. Snow-state data is streamed only near the player. No real resort is recreated or branded.
-3. The desktop client: native rendering, DualSense haptics and adaptive triggers, high-end visuals.
-4. Game layer: scouting a line from the air before dropping in, restarts, and a ragdoll once the physics decides you've fallen.
+3. The mountain. A fictional big-mountain range built from public-domain US elevation data (USGS 3DEP lidar) plus small-scale detail. The skiable surface comes from snowpack processes acting on the ground shape: pillows, wind lips, cornices, rocks through thin cover, filled-in gullies, sastrugi (wind-carved ridges), sun crust. Snow-state data is streamed only near the player. No real resort is recreated or branded.
+4. The desktop client: native rendering, DualSense haptics and adaptive triggers, high-end visuals.
+5. Game layer: scouting a line from the air before dropping in, restarts, and a ragdoll once the physics decides you've fallen.
 
 ### Deliberately deferred
-- Machine-learned controller (only if the hand-built one fails to generalise).
 - Poles, and arms as separate bodies (needed for richer air control and hand drags).
 - Phone haptics and gyro controls.
 - Sluff and avalanches.
@@ -321,8 +365,8 @@ An earlier single-file browser prototype had a carefully derived contact law and
 
 | Decision | How it gets decided |
 |---|---|
-| Solver: small XPBD-style steps vs an implicit Newton solve | Milestone 1 checks (accuracy, convergence, cost) |
+| ~~Solver: small XPBD-style steps vs an implicit Newton solve~~ | **Decided:** implicit Newton (docs/decisions/0001) |
+| Rider controller: hand-built vs machine-learned; human-limited senses with delays vs full-state sensing listed as unreal | Milestone 2. Expert-level physics-based control is a research problem, and these rules decide how hard it is |
 | Desktop game client: one Rust/wgpu app for both web and native, or a native engine (e.g. Bevy, Godot, Unreal) hosting the core | After Milestone 2, when visuals start to matter |
 | Lightweight renderer for the dev viewer | Simplest option that runs well in phone browsers; it is a tool, not the game |
 | Where to host each build URL for phone testing | Milestone 1 setup |
-| Whether the hand-built rider controller generalises across terrain | Milestone 2 gate and later terrain tests |

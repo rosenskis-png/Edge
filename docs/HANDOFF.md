@@ -1,4 +1,6 @@
-# Handoff — state at the end of the first build thread
+# Handoff — current state
+
+The plan was revised after the first thread: evidence tiers (docs/constants.md), a register of patches and approximations (docs/approximations.md), and re-sequenced milestones (README). Optimisation waits until the ideal model is trusted (README principle 9).
 
 ## Built and verified
 - **Core:**
@@ -21,16 +23,18 @@
 2. **Sourced inputs needed for (1):**
    - Density for each snow preset (Mössner 2013 full text reports H_V and density per snow type; doi:10.3189/2013JoG13J031).
    - Snow elastic modulus vs density (Mellor 1975, IAHS Publ. 114, Fig. 2; read values from the plot).
-3. **Elastic-branch damping:**
-   - Data: Mellor 1975, Figs 4–5, tan δ ≈ 0.04–0.15 dense snow, up to ~0.4 low density. Theile et al. 2009 report delayed-elastic recovery under a ski base.
-   - Recommended: one Zener internal state per column, stored with the memory, fitted to tan δ by density and temperature.
-   - Until then the rig rings ±10 % after 1 s (recorded in 0002).
+3. **Damping:**
+   - **Snow elastic branch.**
+     - Data: Mellor 1975, Figs 4–5: tan δ ≈ 0.04–0.15 for dense snow, up to ~0.4 at low density. Theile et al. 2009 report delayed-elastic recovery under a ski base.
+     - Recommended: one Zener internal state per column, stored with the memory, fitted to tan δ by density and temperature.
+     - It matters for soft snow, edge-only contact and chatter. It is **not** the cause of the rig's ringing: that is the 23 Hz carriage-on-ski mode at ζ ≈ 2 %, with < 2 % of its energy in the snow (0002, `ring` example).
+   - **Laminate.** Replace stiffness-proportional damping with a frequency-independent form before any chatter result is trusted (docs/approximations.md, #2).
 4. **Two-scale memory:** only if a convergence test of vertical groove riding (tail in the tip's groove, Mössner 2014) shows the 2 mm raster is insufficient. Grip no longer depends on it once (1) is in.
 5. **Remaining Milestone 1 gates:**
    - static hold on a slope, groove riding, Howe band, speed limit, carve→skid (dynamic rig, after 1–3);
-   - breakable crust (needs a plate layer and sourced crust data);
    - h/resolution convergence of each;
-   - native/WASM identical results and the touch dev viewer (not started).
+   - per-build determinism.
+   - Breakable crust moved to Milestone 3. The dev viewer moved to Milestone 2.
 
 ## Flags and known limitations
 - **Unsourced constants** (docs/constants.md):
@@ -38,7 +42,7 @@
   - μ_s, z_ref.
   - All rig constants.
   - Ski torsion modulus and loss factors.
-- **Performance:** one ski is ~13× slower than real time at h = 0.5 ms (6.5 ms/step).
+- **Performance (deferred by principle 9):** one ski is ~13× slower than real time at h = 0.5 ms (6.5 ms/step).
   - Profile: kink roots in `plan` 43 %, memory BTreeMap lookups 25 %, Dual<12> station evaluation 22 %.
   - Plan: cache tiles per piece, do AD in the station's 6 coordinates and chain through J, remove allocations in `plan`. Do it after the snow model settles.
 - **Large worlds:** the Newton tolerance floor is 64 ulps of position per step, so it grows with distance from the origin (10⁻⁹ m/s at 1 km). Positions must be kept local (origin rebasing or per-region frames) before the terrain milestone.
@@ -50,4 +54,5 @@
 - `stall` (env SNOW, NOFRIC, STEPS): finds the worst Newton step and prints its trace. The trace includes a finite-difference slope probe: ≈1 at both scales means the Jacobian is consistent; ≈1 only at the small scale means a kink nearby; at neither means the Jacobian is wrong.
 - `settle` (env SNOW, NOFRIC, DUR; arg h): drop the rig, report force, sinkage, energy rise, wall time.
 - `lateral_shear` (args e_mm, edge_deg): Mössner's shear test across memory cell sizes.
+- `ring` (env SNOW, NOFRIC, DUR, KE_SCALE; arg h): frequency and damping ratio of the rig's ringing after touchdown. KE_SCALE scales the snow's reload stiffness to measure the snow's share of the mode.
 - `touchdown`, `rigcheck`, `jaccheck`: earlier rig and Jacobian checks.

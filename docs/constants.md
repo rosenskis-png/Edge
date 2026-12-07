@@ -1,11 +1,28 @@
 # Documented constants
 
-Every number the physics reads appears here with its source and status.
-- **sourced:** taken from a cited measurement or standard reference.
-- **estimate:** derived from first principles or typical published values, with the reasoning given.
-- **provisional:** a placeholder that needs a better source before Milestone 1 sign-off.
+Every number the physics reads appears here with its evidence status. Tuning any of these toward an outcome is forbidden (README principles). A value changes only when its evidence or its reasoning changes.
 
-Tuning these toward an outcome is forbidden (README principles). They change only when the source changes.
+## Evidence policy
+Measured data does not exist for much of what the game needs: powder, crust, corn, chop. A value without a direct measurement is allowed, but it has to earn its place.
+
+**Statuses:**
+- **sourced:** a cited measurement or standard reference, used within the conditions it was measured in.
+- **extrapolated:** a cited source used beyond the conditions it was measured in. Every extrapolated value states:
+  1. **links** to each source it extrapolates from, and what was measured there;
+  2. **the logic** of the extrapolation: why the same mechanism holds in the new regime;
+  3. **its scaling:** how the quantity changes with the main state variables (depth, speed, density, temperature, angle), and why that is the physically right trend;
+  4. **a plausible range** and a **macro check**: limiting cases, dimensional analysis, consistency with neighbouring regimes, energy and momentum budgets;
+  5. **sensitivity:** whether any gate's outcome changes across the plausible range. If it does, the gate reports the spread rather than one number.
+- **estimate:** derived from first principles or typical published values without a linked source yet. It must gain links to become extrapolated.
+- **provisional:** a placeholder. A gate whose outcome depends on it cannot be signed off.
+- **fixture:** belongs to the test machine only.
+
+**The anti-slop rule: scaling first, magnitude second.** "Visually similar but mechanically wrong" almost always means the right magnitude at one operating point with the wrong scaling. The first measured failure was exactly that: sideways resistance about right on soft snow, scaling with hardness where reality barely does (0003).
+- An estimate with the right mechanism and scaling and an uncertain magnitude is acceptable.
+- A value matched at one point by a mechanism with the wrong scaling is not, however good it looks.
+- Every new mechanism is also tested in combination with the existing ones (energy never created, limiting cases recovered), because approximations that are each plausible can combine into nonsense.
+
+Patches and approximations in the model's form, as opposed to its numbers, are registered in docs/approximations.md.
 
 ## Materials and geometry (core/src/ski)
 | Constant | Value | Status | Source / reasoning |
@@ -65,9 +82,9 @@ Fixture properties of the testing machine, not of the ski or the snow. No source
 | Constant | Value | Status | Notes |
 |---|---|---|---|
 | `BOOT_SOLE` | 0.31 m | estimate | Mid-size adult boot sole length |
-| `BINDING_K` | 2·10⁶ N/m | provisional | Toe and heel translational stiffness |
-| `HEEL_K_LONG` | 1·10⁵ N/m | provisional | Heel forward-pressure spring along the ski, so the ski can bend under the boot |
-| `BINDING_KR` | 2·10⁴ N·m/rad | provisional | Rotational stiffness per binding piece |
-| `BINDING_BETA` | 2·10⁻⁴ s | provisional | Binding damping c/k |
-| `GUIDE_KR` / `GUIDE_BETA` | 2·10⁵ N·m/rad / 2·10⁻³ s | provisional | Rotational guide holding the carriage's attitude; translation free |
+| `BINDING_K` | 2·10⁶ N/m | fixture | Toe and heel translational stiffness |
+| `HEEL_K_LONG` | 1·10⁵ N/m | fixture | Heel forward-pressure spring along the ski, so the ski can bend under the boot |
+| `BINDING_KR` | 2·10⁴ N·m/rad | fixture | Rotational stiffness per binding piece |
+| `BINDING_BETA` | 2·10⁻⁴ s | fixture | Binding damping c/k |
+| `GUIDE_KR` / `GUIDE_BETA` | 2·10⁵ N·m/rad / 2·10⁻³ s | fixture | Rotational guide holding the carriage's attitude; translation free |
 | Carriage | 40 kg, 0.3×0.12×0.2 m box | fixture | Load on one ski |
