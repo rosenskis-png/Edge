@@ -46,6 +46,16 @@ fn main() {
         return;
     }
     let mode = std::env::args().nth(2);
+    if mode.as_deref() == Some("crushdiag") {
+        // crushdiag <ke factor> <cell mm>: average piste with k_e scaled.
+        let f: f64 = std::env::args().nth(3).map(|s| s.parse().unwrap()).unwrap_or(1.0);
+        let cell: f64 = std::env::args().nth(4).map(|s| s.parse().unwrap()).unwrap_or(2.0) * 1e-3;
+        let a = Snowpack::federolf_average();
+        let pack = Snowpack::crush("avg", a.onset, 0.05e9, a.ke * f);
+        let (e, ratio) = run(&pack, cell, 45f64.to_radians(), load * LENGTH);
+        println!("k_e ×{f} cell {:.3} mm: δ_e {:.3} mm depth {:.3} mm F_c/N {ratio:.3}", cell * 1e3, pack.elastic_limit() * 1e3, e * 1e3);
+        return;
+    }
     if mode.as_deref() == Some("crush") {
         // Crush-front snow (0006 P6, L5) at the game raster: prediction is
         // F_c/N → tan Ψ (face normal), friction excluded.
