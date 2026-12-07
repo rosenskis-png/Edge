@@ -82,3 +82,23 @@ What this shows:
 ## Update 2026-12-07: the column law, not the resolution or k_e, is the remaining cause
 0006 P6 (snow lab, Abele & Gow 1976, Federolf 2005, Fukue 1977, Tada & Hirano 2002) replaces the linear column law with a crush plateau (L5): an elastic ramp to the onset σ_b, then constant σ_b, then slow hardening. Under a plateau, crush work is σ_b × crushed volume, so the existing column-work gradient on the existing vertical-column memory gives a reaction normal to the face and linear in depth. That is what Tada & Hirano measured on snow (P_H ≈ σ_b for every edge and attack angle; face friction 9–22°). The elastic reload that caused the 0.76·tan Ψ shortfall shrinks to δ_e = σ_b/k ≈ 0.07 mm.
 **Next:** put L5 into `ColumnLaw` (keep the energy and exact-gradient structure; the plateau makes p(δ) concave, so revisit `crossing`'s convexity assumption), add face friction from the existing bristle model, and rerun `machining`. Gate unchanged: F_c/N within tan Ψ … 1.45·tan Ψ, edge-tune effect, tests.
+
+### Result 2026-12-07: L5 implemented; the remaining lever is the edge-scale elastic stiffness
+`machining 700 crush` / `crushdiag`, 45°, friction excluded, Federolf average piste (σ_b 0.2 MPa, h 0.05 GPa/m):
+
+| k_e | δ_e = σ_b/k_e | cell | depth | F_c/N |
+|---|---|---|---|---|
+| C = 0.5 GPa/m (plate unloading) | 0.40 mm | 2 mm | 2.57 mm | 0.709 |
+| C | 0.40 mm | 0.5 mm | 2.57 mm | 0.709 |
+| 10·C | 0.04 mm | 2 mm | 2.58 mm | 0.945 |
+| 10·C | 0.04 mm | 0.5 mm | 2.58 mm | 0.945 |
+
+Hard piste with C: 0.672 at 1.48 mm.
+- **Resolution is settled.** Facet memory makes the 2 mm raster exact here.
+- **Why.** For every column under the leading base face, a sideways step dy deepens it by tan Ψ·dy, so the base face alone gives F_c = tan Ψ·N_base under any column law. The shortfall is the trailing face: the crushed floor springs back by ≈ δ_e, adding vertical load that pushes the tool forward. Roughly F_c/N ≈ (1 − r)/(1 + r) with r ≈ δ_e/(2e), plus a small hardening term. My earlier "δ_e ≈ 0.07 mm" used the piston ramp. With Federolf's plate-scale unloading C, δ_e is 15 % of the depth.
+- **Which k_e the edge sees.** Two sources say the springback under a passing edge is small:
+  - Unloading stiffness rises as the contact shrinks (0006 P6 item 2: plate C 0.15–1.15 GPa/m vs grain-scale Theile ≈ 13 GPa/m), and the trailing springback zone is only ≈ δ_e wide.
+  - Theile's reload is ≈ 90 % delayed (τ ≈ 21 ms), while the trailing face passes a point in well under a millisecond.
+
+  So k_e at the edge should be ≥ 10·C, which gives 0.95·tan Ψ before face friction. With Tada & Hirano's face friction (9–22°) that lands inside the measured band, tan Ψ … 1.45·tan Ψ.
+- **Not done yet.** A contact-size- or rate-dependent k_e (stiff at the edge, plate-scale under the base, where rebound governs groove riding) is the next model change. The single-constant alternative, Theile's k_e everywhere, would make base rebound ~25× stiffer than Federolf measured.
