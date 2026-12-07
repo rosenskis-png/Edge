@@ -34,6 +34,12 @@ fn depth(c: &SkiContact, k: usize, states: &[BodyState<f64>], nodes: &[usize], t
 /// of the 12 node coordinates.
 #[test]
 fn force_is_gradient_of_contact_work() {
+    gradient_check(Snowpack::groomed());
+    gradient_check(Snowpack::federolf_average());
+    gradient_check(Snowpack::federolf_hard());
+}
+
+fn gradient_check(pack: Snowpack) {
     let mut w = World::new(1e-3);
     let rot = Mat3::exp_rot(Vec3::new(0.0, 0.0, 0.4)).mul(&Mat3::exp_rot(Vec3::new(0.02, 0.0, 0.0))).mul(&Mat3::exp_rot(Vec3::new(0.55, 0.0, 0.0)));
     let place = Placement { origin: Vec3::new(0.1, 0.2, 1.0), rot };
@@ -47,7 +53,7 @@ fn force_is_gradient_of_contact_work() {
     let mk = |z: f64| Terrain::Slope { origin: Vec3::new(p.x, p.y, z), slope: 0.3, waves: vec![] };
     let d0 = depth(&c, k, &states, &m.bodies, &mk(p.z));
     let terrain = mk(p.z - d0 + 3e-3);
-    let mut snow = Snow::new(terrain, Snowpack::groomed());
+    let mut snow = Snow::new(terrain, pack);
     // Groove: the ski's own imprint from a pose 0.3 mm deeper and 0.5 mm to
     // the side, so the section now sees free, elastic-reload and virgin
     // snow, with steep memory gradients at the groove walls.
@@ -63,7 +69,7 @@ fn force_is_gradient_of_contact_work() {
     let mut out = [Wrench::zero(); 2];
     c.eval_f64(k, &ctx, &[states[ia], states[ib]], &mut out);
     let fz = out[0].f.z + out[1].f.z;
-    assert!(fz > 100.0, "station must be loaded: {fz} N");
+    assert!(fz > 10.0, "station must be loaded: {fz} N");
     let e0 = c.station_work(k, &snow, &states);
     // Regimes present on the section.
     {
@@ -147,6 +153,11 @@ fn flat_press_gives_hardness_times_volume() {
 /// here at ~1e-5 of the contact stiffness).
 #[test]
 fn jacobian_matches_finite_differences() {
+    jacobian_check(Snowpack::groomed());
+    jacobian_check(Snowpack::federolf_average());
+}
+
+fn jacobian_check(pack: Snowpack) {
     use edge_core::math::{Dual, perturb_rot};
     let mut w = World::new(1e-3);
     let rot = Mat3::exp_rot(Vec3::new(0.0, 0.0, 0.4)).mul(&Mat3::exp_rot(Vec3::new(0.02, 0.0, 0.0))).mul(&Mat3::exp_rot(Vec3::new(0.55, 0.0, 0.0)));
@@ -158,7 +169,7 @@ fn jacobian_matches_finite_differences() {
     let (p, _) = st.pose(&states[m.bodies[st.node]], &states[m.bodies[st.node + 1]]);
     let mk = |z: f64| Terrain::Slope { origin: Vec3::new(p.x, p.y, z), slope: 0.3, waves: vec![] };
     let d0 = depth(&c, k, &states, &m.bodies, &mk(p.z));
-    let mut snow = Snow::new(mk(p.z - d0 + 3e-3), Snowpack::groomed());
+    let mut snow = Snow::new(mk(p.z - d0 + 3e-3), pack);
     let mut shifted = states.clone();
     for &b in &m.bodies {
         shifted[b].x += Vec3::new(0.0, 0.0005, -0.0003);

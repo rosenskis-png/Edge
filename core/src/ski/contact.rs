@@ -312,10 +312,12 @@ impl SkiContact {
                     let q = at(s);
                     depth(q) - mem.eval_in(q.x, q.y, xr, yr)
                 };
+                // Elastic → virgin boundary δ = δ*(δ_p). (Not k_e(δ−δ_p) − p_v(δ):
+                // on virgin snow that is identically zero along the elastic
+                // ramp, hiding the kink at the crush onset δ_e.)
                 let g2 = |s: f64| {
                     let q = at(s);
-                    let dl = depth(q);
-                    pack.ke * (dl - mem.eval_in(q.x, q.y, xr, yr)) - pack.column.pressure_f64(dl)
+                    depth(q) - pack.crossing(mem.eval_in(q.x, q.y, xr, yr).max(0.0))
                 };
                 // Regime roots (the integrand is continuous across them, so
                 // they stay fixed under differentiation).
@@ -605,9 +607,10 @@ impl SkiContact {
     /// commit raises the nodes. Returned: the facet for every detailed cell
     /// under the sweep, to add after the raise.
     ///
-    /// δ_p = plastic_after(δ) is linear in δ for a linear column law (exact);
-    /// otherwise each facet is scaled by its secant at the deepest point
-    /// sampled (approximation). Terrain is taken as its tangent plane over a
+    /// δ_p = plastic_after(δ) = a·(δ − δ_e) past the crush onset δ_e, with a
+    /// constant for a linear post-crush law (exact: an affine map keeps the
+    /// min-of-planes form); otherwise a is the secant from δ_e to the
+    /// deepest point sampled (approximation). Terrain is taken as its tangent plane over a
     /// cell.
     #[allow(clippy::type_complexity)]
     fn facet_imprint(sec: &Section, from: Option<Vec3>, p: Vec3, r: &Mat3, half: f64, snow: &mut Snow) -> Vec<((i64, i64), Vec<[f64; 3]>)> {
@@ -713,10 +716,11 @@ impl SkiContact {
                     }
                 }
             }
-            if dl <= 0.0 {
+            let de = snow.pack.elastic_limit();
+            if dl <= de {
                 continue;
             }
-            let scale = snow.pack.plastic_after(dl) / dl;
+            let scale = snow.pack.plastic_after(dl) / (dl - de);
             let h0 = terrain.height(xc, yc);
             let (tx, ty) = terrain.gradient(xc, yc);
             let us = corners.map(|(x, y)| across(Vec3::new(x, y, 0.0)));
@@ -724,7 +728,7 @@ impl SkiContact {
             let planes: Vec<[f64; 3]> = fp
                 .iter()
                 .filter(|(lo, hi, _)| *hi >= u0 && *lo <= u1)
-                .map(|(_, _, z)| [scale * (h0 - tx * xc - ty * yc - z[0]), scale * (tx - z[1]), scale * (ty - z[2])])
+                .map(|(_, _, z)| [scale * (h0 - tx * xc - ty * yc - z[0] - de), scale * (tx - z[1]), scale * (ty - z[2])])
                 .collect();
             out.push(((ci, cj), planes));
         }

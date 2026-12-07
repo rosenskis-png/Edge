@@ -46,6 +46,18 @@ fn main() {
         return;
     }
     let mode = std::env::args().nth(2);
+    if mode.as_deref() == Some("crush") {
+        // Crush-front snow (0006 P6, L5) at the game raster: prediction is
+        // F_c/N → tan Ψ (face normal), friction excluded.
+        let deg: f64 = std::env::args().nth(3).map(|s| s.parse().unwrap()).unwrap_or(45.0);
+        let t = det::tan(deg.to_radians());
+        println!("crush-front snow, {deg}°, load {load} N/m, cell 2 mm: F_c/N (tan Ψ = {t:.3}, 1.45 tan Ψ = {:.3})", 1.45 * t);
+        for pack in [Snowpack::federolf_average(), Snowpack::federolf_hard()] {
+            let (e, ratio) = run(&pack, 2e-3, deg.to_radians(), load * LENGTH);
+            println!("  {:<26} depth {:6.3} mm  F_c/N {ratio:6.3}  ({:.2} tan Ψ)", pack.name, e * 1e3, ratio / t);
+        }
+        return;
+    }
     if matches!(mode.as_deref(), Some("conv") | Some("game")) {
         println!("convergence at 45°, load {load} N/m: F_c/N vs memory cell (tan Ψ = 1)");
         for pack in [Snowpack::groomed(), Snowpack::hard_piste()] {

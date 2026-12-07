@@ -6,11 +6,17 @@
 //!
 //! - δ is the sinkage below the undisturbed surface z₀ (m), δ_p the
 //!   plastic sinkage already left there.
-//! - Virgin loading follows the column law p_col(δ) ([`ColumnLaw`]).
+//! - Virgin loading (crush front, docs/decisions/0006 P6 "L5"): elastic up
+//!   to the crush onset σ_b, i.e. p_v = k_e·δ for δ ≤ δ_e = σ_b/k_e; beyond
+//!   it the bonds break and a crush front advances at σ_b plus the
+//!   post-crush hardening of the column law ([`ColumnLaw`]):
+//!   p_v(δ) = σ_b + p_col(δ − δ_e). With σ_b = 0 this is the plain column
+//!   law. Sources: Abele & Gow 1976, Federolf 2005/2006, Fukue 1977,
+//!   Tada & Hirano 2002 (0006).
 //! - Unloading and reloading below the previous maximum are elastic with
 //!   stiffness k_e: p = k_e (δ − δ_p) for δ ≥ δ_p, zero above.
-//! - Together p(δ, δ_p) = max(0, min(k_e (δ − δ_p), p_col(δ))), and after a
-//!   load the plastic sinkage becomes max(δ_p, δ − p_col(δ)/k_e). That
+//! - Together p(δ, δ_p) = max(0, min(k_e (δ − δ_p), p_v(δ))), and after a
+//!   load the plastic sinkage becomes max(δ_p, δ − p_v(δ)/k_e). That
 //!   update is a max, so the order in which contacts write it does not
 //!   matter. It requires k_e > sup p_col', asserted in [`Snowpack::new`].
 
@@ -30,7 +36,11 @@ use crate::math::Real;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snowpack {
     pub name: &'static str,
+    /// Post-crush hardening (the whole virgin law when `onset` = 0).
     pub column: ColumnLaw,
+    /// Crush onset σ_b (Pa): stress at which the bonds of fresh snow break
+    /// and a crush front starts (0006 P6).
+    pub onset: f64,
     /// Elastic unload/reload stiffness k_e (Pa/m). Provisional
     /// (docs/constants.md).
     pub ke: f64,
@@ -48,7 +58,80 @@ impl Snowpack {
     pub fn new(name: &'static str, column: ColumnLaw, ke: f64, mu_static: f64, mu_kinetic: f64, z_ref: f64) -> Self {
         assert!(ke > column.max_slope(), "elastic reload stiffness must exceed the virgin stiffness (k_e > sup p_col')");
         assert!(mu_static >= mu_kinetic && mu_kinetic >= 0.0 && z_ref > 0.0);
-        Self { name, column, ke, mu_static, mu_kinetic, z_ref }
+        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref }
+    }
+
+    /// Crush-front snow (0006 P6, L5): elastic k_e up to the onset σ_b,
+    /// then σ_b plus linear hardening h (Pa/m).
+    pub fn crush(name: &'static str, onset: f64, hardening: f64, ke: f64) -> Self {
+        assert!(onset >= 0.0);
+        let column = ColumnLaw::new(vec![Layer { hardness: hardening, capacity: f64::INFINITY }]);
+        Self { onset, ..Self::new(name, column, ke, MU_STATIC, MU_KINETIC, Z_REF) }
+    }
+
+    /// Federolf (2005, Table 4; 2006) piste states from inclined-plate
+    /// tests on Davos pistes (≈ 250 tests): mean pressure A·D + B, unloading
+    /// C. Read under L5 with columns along the plate's motion
+    /// (p̄ = σ_b + h·d/2): σ_b = B, h = 2A (θ ≤ 40°), k_e = C.
+    pub fn federolf_soft() -> Self {
+        Self::crush("Soft piste (Federolf)", 0.0, 0.01e9, 0.15e9)
+    }
+    pub fn federolf_average() -> Self {
+        Self::crush("Average piste (Federolf)", 0.2e6, 0.05e9, 0.50e9)
+    }
+    pub fn federolf_hard() -> Self {
+        Self::crush("Hard piste (Federolf)", 0.4e6, 0.08e9, 1.15e9)
+    }
+
+    /// Elastic limit δ_e = σ_b / k_e.
+    pub fn elastic_limit(&self) -> f64 {
+        self.onset / self.ke
+    }
+
+    /// Virgin pressure p_v(δ) (f64).
+    pub fn virgin_f64(&self, delta: f64) -> f64 {
+        let de = self.elastic_limit();
+        if delta <= 0.0 {
+            0.0
+        } else if delta <= de {
+            self.ke * delta
+        } else {
+            self.onset + self.column.pressure_f64(delta - de)
+        }
+    }
+    /// Virgin pressure over any [`Real`].
+    pub fn virgin<T: Real>(&self, delta: T) -> T {
+        let de = self.elastic_limit();
+        let v = delta.val();
+        if v <= 0.0 {
+            T::zero()
+        } else if v <= de {
+            delta * self.ke
+        } else {
+            self.column.pressure(delta - de) + self.onset
+        }
+    }
+    /// Virgin work Ψ_v(δ) = ∫₀^δ p_v (f64).
+    fn virgin_energy_f64(&self, delta: f64) -> f64 {
+        let de = self.elastic_limit();
+        if delta <= 0.0 {
+            0.0
+        } else if delta <= de {
+            0.5 * self.ke * delta * delta
+        } else {
+            0.5 * self.onset * de + self.onset * (delta - de) + self.column.energy_f64(delta - de)
+        }
+    }
+    fn virgin_energy<T: Real>(&self, delta: T) -> T {
+        let de = self.elastic_limit();
+        let v = delta.val();
+        if v <= 0.0 {
+            T::zero()
+        } else if v <= de {
+            delta.sq() * (0.5 * self.ke)
+        } else {
+            self.column.energy(delta - de) + (delta - de) * self.onset + 0.5 * self.onset * de
+        }
     }
 
     /// Single-layer snow following Mössner et al. (2013)'s p = H_V·δ, with the
@@ -80,24 +163,28 @@ impl Snowpack {
             return T::zero();
         }
         let el = (delta - dp) * self.ke;
-        let vir = self.column.pressure(delta);
+        let vir = self.virgin(delta);
         el.min_r(vir)
     }
 
-    /// δ* over any [`Real`]: dδ*/dδ_p = k_e / (k_e − p_col'(δ*)).
+    /// δ* over any [`Real`]: dδ*/dδ_p = k_e / (k_e − p_col'(δ* − δ_e)).
     pub fn crossing_r<T: Real>(&self, dp: T) -> T {
         let v = dp.val();
+        let de = self.elastic_limit();
         if v <= 0.0 {
-            return dp * (self.ke / (self.ke - self.column.initial_hardness()));
+            return dp * (self.ke / (self.ke - self.column.initial_hardness())) + de;
         }
         let ds = self.crossing(v);
-        let slope = self.column.pressure(crate::math::Dual::<1>::var(ds, 0)).d[0];
+        let slope = self.column.pressure(crate::math::Dual::<1>::var(ds - de, 0)).d[0];
         (dp - v) * (self.ke / (self.ke - slope)) + ds
     }
 
-    /// Sinkage δ* > δ_p where the reload line meets the virgin curve.
+    /// Sinkage δ* > δ_p where the reload line meets the virgin curve. Past
+    /// the elastic limit, with u = δ − δ_e and σ_b = k_e·δ_e, the condition
+    /// k_e(δ − δ_p) = σ_b + p_col(u) is k_e(u − δ_p) = p_col(u): the plain
+    /// column crossing, shifted by δ_e.
     pub fn crossing(&self, dp: f64) -> f64 {
-        self.column.crossing(self.ke, dp)
+        self.elastic_limit() + self.column.crossing(self.ke, dp)
     }
 
     /// Stored-plus-dissipated work per unit area to push a column from δ_p
@@ -112,7 +199,7 @@ impl Snowpack {
         if delta.val() <= ds {
             (delta - dp).sq() * (0.5 * self.ke)
         } else {
-            (dp - ds).sq() * (0.5 * self.ke) + self.column.energy(delta) - self.column.energy_f64(ds)
+            (dp - ds).sq() * (0.5 * self.ke) + self.virgin_energy(delta) - self.virgin_energy_f64(ds)
         }
     }
 
@@ -126,13 +213,13 @@ impl Snowpack {
         -(delta.min_r(ds) - dp) * self.ke
     }
 
-    /// Plastic sinkage left after loading to δ: δ − p_col(δ)/k_e (a lower
-    /// bound; memory keeps the max).
+    /// Plastic sinkage left after loading to δ: δ − p_v(δ)/k_e (a lower
+    /// bound; memory keeps the max). Zero inside the elastic limit.
     pub fn plastic_after(&self, delta: f64) -> f64 {
         if delta <= 0.0 {
             return 0.0;
         }
-        delta - self.column.pressure_f64(delta) / self.ke
+        (delta - self.virgin_f64(delta) / self.ke).max(0.0)
     }
 }
 
@@ -201,6 +288,44 @@ mod tests {
             let ad = sp.energy_dp(Dual::<1>::cst(d), Dual::<1>::var(dp, 0)).d[0];
             let fd2 = (sp.energy_dp(d, dp + h) - sp.energy_dp(d, dp - h)) / (2.0 * h);
             assert!((ad - fd2).abs() < 1e-4 * fd2.abs(), "d²ψ/dδp² at {d}: {ad} vs {fd2}");
+        }
+    }
+
+    #[test]
+    fn crush_front_load_path_and_energy() {
+        let sp = Snowpack::federolf_average();
+        let de = sp.elastic_limit();
+        assert!((de - 0.4e-3).abs() < 1e-12);
+        // Inside the elastic limit nothing is left behind.
+        assert_eq!(sp.plastic_after(0.5 * de), 0.0);
+        assert!((sp.pressure(0.5 * de, 0.0) - sp.ke * 0.5 * de).abs() < 1e-6);
+        // Past it: plateau plus hardening; crush work ≈ σ_b per volume.
+        let d = 5e-3;
+        assert!((sp.pressure(d, 0.0) - (sp.onset + 0.05e9 * (d - de))).abs() < 1e-3);
+        let w = sp.energy(d, 0.0);
+        assert!((w - (0.5 * sp.onset * de + sp.onset * (d - de) + 0.5 * 0.05e9 * (d - de) * (d - de))).abs() < 1e-6);
+        // Unload from d, reload meets the virgin curve at d.
+        let dp = sp.plastic_after(d);
+        assert!(dp > 0.0 && dp < d);
+        assert!((sp.crossing(dp) - d).abs() < 1e-12);
+        assert!((sp.crossing(0.0) - de).abs() < 1e-15);
+        // Derivatives on the elastic and virgin branches.
+        for &x in &[0.5 * (dp + d), 6e-3] {
+            let e = sp.energy(Dual::<2>::var(x, 0), Dual::<2>::var(dp, 1));
+            let h = 1e-9;
+            let fd_d = (sp.energy(x + h, dp) - sp.energy(x - h, dp)) / (2.0 * h);
+            let fd_p = (sp.energy(x, dp + h) - sp.energy(x, dp - h)) / (2.0 * h);
+            assert!((e.d[0] - sp.pressure(x, dp)).abs() < 1e-6 * sp.pressure(x, dp));
+            assert!((e.d[0] - fd_d).abs() < 1e-4 * fd_d.abs(), "dψ/dδ at {x}");
+            assert!((e.d[1] - fd_p).abs() < 1e-4 * fd_p.abs(), "dψ/dδp at {x}: {} vs {fd_p}", e.d[1]);
+            let ad = sp.energy_dp(Dual::<1>::cst(x), Dual::<1>::var(dp, 0)).d[0];
+            let fd2 = (sp.energy_dp(x, dp + h) - sp.energy_dp(x, dp - h)) / (2.0 * h);
+            assert!((ad - fd2).abs() < 1e-4 * fd2.abs().max(1.0), "d²ψ/dδp² at {x}: {ad} vs {fd2}");
+        }
+        // Virgin snow (δ_p = 0) across the elastic limit: dψ/dδ = p.
+        for &x in &[0.5 * de, 2.0 * de] {
+            let e = sp.energy(Dual::<1>::var(x, 0), Dual::<1>::cst(0.0));
+            assert!((e.d[0] - sp.virgin_f64(x)).abs() < 1e-6 * sp.virgin_f64(x));
         }
     }
 }
