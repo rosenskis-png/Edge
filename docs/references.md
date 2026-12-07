@@ -1,0 +1,85 @@
+# References and how each is used
+
+This is the single list of sources. The detail lives where each source is used: `provenance.md` (mechanism status), `constants.md` (values) and `decisions/` (analysis). For each source: what we take from it and where.
+
+**Access**
+- **R** — received or read in full.
+- **F** — freely available and read.
+- **C** — known only through a citing paper.
+- **W** — wanted.
+
+**Status of what we take**
+- **data** — measured values we fit or test against.
+- **form** — the shape of a law.
+- **gate** — an acceptance test.
+- **ctx** — context or positioning only.
+
+## Ski–snow contact: compaction and the column law
+| Source | Access | What we take | Where |
+|---|---|---|---|
+| Mössner M., Innerhofer G., Schindelwig K., Kaps P., Schretter H., Nachbauer W. (2013). Measurement of mechanical properties of snow for simulation of skiing. *J. Glaciol.* 59(218):1170–1178, doi:10.3189/2013JoG13J031 | F | **form + data.** Penetration law F_n = H_V·V. H_V = 0.04–90 N/mm³ spans the test presets. Onset shear strength S_f, independent of H_V and not set by density, which is why the snow state needs two properties (0006). Merchant theory overpredicts the edge-angle dependence. Flat 62 mm tool vs 45° edge example (size effect, P6). | `Snowpack::mossner` presets; 0002, 0003, 0005, 0006; provenance |
+| Federolf P. (2005). Finite element simulation of a carving snow ski. Diss. ETH 16065 | R | **data.** Piston ramp then plateau then slow hardening on one sample: the basis of L5, the crush-front law. Table 4 piste states, mean pressure A·D + B. | L5 in `snow/mod.rs`; `federolf_*` presets; 0006 P6 |
+| Federolf P. et al. (2006). *Cold Reg. Sci. Technol.* 46:69 | R | **data.** Inclined plates on Davos pistes, D = 3–30 mm, about 250 tests: A = 5/25/40 MPa/m, B = 0/0.2/0.4 MPa. A ∝ 1/cos θ. Shear fractures above 30–45°. Gives σ_b = B and h = 2A. | `federolf_soft/average/hard`; constants (Federolf states) |
+| Federolf P. et al. (2010). Preprint (carving simulation with groove memory) | R | **data + gate.** Plate unloading C = 0.15–1.15 GPa/m, read as bulk E/a and kept only as `federolf_plate`. The turn radius is right only with a plastic groove plus sidecut. Its groove formulation was numerically unstable (positioning). | `federolf_plate`; 0003 (b); provenance memory row |
+| Theile T., Szabo D., Luthi A., Rhyner H., Schneebeli M. (2009). *Tribol. Lett.* 36:223, doi:10.1007/s11249-009-9476-9 | R | **data.** Hard snow ρ ≈ 500 under UHMWPE, 5 mm sample, 150 kPa cycles: about 20 µm delayed-elastic recovery (Kelvin, τ ≈ 21 ms), 5–10 µm permanent on first load, matrix 0.5 µm. Gives K ≈ 1.3·10¹⁰ Pa/m per area. | `KE_SURFACE`; 0003 (b); deferred rate-dependent reload (plan 2) |
+| Abele G., Gow A.J. (1975, 1976). CRREL Reports, incl. 76-21 (fast uniaxial compaction of dense snow) | R (1976); C (1975, via Shoop 2001 Table 2) | **data.** Compaction yield envelope σ₁(ρ) and crushed density (λ ≈ 0.33 in ln p). Predicts Federolf's bulb density, 674 vs 690–710 kg/m³. | 0006 P6 (crushed density, L5 rationale) |
+| Fukue M. (1977). Mechanical performance of snow under loading. PhD thesis, McGill | R | **data, ctx.** Confined compression, shear, 1.2 mm blade and plate penetration. Supports the plateau reading and the size-effect question. | 0006 P6 |
+| Shoop S. (2001). FE modelling of tire–terrain interaction. CRREL TR-01-16 | R | **form, ctx.** Drucker–Prager cap and crushable foam for fresh snow. Source of the Abele & Gow envelope table. | 0006 P6 |
+| Wong J.Y. (1990). Bevameter tests in deep snow. DRES CR 72/90 (OCR'd) | R | **data.** 4 and 10 cm plates show no consistent size term. Weakens the Bekker-style size hypothesis. | provenance (column-locality row) |
+| Mellor M. (1975). A review of basic snow mechanics. IAHS Publ. 114:251–291 | F | **data.** E(ρ), Fig. 2, not yet digitised. Loss factor tan δ ≈ 0.04–0.15 over 10–10⁴ Hz, Figs 4–5, compiling Chae 1967 and Nakaya 1959. | 0002 elastic-branch damping (planned); 0003 E/B (superseded) |
+| Vesić A.B. (1961). Winkler stiffness of a beam on an elastic half-space | C | **form.** k ≈ 0.65·E/(B(1−ν²)). Superseded by Theile for the reload stiffness. | 0003 history |
+| Bekker M.G. (terramechanics), p = (k_c/b + k_φ)·zⁿ | C | **form, hypothesis.** A contact-size term. Not adopted; Wong finds no size term. | provenance; 0006 P6 |
+| Johnson J.B., Schneebeli M. (1999). Penetration force F = N·f | C (via Mössner 2013) | **ctx.** Bond counting; a lead for mapping microstructure to properties. | 0006 P1, P3 |
+| Huang & Lee. Indentation size effect in snow. *J. Glaciol.*, doi:10.3189/2013JoG12J064 | C | **ctx.** Strength falls with indenter size. | 0006 |
+| Gaume J. et al. (2018). *Nat. Commun.* 9, doi:10.1038/s41467-018-05181-w; Li X. et al. (2021). *Landslides*, doi:10.1007/s10346-021-01692-8; Bonnetier et al. (EGU 2026) | C | **form, ctx.** Cam-Clay-family elasto-(visco)plastic snow with compaction hardening and bond breakage. A candidate for a future continuum state law. | 0006 |
+| Johnson J.B. et al. (1993), gas-gun compaction; Furnish & Boslough (1996), Hugoniot; Brown R.L. (1980), pressure waves | C | **ctx.** Compaction-front data, mostly above ski pressures. | 0006 |
+
+## Sideways resistance: snow and ice cutting
+| Source | Access | What we take | Where |
+|---|---|---|---|
+| **Tada N. (2014).** Measurement of compacted snow cutting forces for analysis and design of a snow ski and a snowboard. *J. Ski Sci.* 11(1):81–86 (Japanese, English figures) | R | **data + gate.** Steel cutter; edge α = 15/45/90°, attack γ = 15/45/90°, 1–5 m/s; compacted dendritic snow, 361 kg/m³, −6 °C. Fig. 9 also has granular snow (Tada & Kobayashi 2005). In the edge frame:<br>• F_c/F_V = tan α + 0.19 ± 0.03 in all cutting cases, independent of attack angle. Not face friction, so it became **crushing friction μ_c = 0.15**.<br>• P_V·tan α is constant across α, which confirms the column identity.<br>• No speed dependence.<br>• Along-edge drag ≈ 0.05·N.<br>• Steep faces at γ = 15° cut 27–39 % lighter (not modelled). | `MU_CRUSH`, `CRUSH_SLOPE` in `ski/contact.rs`; machining gate; 0003 (d) |
+| Tada N., Kobayashi T. (2005). Measurement of snow cutting forces for a snow ski. *J. Ski Sci.* 3(1):11–21 | C (data via Tada 2014 Fig. 9 and Komissarov) | **data.** Granular snow, 554 kg/m³, gives the same +0.19 excess. Wanted only for a paper: depth and speed series. | 0003 (d); provenance |
+| Tada N., Hirano Y. (2002). In search of the mechanics of a turning alpine ski using snow cutting force measurements. *Sports Eng.* 5(1):15–22 | R | **data.** Snow-cutting regressions with oblique cutting. Revised the column-direction question, which affects only the hardening term. | machining bench item 6; 0006 P6 |
+| Tada N., Hirano Y. (1999). Simulation of a turning ski using ice cutting data. *Sports Eng.* 2(1):55–64 | W (not needed yet) | **ctx.** Turning simulation from cutting data. | — |
+| Komissarov S.S. (2021a/b). Including *Sports Eng.* 24:4 | F | **gate.** Synthesis of the Tada, Kobayashi, Hirano and Lieu & Mote data: during skidding the reaction is normal to the base, F_c ≈ N·tan Ψ … 1.45·N·tan Ψ. Edge-tune (dull vs sharp) effect on ice. | 0003 gate and acceptance |
+| Lieu D.K., Mote C.D. (1984). Ice machining at negative rake | C | **data, ctx.** Ice cutting; edge bite below grain scale. | 0003 gate (via Komissarov); 0006 P3 |
+| Brown R.L., Outwater J.O. (1989). Negative-rake snow pushing. ASTM STP 1022:329–336 | C | **ctx.** Lead for the face-failure mechanism. | 0006 P4 |
+| Mössner M. et al. (2004) | C | **data.** Sideways onset S·ε, independent of edge angle. | provenance |
+| Mössner M. et al. (2014). Carved-turn sledge experiments and simulation | R | **data + system gate.** S = 0.06–0.15 N/mm² from sledge fits. Unload branch 10–100× the load branch. Whole-turn tracks (13° slope, 35° edging, GS and carver): error 0.14 m with memory vs 7.5 m elastic. | Planned system gate; 0006 P6 item 5; provenance |
+
+## Friction (ski base on snow)
+| Source | Access | What we take | Where |
+|---|---|---|---|
+| Polyethylene-on-snow ranges (general literature) | — | **estimate.** μ_k = 0.04 within 0.02–0.1. Needs a citation tied to temperature and speed. μ_s and z_ref are unsourced. | `MU_KINETIC`, bristle; constants |
+| Almqvist A. et al. (2025). Ski–snow friction review | R | **ctx.** Off the critical path; a source for sourcing μ_k later. | provenance (received list) |
+| Tada (2014), along-edge drag | R | **data (check).** Steel cutter shows ≈ 0.05·N, consistent with μ_k = 0.04. | 0003 (d) |
+
+## Flowing snow (sluff, spray): decision 0004
+| Source | Access | What we take | Where |
+|---|---|---|---|
+| Stelling G.S., Duinmeijer S.P.A. (2003). *Int. J. Numer. Meth. Fluids* 43 | F | **form.** Staggered conservative shallow-water scheme. | `snow/flow.rs` |
+| Platzer K., Bartelt P., Kern M. (2007). *Geophys. Res. Lett.* 34, doi:10.1029/2006GL028670 | F | **data.** Basal S/N 0.22–0.55 (0.45 used), no velocity dependence, cohesion ≈ 500 Pa in wet flows (omitted). | flow basal μ; constants |
+| Rognon P., Naaim M., Chevoir F. (EGU 2006). Snow chute, Col du Lac Blanc | W (full paper to locate) | **data, pending.** Chute regimes; decides the rheology beyond constant μ. | 0004 |
+| Naaim M. et al. Dense avalanche friction coefficients. *J. Glaciol.* | C | **ctx.** Static μ rises with temperature and density. | 0004 |
+| Mangeney A., Heinrich P., Roche R. (2000). *Pure Appl. Geophys.* 157 | F | **gate.** Analytical dam-break solution. | `tests/flow.rs` |
+| GDR MiDi (2004), *Eur. Phys. J. E* 14; Jop P., Forterre Y., Pouliquen O. (2006), *Nature* 441 | F | **form, candidate.** μ(I) rheology. | 0004 |
+| De Biagi V. (2013). Opening angle of loose snow avalanches | C | **ctx.** Theory only; a measured value is needed. | 0004 |
+
+## Soft snow and powder: decision 0005
+| Source | Access | What we take | Where |
+|---|---|---|---|
+| Wu Q., Andreopoulos Y., Weinbaum S. (2004). *Phys. Rev. Lett.* 93; Wu Q., Andreopoulos Y., Xanthos S. (2005). *J. Fluid Mech.* | C | **ctx.** Pore-air load support in fresh powder; dynamic compression at 10–30 m/s. | 0005 B3 |
+
+## Real-time terramechanics and positioning (for a paper)
+| Source | Access | What we take | Where |
+|---|---|---|---|
+| Barthelmes 2018, TerRA | R | **ctx.** Real-time terramechanics with plastic-sinkage hysteresis but no spatial memory. Our memory raster does what it says it cannot. | provenance |
+| Kern et al. 2026, arXiv 2601.04547 | R | **ctx.** Regression-based real-time lunar terramechanics. | provenance |
+| Muscolo & Binosi 2026. *Front. Sports Act. Living* 8:1887357 | R | **ctx.** Skier-safety review naming Mössner's hypoplastic contact and Federolf's groove as the state of the art. | provenance |
+| Shoop S. (1993). Methods survey (CRREL) | R | **ctx.** | provenance |
+
+## Wanted
+1. *(nice to have)* Fast (≥ 1 mm/s) indentation of one dense snow at two or more contact widths, to separate the contact-size term from hardening (0006 P6).
+2. *(for the rate-dependent reload, deferred)* Theile-type reload data on a second snow state.
+3. *(for the γ effect)* Snow cutting at attack angles below 15°, to test the oblique chip-flow reduction Tada shows for steep faces. Check Tada & Hirano 2002 first; it may already have this.
+4. *(flow)* Rognon et al. chute paper (full text).

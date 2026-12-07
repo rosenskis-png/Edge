@@ -1,44 +1,60 @@
-# Handoff — state at the end of the first build thread
+# Handoff: state at 2026-12-07 (end of the snow-contact thread)
+
+Read first:
+- `docs/references.md` lists every source, what we take from it and where.
+- `docs/provenance.md` gives the status of each mechanism: measured, physics or assumption.
+- `docs/constants.md` lists the values.
+- Decision 0003 (results b–d) covers the latest contact work.
 
 ## Built and verified
-- **Core:**
-  - Deterministic Rust (libm transcendental math, enforced by clippy).
-  - Forward-mode AD Jacobians.
-  - Flexible-rod ski model built from construction parameters.
-  - BDF2 with converged Newton and a line search on the incremental potential (decision 0001).
-- **Snow (decision 0002):**
-  - Layered vertical-column compaction law with elastic reload.
-  - Plastic memory on a sparse 2 mm raster.
-  - Ski–snow contact force as the exact gradient of the column work (verified to 10⁻⁹), with a consistent Jacobian (8·10⁻⁶).
-  - Bristle friction.
-  - Mössner's F = H_V·V reproduced exactly.
-- **Bench:**
-  - Carriage + binding + guide rig (`bench/src/rig.rs`).
-  - Settles on all four snow types; frictionless energy never rises; h vs h/2 agree to 1–6 %.
+- **Core.**
+  - Deterministic Rust (libm math, enforced by clippy) with forward-mode AD Jacobians.
+  - Flexible-rod ski.
+  - BDF2 with converged Newton and a line search on the incremental potential (0001).
+  - Call `reset_history()` after a teleport or kick.
+- **Snow column law (0002, 0006 P6).**
+  - L5 crush front: elastic k_e up to σ_b, then σ_b + h·(δ − δ_e).
+  - Federolf piste states (soft/average/hard), with k_e = `KE_SURFACE` 10¹⁰ Pa/m (Theile, near-surface). The Mössner presets are kept for tests.
+  - Plastic memory: 2 mm raster plus facet memory for edge cuts.
+  - Contact force is the exact gradient of the column work; the Jacobian is consistent.
+- **Step sweep (0003 c).** Incremental plastic update within a step: bridges plus a crush-work flux, ramped over `SWEEP_RAMP`. A straight cut is exact at any step.
+- **Friction.**
+  - Station bristle (μ_s, μ_k = 0.04).
+  - Crushing friction μ_c = 0.15 (0003 d, Tada 2014):
+    - acts on the vertical load of crushing contact;
+    - gated to faces rising ahead of the motion (full from 15°);
+    - opposes the station's across-ski travel.
+- **Machining gate** (`machining 700 crush <deg>`, `STEPS=60`). F_c/N − tan Ψ with μ_k + μ_c:
+  - average piste: +0.19–0.20 at 15–60°;
+  - hard piste: +0.16–0.17 at 15–45°, +0.04 at 60° (springback);
+  - Tada measures +0.19 ± 0.03.
+- **Skid rig** (`skid [v] [deg]`, env SWEEP, H, MU_CRUSH, TRACE). At 20°, 13.9–14.8 m/s² over h = 1…0.125 ms.
+- **Flowing layer (0004).** See below.
 
 ## Next, in order
-1. **Sideways snow resistance (decision 0003, revised).** The column law has the right mechanism: under load control the snow pushes normal to the base, F_c ≈ N·tan Ψ, as machining data show. But it is unconverged at the 2 mm raster (hard piste holds at 15 %, glacier at 3 %), and its converged value depends on the unsourced k_e. Next: prototype facet memory, then make k_e scale-aware. Gate: `cargo run --release -p edge-bench --example machining -- 700 conv` within 5 % of converged at the game raster, ≥ 0.9·tan Ψ.
-2. **Sourced inputs needed for (1):**
-   - Density for each snow preset (Mössner 2013 full text reports H_V and density per snow type; doi:10.3189/2013JoG13J031).
-   - Snow elastic modulus vs density (Mellor 1975, IAHS Publ. 114, Fig. 2; read values from the plot).
-3. **Elastic-branch damping:**
-   - Data: Mellor 1975, Figs 4–5, tan δ ≈ 0.04–0.15 dense snow, up to ~0.4 low density. Theile et al. 2009 report delayed-elastic recovery under a ski base.
-   - Recommended: one Zener internal state per column, stored with the memory, fitted to tan δ by density and temperature.
-   - Until then the rig rings ±10 % after 1 s (recorded in 0002).
-4. **Two-scale memory:** only if a convergence test of vertical groove riding (tail in the tip's groove, Mössner 2014) shows the 2 mm raster is insufficient. Grip no longer depends on it once (1) is in.
+1. **System gate: the Mössner 2014 sledge turn.** Track error with memory 0.14 m (carver), 0.44 m (GS). Needs game presets switched to the Federolf states and a sledge rig.
+2. **Open contact items (0003 d, b):**
+   - steep faces at small attack angle cut 27–39 % lighter in Tada's data (the model is invariant);
+   - hard snow at 60° is short of tan Ψ: Theile's rate-dependent reload, which needs the virgin curve indexed by plastic sinkage;
+   - μ_c's snow-state dependence;
+   - the 0–15° blend.
+3. **State variables:** post-crush hardening source, density and sintering memory; `Snowpack` built from a local layer state (0006).
+4. **Elastic-branch damping** (Mellor tan δ; one Zener state per column).
 5. **Remaining Milestone 1 gates:**
-   - static hold on a slope, groove riding, Howe band, speed limit, carve→skid (dynamic rig, after 1–3);
-   - breakable crust (needs a plate layer and sourced crust data);
-   - h/resolution convergence of each;
-   - native/WASM identical results and the touch dev viewer (not started).
+   - static hold on a slope;
+   - groove riding;
+   - carve → skid;
+   - breakable crust;
+   - native/WASM identity;
+   - dev viewer.
 
 ## Snow-on-snow: priority is the near field (decision 0005), sluff and spray second (0004)
 - **Frame: [0006](decisions/0006-one-snow.md), one snow.**
   - No snow types in code: a local snow state, the same laws everywhere, types emerge as regimes.
   - Mössner 2013 full text: H_V and S_f are independent, and neither is set by density. The state needs at least compaction resistance and bond strength, plus density, temperature, water and damage.
-  - Next code step: 0003 (facet memory), then build `Snowpack` from a layer state (presets become test states).
+  - Next code step: build `Snowpack` from a layer state (presets become test states).
 - **0005 (priority).** What displaced snow does beneath and around the ski: compaction, shear-off, inertia, the plow pile, extrusion, snow above the ski, crust. Every force is inside the coupled solve.
-  - Order: implement 0003 (revised), read the listed sources, build a ski-less snow lab bench, then add the inertia of displaced snow (the biggest felt gap in soft snow and powder), then the plow pile, deep snow, crust.
+  - Order (0003 is done): build a ski-less snow lab bench, then add the inertia of displaced snow (the biggest felt gap in soft snow and powder), then the plow pile, deep snow, crust.
 - **0004 (secondary, bar: physically driven and convincing).**
   - **Built:**
     - `core/src/snow/flow.rs`: depth-averaged flowing layer, staggered grid, Coulomb projection with the yield decided per cell, mass then momentum, counted outflow;
@@ -49,7 +65,7 @@
 
 ## Flags and known limitations
 - **Unsourced constants** (docs/constants.md):
-  - k_e = 10·H_V. Theile 2009 (~3 µm elastic rebound) could source it from the full text: paywalled, doi:10.1007/s11249-009-9476-9.
+  - k_e = 10·H_V on the old Mössner presets only. The Federolf states use the sourced `KE_SURFACE`.
   - μ_s, z_ref.
   - All rig constants.
   - Ski torsion modulus and loss factors.
