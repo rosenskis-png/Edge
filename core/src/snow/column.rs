@@ -13,8 +13,8 @@
 //! stiffens as it approaches full compaction. A soft layer over a hard one
 //! compacts first, then the load passes to the layer below.
 //!
-//! The virgin pressure p_col(δ) is the inverse, found by safeguarded Newton
-//! iteration. Unloading and reloading below the previous maximum are elastic
+//! The virgin pressure p_col(δ) is the inverse: closed form for a linear
+//! column, safeguarded Newton iteration otherwise. Unloading and reloading below the previous maximum are elastic
 //! with stiffness k_e (see [`Snowpack::ke`]).
 
 use crate::math::{Real, det};
@@ -69,6 +69,33 @@ impl ColumnLaw {
         1.0 / self.layers.iter().filter(|l| l.capacity.is_infinite()).map(|l| 1.0 / l.hardness).sum::<f64>()
     }
 
+    /// Sinkage δ* ≥ δ_p where elastic reload from δ_p (stiffness k_e) meets
+    /// the virgin curve: k_e(δ* − δ_p) = p_col(δ*).
+    ///
+    /// Solved in σ, where δ(σ) is explicit (no nested inversion of p_col):
+    /// h(σ) = k_e·δ(σ) − σ − k_e·δ_p is increasing (k_e > sup p_col') and
+    /// concave, so Newton from σ = 0 rises monotonically to the root. For a
+    /// linear column, δ* = k_e·δ_p / (k_e − H) in closed form.
+    pub fn crossing(&self, ke: f64, dp: f64) -> f64 {
+        if dp <= 0.0 {
+            return 0.0;
+        }
+        if let Some(h) = self.linear_hardness() {
+            return ke * dp / (ke - h);
+        }
+        let mut s = 0.0;
+        for _ in 0..100 {
+            let (d, dd) = self.sinkage(s);
+            let next = s - (ke * d - s - ke * dp) / (ke * dd - 1.0);
+            // Monotone from below: stop when the rise reaches round-off.
+            if next <= s * (1.0 + 4.0 * f64::EPSILON) {
+                return d;
+            }
+            s = next;
+        }
+        self.sinkage(s).0
+    }
+
     /// ∫₀^σ δ(σ') dσ'.
     fn complementary(&self, sigma: f64) -> f64 {
         let mut c = 0.0;
@@ -101,10 +128,19 @@ impl ColumnLaw {
         (delta - dv) * self.pressure_f64(dv) + self.energy_f64(dv)
     }
 
+    /// The column's hardness if it is linear (no finite-capacity layer):
+    /// then p_col(δ) = H·δ exactly.
+    pub fn linear_hardness(&self) -> Option<f64> {
+        self.layers.iter().all(|l| l.capacity.is_infinite()).then(|| self.max_slope())
+    }
+
     /// Virgin pressure at sinkage δ ≥ 0 (f64).
     pub fn pressure_f64(&self, delta: f64) -> f64 {
         if delta <= 0.0 {
             return 0.0;
+        }
+        if let Some(h) = self.linear_hardness() {
+            return h * delta;
         }
         // δ(σ) is increasing and concave; bracket and Newton.
         let mut lo = 0.0;
@@ -187,5 +223,15 @@ mod tests {
             assert!((fd - c.pressure_f64(d)).abs() < 1e-5 * c.pressure_f64(d), "dΨ/dδ at {d}");
         }
         assert!((c.max_slope() - 1.0e9).abs() < 1e-6);
+        // Elastic reload meets the virgin curve at the crossing.
+        let ke = 1.0e10;
+        for &dp in &[1e-5, 1e-3, 0.025, 0.04] {
+            let d = c.crossing(ke, dp);
+            let r = ke * (d - dp) - c.pressure_f64(d);
+            assert!(r.abs() < 1e-9 * c.pressure_f64(d), "crossing at δp = {dp}: residual {r}");
+        }
+        let lin = ColumnLaw::new(vec![Layer { hardness: 1.0e9, capacity: f64::INFINITY }]);
+        let d = lin.crossing(ke, 1e-3);
+        assert!((ke * (d - 1e-3) - lin.pressure_f64(d)).abs() < 1e-6);
     }
 }

@@ -54,6 +54,20 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | Constant | Value | Status | Notes |
 |---|---|---|---|
 | Step h | 1 ms (bench default) | provisional | Set by the convergence gate. See docs/decisions/0001-solver.md for BDF2 dispersion. |
-| Newton iterations | 1 | provisional | Set by the convergence gate |
+| Newton tolerance | 10⁻¹² m/s (floored at 64 ulps of position per step) or 10⁻¹² N·s residual; 40 iterations max | accepted | Converged Newton, line search on the incremental potential (decision 0001). Non-convergence is an error. |
+| Line search C2 | 0.25 | accepted | Strong-Wolfe curvature fraction. Efficiency only; the solution does not depend on it. |
 | `element_length` / `max_turn` | 0.09 m / 0.08 rad | accepted | Structural error ≤ 0.25 % vs the continuum (bench) |
 | `station_spacing` | 0.04 m | provisional | Set by the contact convergence gate |
+
+## Test rig (bench/src/rig.rs)
+Fixture properties of the testing machine, not of the ski or the snow. No source: chosen stiff enough not to dominate the ski's response.
+
+| Constant | Value | Status | Notes |
+|---|---|---|---|
+| `BOOT_SOLE` | 0.31 m | estimate | Mid-size adult boot sole length |
+| `BINDING_K` | 2·10⁶ N/m | provisional | Toe and heel translational stiffness |
+| `HEEL_K_LONG` | 1·10⁵ N/m | provisional | Heel forward-pressure spring along the ski, so the ski can bend under the boot |
+| `BINDING_KR` | 2·10⁴ N·m/rad | provisional | Rotational stiffness per binding piece |
+| `BINDING_BETA` | 2·10⁻⁴ s | provisional | Binding damping c/k |
+| `GUIDE_KR` / `GUIDE_BETA` | 2·10⁵ N·m/rad / 2·10⁻³ s | provisional | Rotational guide holding the carriage's attitude; translation free |
+| Carriage | 40 kg, 0.3×0.12×0.2 m box | fixture | Load on one ski |

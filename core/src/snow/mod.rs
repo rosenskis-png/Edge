@@ -95,35 +95,7 @@ impl Snowpack {
 
     /// Sinkage δ* > δ_p where the reload line meets the virgin curve.
     pub fn crossing(&self, dp: f64) -> f64 {
-        if dp <= 0.0 {
-            return 0.0;
-        }
-        let ms = self.column.max_slope();
-        let f = |d: f64| self.ke * (d - dp) - self.column.pressure_f64(d);
-        let (mut lo, mut hi) = (dp, dp + self.column.pressure_f64(dp) / (self.ke - ms));
-        // f(lo) ≤ 0 ≤ f(hi), f increasing with slope in [k_e − sup p', k_e].
-        let mut d = hi;
-        for _ in 0..200 {
-            let fd = f(d);
-            if fd > 0.0 {
-                hi = d;
-            } else {
-                lo = d;
-            }
-            if hi - lo <= 1e-15 * hi {
-                break;
-            }
-            let slope = self.ke - self.column.pressure(crate::math::Dual::<1>::var(d, 0)).d[0];
-            let mut next = d - fd / slope;
-            if !(next > lo && next < hi) {
-                next = 0.5 * (lo + hi);
-            }
-            if (next - d).abs() <= 1e-15 * d {
-                return next;
-            }
-            d = next;
-        }
-        0.5 * (lo + hi)
+        self.column.crossing(self.ke, dp)
     }
 
     /// Stored-plus-dissipated work per unit area to push a column from δ_p

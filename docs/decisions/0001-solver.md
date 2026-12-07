@@ -1,6 +1,6 @@
-# 0001 — Solver: linearly-implicit BDF2 on rigid bodies, AD Jacobians, block-sparse LU
+# 0001 — Solver: implicit BDF2 on rigid bodies, converged Newton, AD Jacobians, block-sparse LU
 
-**Status:** accepted (Milestone 1). Will be revisited if Milestone 1 checks fail on accuracy, convergence or cost.
+**Status:** accepted (Milestone 1). Revised: converged Newton with a line search on the incremental potential replaces the single linearized step (see Consequences).
 
 ## Context
 The README named small-step XPBD as the first candidate. Before writing any solver, three properties of this problem decided against it:
@@ -12,13 +12,25 @@ The README named small-step XPBD as the first candidate. Before writing any solv
 ## Decision
 - **Bodies.** Everything is a rigid body (6 DOF): ski segments, binding bridge, test carriage, and in Milestone 2 the rider segments.
 - **The ski is a discrete Cosserat rod.** It is a chain of rigid segments joined by 6-DOF elastic joints. The joint stiffness is the integrated compliance of the real section between segment centres: axial EA, shear κGA, flap EI, edgewise EI, torsion GJ. These are all physical stiffnesses, not penalty parameters.
-- **Integrator: linearly-implicit BDF2** (second order, L-stable), velocity form, with the Lie-group update for rotations. Small numerical damping at low frequency; stiff axial, shear and contact modes are damped as they should be.
+- **Integrator: implicit BDF2** (second order, L-stable), velocity form, with the Lie-group update for rotations. Small numerical damping at low frequency; stiff axial, shear and contact modes are damped as they should be.
 - **Jacobians by forward-mode automatic differentiation.** Each force law is written once, generic over a scalar type, so the tangent can never drift from the force.
 - **Linear solve:** block-sparse LU with 6×6 blocks, minimum-degree elimination order computed once per topology, and deterministic tie-breaking.
 
 ## Consequences
 - **Convergence gate.** Accuracy is first order in Jacobian error and second order in time step. The convergence gate (halve the time step: results unchanged) is the arbiter.
-- **Newton iterations.** One Newton iteration per step by default. More can be enabled if the convergence gate demands it.
+- **Newton: iterate to convergence, never accept a partial step** (revised with the snow contact).
+  - The original plan was one linearized Newton step per step (linearly-implicit BDF2). With contact it creates energy: contact onset and the elastic→virgin crossing are kinks in the force, and one linear step across a kink lands on the wrong branch. Measured on the rig: Newton corrections of 30–40 m/s, energy rising every step, then a singular matrix.
+  - Now: Newton on the BDF2 momentum residual G, to convergence. A step that does not converge returns `SolveError::NoConvergence`; nothing is silently accepted.
+  - **Line search on the incremental potential, not on ‖G‖.** For conservative forces the step equation is the stationarity of Φ(u) = ½(u − û)ᵀM(u − û) + E(x(u)), and G = ∇ᵤΦ exactly. The slope of Φ along the Newton direction d is d·G(u + αd), so the line search needs residuals only:
+    - full step if Φ still descends at α = 1;
+    - otherwise the zero of the slope (Illinois on a sign bracket) to |slope| ≤ ¼ of its initial value (strong Wolfe).
+    - If d does not descend Φ (Jacobian not positive definite: rotations, friction, buckling), it falls back to backtracking on ‖G‖₂. Counted in `StepStats::non_descent`.
+    - Why: Φ is convex and C¹ through contact onset and the elastic→virgin kink; ‖G‖ is kinked there. Backtracking on ‖G‖₂ crawled at α ≈ 1/64 for 30+ iterations on glacier snow and failed. A finite-difference probe showed the Jacobian consistent to 10⁻⁴ on every stalled iteration: the stall was the merit function, not the derivative.
+  - **Convergence** on the full Newton correction ‖d‖∞ (Newton's estimate of the remaining error, valid whatever step length was taken) or on ‖G‖∞ ≤ 10⁻¹² N·s.
+    - The velocity tolerance (10⁻¹² m/s requested) is raised to the round-off floor 64·ε·|x|max/(γh), the velocity whose step moves a position by a few ulps. Measured floor on glacier snow: 1.4·10⁻¹² m/s at |x| ≈ 1 m, independent of stiffness, as predicted.
+    - **Large-world consequence:** the floor grows with distance from the origin (10⁻⁹ m/s at 1 km). Positions must be kept local (origin rebasing or per-region frames) before the mountain is large. Flagged for the terrain milestone.
+  - Measured on the rig (h = 0.5 ms, 1000 steps through touchdown and settling): at most 12 iterations on soft piste, 22 on glacier.
+  - Prerequisite: the force must be consistent with its own Jacobian to round-off. A contact kink located only to the bracket midpoint gave force jumps of ~10⁻³ N under perturbation and stalled Newton at 10⁻⁷ N·s; the root finder now converges to the endpoint (Illinois with a bisection fallback).
 - **Damping knobs that are not physics.** None. Material damping is stiffness-proportional, with the laminate loss factor as a construction parameter (the approximation is recorded in `docs/constants.md`).
 
 ## Measured properties (core/tests/integrator.rs, bench structure checks)

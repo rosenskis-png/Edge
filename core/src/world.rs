@@ -39,27 +39,40 @@ pub enum SolveError {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StepStats {
-    /// Largest velocity correction (m/s or rad/s) of the last Newton iteration.
+    /// Largest component of the last full Newton correction (m/s or rad/s).
     pub last_correction: f64,
     /// ‖G‖∞ at the accepted solution, N·s.
     pub residual: f64,
     /// Newton iterations taken.
     pub iterations: usize,
-    /// Line-search halvings over all iterations.
-    pub backtracks: usize,
+    /// Extra residual evaluations spent in line searches, all iterations.
+    pub line_evals: usize,
+    /// Iterations whose Newton direction did not descend the step's
+    /// incremental potential (Jacobian not positive definite there), so the
+    /// line search fell back to backtracking on ‖G‖₂.
+    pub non_descent: usize,
     pub bdf2: bool,
 }
 
 /// Newton convergence settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NewtonSettings {
-    /// Converged when the largest velocity correction (m/s, rad/s) or the
-    /// largest residual (N·s, N·m·s) falls below these.
+    /// Converged when the largest full Newton correction (m/s, rad/s) or
+    /// the largest residual (N·s, N·m·s) falls below these. The Newton
+    /// correction bounds the remaining error whatever step length was
+    /// taken. The velocity tolerance is raised to the round-off floor
+    /// `ROUNDOFF_ULPS·ε·|x|max/(γh)`, the velocity whose step moves the
+    /// largest position coordinate by a few ulps: below it the correction is
+    /// noise (measured: 1.4·10⁻¹² m/s on glacier snow at |x| ≈ 1 m,
+    /// h = 0.5 ms). The floor grows with distance from the origin.
     pub tol_velocity: f64,
     pub tol_residual: f64,
     /// Iterations before the step fails.
     pub max_iters: usize,
 }
+
+/// Ulps of position the velocity tolerance is floored at.
+pub const ROUNDOFF_ULPS: f64 = 64.0;
 
 impl Default for NewtonSettings {
     fn default() -> Self {
@@ -85,7 +98,7 @@ pub struct World {
     pub newton: NewtonSettings,
     /// When set, each Newton iteration of every step appends
     /// (‖G‖∞ before, step length α, ‖G‖∞ after, max |Δu|) here.
-    pub newton_trace: Option<Vec<[f64; 4]>>,
+    pub newton_trace: Option<Vec<[f64; 6]>>,
     topo: Option<Topology>,
 }
 
@@ -234,6 +247,8 @@ impl World {
         let norm_inf = |v: &[Vec6]| v.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
         let mut stats = StepStats { bdf2, ..Default::default() };
         let settings = self.newton;
+        let x_scale = topo.body_of_var.iter().map(|&b| self.bodies[b].x).fold(1.0f64, |m, x| m.max(x.x.abs()).max(x.y.abs()).max(x.z.abs()));
+        let tol_velocity = settings.tol_velocity.max(ROUNDOFF_ULPS * f64::EPSILON * x_scale / gh);
         let mut converged = false;
         for it in 0..settings.max_iters.max(1) {
             let states = self.states_from_u(topo, &pred, &u, gh);
@@ -256,31 +271,35 @@ impl World {
                 }
             }
             mat.solve(&topo.pattern, &mut d);
-            // Backtracking line search on ‖G‖₂.
-            let m0 = norm2(&g);
-            let mut alpha = 1.0;
-            loop {
-                for ((ut, ui), di) in u_try.iter_mut().zip(u.iter()).zip(d.iter()) {
-                    for k in 0..6 {
-                        ut[k] = ui[k] + alpha * di[k];
+            // Diagnostic (trace only): the slope of ½‖G‖² along d by finite
+            // differences at two scales, relative to the −‖G‖² a consistent
+            // Jacobian predicts. ≈1 at both scales: consistent; ≈1 only at
+            // the smaller: a kink nearby; at neither: the Jacobian is wrong.
+            let mut probe = [0.0; 2];
+            if self.newton_trace.is_some() {
+                let m2 = norm2(&g) * norm2(&g);
+                for (slot, eps) in [(0, 1e-4), (1, 1e-8)] {
+                    for ((ut, ui), di) in u_try.iter_mut().zip(u.iter()).zip(d.iter()) {
+                        for k in 0..6 {
+                            ut[k] = ui[k] + eps * di[k];
+                        }
                     }
+                    let st = self.states_from_u(topo, &pred, &u_try, gh);
+                    self.residual_f64(topo, &pred, &u_try, &st, gh, &ctx, &mut g_try);
+                    probe[slot] = (norm2(&g_try) * norm2(&g_try) - m2) / (2.0 * eps) / -m2;
                 }
-                let st = self.states_from_u(topo, &pred, &u_try, gh);
-                self.residual_f64(topo, &pred, &u_try, &st, gh, &ctx, &mut g_try);
-                if norm2(&g_try) <= (1.0 - 1e-4 * alpha) * m0 || alpha < 1.0 / 1024.0 {
-                    break;
-                }
-                alpha *= 0.5;
-                stats.backtracks += 1;
             }
+            let alpha = self.line_search(topo, &pred, &u, &d, &g, gh, &ctx, &mut u_try, &mut g_try, &mut stats);
             core::mem::swap(&mut u, &mut u_try);
-            stats.last_correction = alpha * norm_inf(&d);
+            // Converge on the full Newton correction (the distance to the
+            // solution Newton estimates), not the damped step actually taken.
+            stats.last_correction = norm_inf(&d);
             stats.residual = norm_inf(&g_try);
-            let trace_row = [r0, alpha, stats.residual, norm_inf(&d)];
+            let trace_row = [r0, alpha, stats.residual, norm_inf(&d), probe[0], probe[1]];
             if let Some(t) = self.newton_trace.as_mut() {
                 t.push(trace_row);
             }
-            if stats.last_correction <= settings.tol_velocity || stats.residual <= settings.tol_residual {
+            if stats.last_correction <= tol_velocity || stats.residual <= settings.tol_residual {
                 converged = true;
                 break;
             }
@@ -365,6 +384,108 @@ impl World {
     }
 
     /// The residual alone, in f64 (line search).
+    /// Step length along the Newton direction d.
+    ///
+    /// For the conservative forces, the step equation is the stationarity
+    /// of an incremental potential: G = ∇ᵤΦ with
+    /// Φ(u) = ½(u − û)ᵀM(u − û) + E(x(u)). The slope of Φ along d is then
+    /// s(α) = d·G(u + αd), computed from residuals alone. The line search
+    /// takes the full step if Φ still descends at α = 1, and otherwise finds
+    /// the minimiser of Φ along d (zero of s, Illinois on a sign bracket) to
+    /// |s| ≤ C2·|s(0)| (strong Wolfe). This is the right globalisation for
+    /// stiff contact: Φ is convex and C¹ through contact onset and the
+    /// elastic→virgin kink, whereas ‖G‖ is kinked there and backtracking on
+    /// it crawls (measured: glacier snow, α ≈ 1/64 for 30 iterations).
+    ///
+    /// If d does not descend Φ (s(0) ≥ 0: the Jacobian is not positive
+    /// definite there: rotations, friction, buckling), fall back to
+    /// backtracking on ‖G‖₂, for which the exact Newton direction always
+    /// descends. Leaves the accepted point in u_try and its residual in g_try.
+    #[allow(clippy::too_many_arguments)]
+    fn line_search(
+        &self,
+        topo: &Topology,
+        pred: &[Pred],
+        u: &[Vec6],
+        d: &[Vec6],
+        g: &[Vec6],
+        gh: f64,
+        ctx: &EvalCtx,
+        u_try: &mut [Vec6],
+        g_try: &mut [Vec6],
+        stats: &mut StepStats,
+    ) -> f64 {
+        const C2: f64 = 0.25;
+        const MAX_EVALS: usize = 40;
+        let dot = |a: &[Vec6], b: &[Vec6]| a.iter().zip(b).map(|(x, y)| (0..6).map(|k| x[k] * y[k]).sum::<f64>()).sum::<f64>();
+        let norm2 = |v: &[Vec6]| dot(v, v).sqrt();
+        let eval = |alpha: f64, u_try: &mut [Vec6], g_try: &mut [Vec6]| {
+            for ((ut, ui), di) in u_try.iter_mut().zip(u).zip(d) {
+                for k in 0..6 {
+                    ut[k] = ui[k] + alpha * di[k];
+                }
+            }
+            let st = self.states_from_u(topo, pred, u_try, gh);
+            self.residual_f64(topo, pred, u_try, &st, gh, ctx, g_try);
+        };
+        let s0 = dot(d, g);
+        eval(1.0, u_try, g_try);
+        if s0 < 0.0 {
+            let s1 = dot(d, g_try);
+            if s1 <= C2 * -s0 {
+                return 1.0;
+            }
+            // Bracket [a, b] with s(a) < 0 < s(b).
+            let (mut a, mut sa, mut b, mut sb) = (0.0, s0, 1.0, s1);
+            let mut side = 0i8;
+            for _ in 0..MAX_EVALS {
+                let mut c = (a * sb - b * sa) / (sb - sa);
+                if !(c > a && c < b) {
+                    c = 0.5 * (a + b);
+                }
+                eval(c, u_try, g_try);
+                stats.line_evals += 1;
+                let sc = dot(d, g_try);
+                if sc.abs() <= C2 * -s0 {
+                    return c;
+                }
+                if sc < 0.0 {
+                    (a, sa) = (c, sc);
+                    if side == -1 {
+                        sb *= 0.5;
+                    }
+                    side = -1;
+                } else {
+                    (b, sb) = (c, sc);
+                    if side == 1 {
+                        sa *= 0.5;
+                    }
+                    side = 1;
+                }
+                if b - a <= 1e-12 {
+                    break;
+                }
+            }
+            // Bracket exhausted: the left end still descends Φ.
+            if a > 0.0 {
+                eval(a, u_try, g_try);
+                stats.line_evals += 1;
+                return a;
+            }
+            eval(1.0, u_try, g_try);
+            stats.line_evals += 1;
+        }
+        stats.non_descent += 1;
+        let m0 = norm2(g);
+        let mut alpha = 1.0;
+        while norm2(g_try) > (1.0 - 1e-4 * alpha) * m0 && alpha >= 1.0 / 1024.0 {
+            alpha *= 0.5;
+            eval(alpha, u_try, g_try);
+            stats.line_evals += 1;
+        }
+        alpha
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn residual_f64(&self, topo: &Topology, pred: &[Pred], u: &[Vec6], states: &[BodyState<f64>], gh: f64, ctx: &EvalCtx, g: &mut [Vec6]) {
         for (k, &bi) in topo.body_of_var.iter().enumerate() {
