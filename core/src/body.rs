@@ -98,6 +98,10 @@ impl<T: Real> BodyState<T> {
     pub fn cst(s: &BodyState<f64>) -> Self {
         Self { x: Vec3::cst(s.x), r: Mat3::cst(&s.r), v: Vec3::cst(s.v), w: Vec3::cst(s.w) }
     }
+    /// The value part.
+    pub fn val(&self) -> BodyState<f64> {
+        BodyState { x: self.x.val(), r: self.r.val(), v: self.v.val(), w: self.w.val() }
+    }
     /// World position of a body-coordinate point.
     pub fn point(&self, local: Vec3) -> Vec3<T> {
         self.x + self.r.mul_vec(Vec3::cst(local))

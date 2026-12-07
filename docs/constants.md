@@ -36,6 +36,20 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
   - Stiffness-proportional damping over-damps higher modes in proportion to frequency: ζ = η/2 · ω/ω₁.
   - Revisit if the Milestone 1 chatter behaviour depends on it.
 
+## Snow (core/src/snow, core/src/ski/contact.rs)
+| Constant | Value | Status | Source / reasoning |
+|---|---|---|---|
+| Penetration law | p = H_V·δ (single layer) | sourced | Mössner et al. 2013, J. Glaciol. 59(218):1170–1178, "p = H_V ε, F_n = H_V V" |
+| H_V presets | 0.2 / 1 / 10 / 90 N/mm³ | sourced range, chosen points | Same paper: H_V measured from 0.04 (fresh snow on pistes) to 90 N/mm³ (late-summer glacier). Soft piste, groomed, hard piste, glacier are points inside the measured range, not fits to any outcome. |
+| Failure shear stress S_f | 0.04–0.40 N/mm² | sourced (not yet used) | Same paper; S_f(ρ) = −0.047 + 0.00031ρ. For the flagged shear-off mechanism (decision 0002). |
+| k_e (elastic reload) | 10·H_V | provisional | No source. Must exceed the virgin stiffness. Sets rebound and groove-wall stiffness. |
+| μ_k | 0.04 | estimate | Within the 0.02–0.1 range reported for polyethylene bases on snow. Needs a citation tied to temperature and speed. |
+| μ_s | 0.12 | provisional | No source for ski-on-snow static friction. |
+| z_ref (bristle) | 0.2 mm | provisional | Pre-sliding displacement scale. No source. |
+| Memory cell | 2 mm | provisional | Set by the contact convergence gate. Sub-cell grooves are smeared. |
+| Quadrature `max_piece` | 10 mm | provisional | Set by the contact convergence gate; exact for plane terrain with the linear law. |
+| Edge corner segments | 8 per corner | accepted | Sagitta 0.5 % of the tune radius. |
+
 ## Solver
 | Constant | Value | Status | Notes |
 |---|---|---|---|

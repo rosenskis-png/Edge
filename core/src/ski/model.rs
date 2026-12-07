@@ -75,6 +75,9 @@ pub struct Station {
     /// fraction along it.
     pub node: usize,
     pub w: f64,
+    /// Neutral-axis points of the two nodes in their body coordinates.
+    pub la: Vec3,
+    pub lb: Vec3,
     /// Rest arc length of the element (scales the Hermite tangents).
     pub arc: f64,
     /// Rest correction: base-centre offset and frame relative to the
@@ -83,6 +86,24 @@ pub struct Station {
     pub c_rot: Mat3,
     pub half_width: f64,
     pub thickness: f64,
+}
+
+impl Station {
+    /// World pose of the station's base centre: point on the base at the
+    /// ski's centreline, and frame (x along the ski, y to its left, z the
+    /// base normal pointing out of the topsheet). `a`, `b` are the states of
+    /// nodes `node` and `node + 1`.
+    pub fn pose<T: Real>(&self, a: &BodyState<T>, b: &BodyState<T>) -> (Vec3<T>, Mat3<T>) {
+        let pa = a.point(self.la);
+        let pb = b.point(self.lb);
+        let ta = a.r.col(0) * T::cst(self.arc);
+        let tb = b.r.col(0) * T::cst(self.arc);
+        let ph = hermite(pa, ta, pb, tb, self.w);
+        let rw = a.r.mul(&exp_rot(a.r.transpose().mul(&b.r).log_rot() * T::cst(self.w)));
+        let p = ph + rw.mul_vec(Vec3::cst(self.c_off));
+        let r = rw.mul(&Mat3::cst(&self.c_rot));
+        (p, r)
+    }
 }
 
 /// Where a binding piece attaches: node index and attachment point/frame in
@@ -372,7 +393,19 @@ impl SkiModel {
             let base = Vec3::new(s, 0.0, profile.base_height(s));
             let c_off = rw.tmul_vec(base - ph);
             let c_rot = rw.transpose().mul(&tangent_frame(&profile, s));
-            stations.push(Station { s, tributary: ds, node: i, w, arc, c_off, c_rot, half_width: 0.5 * profile.width(s), thickness: profile.thickness(s) });
+            stations.push(Station {
+                s,
+                tributary: ds,
+                node: i,
+                w,
+                la: node_point[i],
+                lb: node_point[i + 1],
+                arc,
+                c_off,
+                c_rot,
+                half_width: 0.5 * profile.width(s),
+                thickness: profile.thickness(s),
+            });
         }
         // Binding attachments at boot-sole level, in node frames.
         let attach = |node: usize| {
@@ -395,20 +428,9 @@ impl SkiModel {
         }
     }
 
-    /// World pose of a station's base centre: point on the base at the
-    /// ski's centreline, and frame (x along the ski, y to its left, z the
-    /// base normal pointing out of the topsheet). `a`, `b` are the states of
-    /// nodes `st.node` and `st.node + 1`.
+    /// World pose of a station's base centre (see [`Station::pose`]).
     pub fn station_pose<T: Real>(&self, st: &Station, a: &BodyState<T>, b: &BodyState<T>) -> (Vec3<T>, Mat3<T>) {
-        let pa = a.point(self.node_point[st.node]);
-        let pb = b.point(self.node_point[st.node + 1]);
-        let ta = a.r.col(0) * T::cst(st.arc);
-        let tb = b.r.col(0) * T::cst(st.arc);
-        let ph = hermite(pa, ta, pb, tb, st.w);
-        let rw = a.r.mul(&exp_rot(a.r.transpose().mul(&b.r).log_rot() * T::cst(st.w)));
-        let p = ph + rw.mul_vec(Vec3::cst(st.c_off));
-        let r = rw.mul(&Mat3::cst(&st.c_rot));
-        (p, r)
+        st.pose(a, b)
     }
 
     /// World states of all nodes (for viewers and diagnostics).

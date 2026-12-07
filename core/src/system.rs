@@ -9,15 +9,19 @@
 
 use crate::body::{BodyId, BodyState, Wrench};
 use crate::math::Dual;
+use crate::snow::Snow;
 use core::any::Any;
 
 /// Read-only context available while evaluating terms.
 #[derive(Clone, Copy, Debug)]
-pub struct EvalCtx {
+pub struct EvalCtx<'a> {
     /// Time at the end of the step being solved.
     pub t: f64,
     /// Step size.
     pub h: f64,
+    /// The snow, including its memory as of the start of the step (memory
+    /// changes only between steps, in [`ForceSystem::imprint`]).
+    pub snow: &'a Snow,
 }
 
 /// The bodies a term acts on (one to three).
@@ -56,8 +60,13 @@ pub trait ForceSystem: Any {
     fn eval_d18(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<Dual<18>>], out: &mut [Wrench<Dual<18>>]);
 
     /// Called once per accepted step with the final states of all bodies
-    /// (indexed by `BodyId`). History-dependent systems update here.
+    /// (indexed by `BodyId`). History-dependent systems update their own
+    /// state here; the snow is still as it was during the step.
     fn commit(&mut self, _ctx: &EvalCtx, _states: &[BodyState<f64>]) {}
+
+    /// Called after every system has committed: leave marks in the snow.
+    /// Writes must be order-independent (memory only takes maxima).
+    fn imprint(&self, _states: &[BodyState<f64>], _snow: &mut Snow) {}
 
     /// Stored (elastic) energy, for energy-balance checks. Zero by default.
     fn potential_energy(&self, _states: &[BodyState<f64>]) -> f64 {
@@ -74,16 +83,16 @@ pub trait ForceSystem: Any {
 #[macro_export]
 macro_rules! forward_terms {
     () => {
-        fn eval_f64(&self, i: usize, ctx: &$crate::system::EvalCtx, s: &[$crate::body::BodyState<f64>], out: &mut [$crate::body::Wrench<f64>]) {
+        fn eval_f64(&self, i: usize, ctx: &$crate::system::EvalCtx<'_>, s: &[$crate::body::BodyState<f64>], out: &mut [$crate::body::Wrench<f64>]) {
             self.term(i, ctx, s, out)
         }
-        fn eval_d6(&self, i: usize, ctx: &$crate::system::EvalCtx, s: &[$crate::body::BodyState<$crate::math::Dual<6>>], out: &mut [$crate::body::Wrench<$crate::math::Dual<6>>]) {
+        fn eval_d6(&self, i: usize, ctx: &$crate::system::EvalCtx<'_>, s: &[$crate::body::BodyState<$crate::math::Dual<6>>], out: &mut [$crate::body::Wrench<$crate::math::Dual<6>>]) {
             self.term(i, ctx, s, out)
         }
-        fn eval_d12(&self, i: usize, ctx: &$crate::system::EvalCtx, s: &[$crate::body::BodyState<$crate::math::Dual<12>>], out: &mut [$crate::body::Wrench<$crate::math::Dual<12>>]) {
+        fn eval_d12(&self, i: usize, ctx: &$crate::system::EvalCtx<'_>, s: &[$crate::body::BodyState<$crate::math::Dual<12>>], out: &mut [$crate::body::Wrench<$crate::math::Dual<12>>]) {
             self.term(i, ctx, s, out)
         }
-        fn eval_d18(&self, i: usize, ctx: &$crate::system::EvalCtx, s: &[$crate::body::BodyState<$crate::math::Dual<18>>], out: &mut [$crate::body::Wrench<$crate::math::Dual<18>>]) {
+        fn eval_d18(&self, i: usize, ctx: &$crate::system::EvalCtx<'_>, s: &[$crate::body::BodyState<$crate::math::Dual<18>>], out: &mut [$crate::body::Wrench<$crate::math::Dual<18>>]) {
             self.term(i, ctx, s, out)
         }
         fn as_any(&self) -> &dyn core::any::Any {

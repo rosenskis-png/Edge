@@ -121,6 +121,16 @@ impl<T: Real> Mat3<T> {
         }
         r
     }
+    /// The value part.
+    pub fn val(&self) -> Mat3<f64> {
+        let mut r = Mat3::<f64>::zero();
+        for i in 0..3 {
+            for j in 0..3 {
+                r.m[i][j] = self.m[i][j].val();
+            }
+        }
+        r
+    }
     pub fn from_cols(c0: Vec3<T>, c1: Vec3<T>, c2: Vec3<T>) -> Self {
         Self { m: [[c0.x, c1.x, c2.x], [c0.y, c1.y, c2.y], [c0.z, c1.z, c2.z]] }
     }

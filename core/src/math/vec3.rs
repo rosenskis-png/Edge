@@ -2,7 +2,7 @@ use super::real::Real;
 use core::ops::{Add, AddAssign, Index, Mul, Neg, Sub, SubAssign};
 
 /// 3-vector over any [`Real`] scalar. World frame: right-handed, z up.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vec3<T = f64> {
     pub x: T,
     pub y: T,

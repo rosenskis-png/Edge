@@ -20,6 +20,7 @@
 
 use crate::body::{Body, BodyId, BodyState, History, Wrench};
 use crate::math::{Dual, Mat3, Mat6, Quat, Real, Vec3, Vec6, perturb_rot};
+use crate::snow::Snow;
 use crate::solver::sparse::{BlockMatrix, Pattern, Singular};
 use crate::system::{EvalCtx, ForceSystem};
 
@@ -53,6 +54,8 @@ pub struct World {
     pub bodies: Vec<Body>,
     pub systems: Vec<Box<dyn ForceSystem>>,
     pub gravity: Vec3,
+    /// The snow every contact system sees.
+    pub snow: Snow,
     pub t: f64,
     h: f64,
     /// Newton iterations per step.
@@ -79,6 +82,7 @@ impl World {
             bodies: Vec::new(),
             systems: Vec::new(),
             gravity: Vec3::new(0.0, 0.0, -9.81),
+            snow: Snow::none(),
             t: 0.0,
             h,
             newton_iters: 1,
@@ -196,7 +200,7 @@ impl World {
                 u.push([b.v.x, b.v.y, b.v.z, b.w.x, b.w.y, b.w.z]);
             }
         }
-        let ctx = EvalCtx { t: self.t + h, h };
+        let ctx = EvalCtx { t: self.t + h, h, snow: &self.snow };
         let mut mat = topo.matrix.clone();
         let mut g = vec![[0.0; 6]; nv];
         let mut last_correction = 0.0;
@@ -244,8 +248,12 @@ impl World {
         }
         self.t += h;
         let states = self.states();
+        let ctx = EvalCtx { t: self.t, h, snow: &self.snow };
         for s in self.systems.iter_mut() {
             s.commit(&ctx, &states);
+        }
+        for s in self.systems.iter() {
+            s.imprint(&states, &mut self.snow);
         }
         Ok(StepStats { last_correction, residual, bdf2 })
     }
@@ -318,7 +326,7 @@ impl World {
             self.bodies[bi].w = Vec3::ZERO;
             self.bodies[bi].reset_history();
         }
-        let ctx = EvalCtx { t: self.t, h: self.h };
+        let ctx = EvalCtx { t: self.t, h: self.h, snow: &self.snow };
         let mut mat = topo.matrix.clone();
         let mut last = f64::INFINITY;
         for it in 0..max_iters {
@@ -363,7 +371,7 @@ impl World {
         let topo = self.topo.take().expect("topology");
         let nv = topo.body_of_var.len();
         let states = self.states();
-        let ctx = EvalCtx { t: self.t, h: self.h };
+        let ctx = EvalCtx { t: self.t, h: self.h, snow: &self.snow };
         let mut mat = topo.matrix.clone();
         mat.clear();
         let mut g = vec![[0.0; 6]; nv];
