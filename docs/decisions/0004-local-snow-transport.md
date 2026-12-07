@@ -24,6 +24,22 @@ Slab avalanches stay on the omitted list (README).
 
 The momentum of snow displaced *under* the ski (powder float, planing, tip dive) belongs to the contact law (0002, deep snow), inside the coupled solve. This layer only receives that snow once it has left the ski.
 
+## What is felt and what is cosmetic
+Order-of-magnitude estimates (mine, unsourced; for prioritising only). The inertial force of snow the ski displaces is about ρ·e·L·v_n², where e is the depth of the advancing face, L its length and v_n its speed into the snow.
+
+| Situation | Snow inertia | Compare with | Verdict |
+|---|---|---|---|
+| Hard piste skid (ρ 500, e 0.2 mm, v 5 m/s) | ~3 N | shear-off S_f·L·e ≈ 70 N | negligible: deleting removed snow (0003) is right |
+| Soft snow skid (ρ 250, e 3 cm, v 5 → 10 m/s) | ~200 → 900 N | shear-off ~1 kN, rider weight ~800 N | large, and grows with v²: fast skids in soft snow hit a wall, slow smears don't |
+| Powder at 15 m/s, 10° attack (ρ₀ 100 → 300) | ~1 kPa (ρ₀v_n²·ρ₁/(ρ₁−ρ₀), compaction front) | a skier's planing pressure, a few kPa | same order: this is float, the speed settling and tip dive (README, Snow) |
+| Powder at 5 m/s | ~0.1 kPa | same | small: slow skiers sink |
+
+The README already requires this ("the momentum of the displaced snow adds resistance that grows with speed"); no decision implements it yet. So, ranked by how much each part of this track is felt:
+1. **Near field: displaced snow's inertia at the advancing face.** Inside the coupled solve. It is a force, so it is the core of soft-snow, slush and powder feel. A velocity-dependent force with convex dissipation potential ∝ |v_n|³ fits the incremental-potential solver (0001).
+2. **Deposits and the plow pile.** Snow that stays ahead of or beside the ski, plus the snowpack state that skier traffic leaves behind. Afternoon chop *is* accumulated deposits, so this is the process the README asks crud to come from ("skier traffic, never hand-placed").
+3. **Your own sluff on steep faces:** occasionally felt (it overtakes and hits you, you land in its runout).
+4. **Spray and the visible sluff fan:** seen and heard only, which is still a feel channel (README principle 6).
+
 ## Three states of snow, and the exchanges between them
 ```
               removal (0003 shear-off, powder displaced)
@@ -118,18 +134,26 @@ Choose from the chute data, never from how sluff looks.
 - The replication must model the chute's walls, or it will mis-fit μ.
 
 ## Sequence
+Ordered by what is felt (above).
 1. **Done.** Flowing layer and verification bench.
-2. **Rheology from chute data.** Needs the Rognon et al. full text (geometry, release, snow, velocity profiles) and a side-wall friction term to replicate it. Gate: the regimes at the chute's slopes, with sourced constants.
+2. **Near-field inertia at the advancing face, after 0003.** Removed and compacted snow carries momentum.
+   - Shear-off: ρ·e·L·v_n² on the face.
+   - Powder: a compaction front on virgin loading.
+   - In the coupled solve, energy-consistent, exact-gradient tested like the column work.
+   - Gate data to source: lateral and penetration force against speed in soft snow and powder. Leads: dynamic or impact compaction of snow; snowplow resistance against speed (a blade pushing a growing pile, measured by road engineering).
 3. **Snowpack exchange.**
    - Deposition: a stopped flow becomes a top layer with sourced deposit density and hardness.
    - Entrainment of the loose surface layer by moving sluff: an erosion law to source, e.g. erosion where basal shear exceeds the surface layer's shear strength.
    - This is what makes sluff on a steep powder face grow.
    - Needs memory to hold added layers.
-4. **Source from the ski.** After 0003, removed snow enters as mass and velocity, into the layer when it stays on the surface and as airborne parcels otherwise. The split is decided by the ejection velocity, not a constant.
-5. **Airborne spray parcels:** ballistic flight, sourced drag, landing exchange.
-6. **Moving window.** The grid follows the player. The reference plane updates when the mean slope changes. Mass leaving the window is counted.
-7. **Force of flowing snow on skis and body.** See the open question below.
-8. **Feel channels:** sluff hiss and visuals driven by the layer's state.
+   - Also the plow pile that stays with the ski in soft snow.
+   - An offline skier-traffic run of the same model is how chop gets made.
+4. **Source from the ski.** Removed snow enters as mass and velocity, into the layer when it stays on the surface and as airborne parcels otherwise. The split is decided by the ejection velocity, not a constant.
+5. **Rheology from chute data.** Needs the Rognon et al. full text (geometry, release, snow, velocity profiles) and side-wall friction to replicate it. Gate: the regimes at the chute's slopes, with sourced constants. It governs how far and how fast sluff runs, which is mostly seen, so it comes after the felt parts.
+6. **Airborne spray parcels:** ballistic flight, sourced drag, landing exchange.
+7. **Moving window.** The grid follows the player. The reference plane updates when the mean slope changes. Mass leaving the window is counted.
+8. **Force of flowing sluff on skis and body.** See the open question below.
+9. **Feel channels:** sluff hiss and visuals driven by the layer's state.
 
 Later gates, sources needed:
 - runout and deposit angle of small loose-snow releases;
@@ -141,7 +165,7 @@ Later gates, sources needed:
   - The *force* of moving sluff on the skier is a contact force, and lagged coupling of forces is forbidden. Options:
     - (a) put the layer's faces in contact with the skier inside the implicit solve;
     - (b) operator splitting, with a bench test showing results do not change when the split step is halved.
-  - Decide at step 7, with that test.
+  - Decide at step 8, with that test.
 - **Step rate.** CFL at 5 cm cells and sluff speeds up to about 10 m/s allows Δt ≈ 2 ms, a sub-multiple of the ski step. The convergence rule applies to the combination.
 - **Steep, curved terrain.** One reference plane per window. The bed deviation must stay small relative to the window, or the window needs local planes.
 - **Densities.** Flowing and deposit densities need sources before step 3 (the layer is volume-only until then).

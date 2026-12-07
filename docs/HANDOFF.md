@@ -44,10 +44,12 @@ Spray, sluff (the "swoosh" of each turn) and deposits, within a window around th
   - dam break on an incline converging to the exact solution;
   - mass to rounding.
 - **Finding:** constant μ gives no steady-uniform chute regime (stops below atan μ, accelerates above). The measured natural-snow chute (Rognon et al., Col du Lac Blanc, 30°–45°) reportedly has one.
-- **Next:**
-  1. Find the Rognon et al. full paper and replicate the chute, side-wall friction included.
-  2. Choose μ(I) or Voellmy from it.
-  3. Then snowpack exchange (deposition, entrainment), the ski source (after 0003), spray parcels and the moving window. Sequence and open questions in 0004.
+- **Next, ordered by what is felt (0004):**
+  1. After 0003: the inertia of displaced snow at the advancing face, inside the solve. It is a large, speed-dependent force in soft snow and powder.
+  2. Deposits and the plow pile.
+  3. The ski as a source.
+  4. Chute rheology (Rognon et al. full paper needed).
+  5. Spray parcels, then the moving window.
 
 ## Flags and known limitations
 - **Unsourced constants** (docs/constants.md):
