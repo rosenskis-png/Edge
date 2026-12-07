@@ -87,9 +87,17 @@ pub struct SkiDesign {
     /// Steel edges + base: mass per length (kg/m) and steel area per edge (m²).
     pub edge_base_mass: f64,
     pub steel_edge_area: f64,
+    /// Measured stiffness distribution, when the ski's has been measured:
+    /// (s from the tail end (m), flapwise EI (N·m²), GJ (N·m²)), ascending in
+    /// s, interpolated linearly and held constant beyond the ends. It
+    /// replaces the flapwise EI (plate included) and GJ derived from the
+    /// laminate; edgewise stiffness, mass and geometry stay derived.
+    pub measured_stiffness: Option<&'static [(f64, f64, f64)]>,
 }
 
-fn base(name: &'static str) -> SkiDesign {
+/// Defaults every preset starts from (a mid-size all-mountain ski); for
+/// skis described outside the preset list.
+pub fn base(name: &'static str) -> SkiDesign {
     SkiDesign {
         name,
         length: 1.75,
@@ -118,6 +126,7 @@ fn base(name: &'static str) -> SkiDesign {
         section_density: 800.0,
         edge_base_mass: 0.15,
         steel_edge_area: 4.0e-6,
+        measured_stiffness: None,
     }
 }
 

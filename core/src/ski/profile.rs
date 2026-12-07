@@ -207,15 +207,21 @@ impl SkiProfile {
         let p = &self.d.plate;
         p.length > 0.0 && (s - self.s_mount()).abs() <= 0.5 * p.length
     }
-    /// Chord coordinates where section properties jump (plate ends).
+    /// Chord coordinates where section properties jump (plate ends) or kink
+    /// (measured stiffness table points).
     pub fn breakpoints(&self) -> Vec<f64> {
         let p = &self.d.plate;
+        let mut b = Vec::new();
         if p.length > 0.0 {
             let sm = self.s_mount();
-            vec![sm - 0.5 * p.length, sm + 0.5 * p.length]
-        } else {
-            Vec::new()
+            b.extend([sm - 0.5 * p.length, sm + 0.5 * p.length]);
         }
+        // Kinks of a measured stiffness table.
+        if let Some(t) = self.d.measured_stiffness {
+            b.extend(t.iter().map(|r| r.0));
+            b.sort_by(f64::total_cmp);
+        }
+        b
     }
 
     pub fn section(&self, s: f64) -> SectionProps {
@@ -227,9 +233,14 @@ impl SkiProfile {
         // e_flex is an effective modulus of the whole section (edges included).
         let half = 0.5 * w;
         let ei_edge = d.e_flex * t * w * w * w / 12.0 + 2.0 * E_STEEL * d.steel_edge_area * half * half;
-        let ei_flap = d.e_flex * w * t * t * t / 12.0 + plate_ei;
-        // Thin rectangular section torsion constant (Roark): J ≈ w t³/3 (1 − 0.63 t/w).
-        let gj = d.g_torsion * w * t * t * t / 3.0 * (1.0 - 0.63 * t / w);
+        let (ei_flap, gj) = match d.measured_stiffness {
+            Some(table) => (interp_table(table, s, |r| r.1), interp_table(table, s, |r| r.2)),
+            None => (
+                d.e_flex * w * t * t * t / 12.0 + plate_ei,
+                // Thin rectangular section torsion constant (Roark): J ≈ w t³/3 (1 − 0.63 t/w).
+                d.g_torsion * w * t * t * t / 3.0 * (1.0 - 0.63 * t / w),
+            ),
+        };
         let ea = d.e_flex * w * t + 2.0 * E_STEEL * d.steel_edge_area;
         let ga_flap = KAPPA_SHEAR * d.g_core * w * t;
         let ga_edge = KAPPA_SHEAR * d.g_torsion * w * t;
@@ -367,6 +378,21 @@ fn sidecut(x: f64, span: f64, waist: f64, wide: f64, f: f64) -> f64 {
     }
 }
 
+/// Linear interpolation in a table ascending in its first entry, held
+/// constant beyond the ends.
+fn interp_table(table: &[(f64, f64, f64)], s: f64, f: impl Fn(&(f64, f64, f64)) -> f64) -> f64 {
+    let (first, last) = (&table[0], &table[table.len() - 1]);
+    if s <= first.0 {
+        return f(first);
+    }
+    if s >= last.0 {
+        return f(last);
+    }
+    let i = table.partition_point(|r| r.0 <= s);
+    let (a, b) = (&table[i - 1], &table[i]);
+    f(a) + (f(b) - f(a)) * (s - a.0) / (b.0 - a.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,3 +445,4 @@ mod tests {
         }
     }
 }
+

@@ -99,6 +99,10 @@ pub struct World {
     /// When set, each Newton iteration of every step appends
     /// (‖G‖∞ before, step length α, ‖G‖∞ after, max |Δu|) here.
     pub newton_trace: Option<Vec<[f64; 6]>>,
+    /// Diagnostic: when Some, a failed step fills it with the force terms
+    /// whose wrench changes most between the last iterate and a step of
+    /// 1e-9 m/s along the last Newton correction (a jump finder).
+    pub jump_report: Option<Vec<String>>,
     topo: Option<Topology>,
 }
 
@@ -124,6 +128,7 @@ impl World {
             h,
             newton: NewtonSettings::default(),
             newton_trace: None,
+            jump_report: None,
             topo: None,
         }
     }
@@ -205,6 +210,39 @@ impl World {
         let result = self.step_inner(&topo, h);
         self.topo = Some(topo);
         result
+    }
+
+    /// [`World::step`], but a step whose Newton solve fails is retried as
+    /// two half steps (each retried the same way, down to h/2^depth). The
+    /// BDF history is restarted (first order) for the retry and after it.
+    /// Returns the last solve's stats and the number of solves accepted
+    /// (1: no retry). A fallback for force discontinuities the solve cannot
+    /// converge across (decision 0001); callers should report the count.
+    pub fn step_retry(&mut self, depth: u32) -> Result<(StepStats, usize), SolveError> {
+        let h = self.h;
+        self.topology();
+        let topo = self.topo.take().expect("topology");
+        let result = self.step_split(&topo, h, depth);
+        self.topo = Some(topo);
+        result
+    }
+
+    fn step_split(&mut self, topo: &Topology, h: f64, depth: u32) -> Result<(StepStats, usize), SolveError> {
+        match self.step_inner(topo, h) {
+            Ok(s) => Ok((s, 1)),
+            Err(e) if depth == 0 => Err(e),
+            Err(_) => {
+                for b in self.bodies.iter_mut() {
+                    b.reset_history();
+                }
+                let (_, n1) = self.step_split(topo, 0.5 * h, depth - 1)?;
+                let (s, n2) = self.step_split(topo, 0.5 * h, depth - 1)?;
+                for b in self.bodies.iter_mut() {
+                    b.reset_history();
+                }
+                Ok((s, n1 + n2))
+            }
+        }
     }
 
     fn step_inner(&mut self, topo: &Topology, h: f64) -> Result<StepStats, SolveError> {
@@ -305,6 +343,33 @@ impl World {
             }
         }
         if !converged {
+            if self.jump_report.is_some() {
+                // The probe's smaller scale: 1e-8 of the correction.
+                let u1: Vec<Vec6> = u.iter().zip(&d).map(|(a, b)| core::array::from_fn(|k| a[k] + 1e-8 * b[k])).collect();
+                let (s0, s1) = (self.states_from_u(topo, &pred, &u, gh), self.states_from_u(topo, &pred, &u1, gh));
+                let mut rows: Vec<(f64, String)> = Vec::new();
+                for sys in &self.systems {
+                    for i in 0..sys.term_count() {
+                        let ids = sys.term_bodies(i);
+                        let ids = ids.as_slice();
+                        let n = ids.len();
+                        let (mut a, mut b) = ([Wrench::<f64>::zero(); 3], [Wrench::<f64>::zero(); 3]);
+                        let (mut st0, mut st1) = ([s0[ids[0]]; 3], [s1[ids[0]]; 3]);
+                        for (j, &bi) in ids.iter().enumerate() {
+                            st0[j] = s0[bi];
+                            st1[j] = s1[bi];
+                        }
+                        sys.eval_f64(i, &ctx, &st0[..n], &mut a[..n]);
+                        sys.eval_f64(i, &ctx, &st1[..n], &mut b[..n]);
+                        let jump = (0..n).map(|j| (a[j].f - b[j].f).norm().max((a[j].t - b[j].t).norm())).fold(0.0, f64::max);
+                        if jump > 0.0 {
+                            rows.push((jump, format!("{} term {i}: Δ {jump:.3e} (force {:.3e})", sys.name(), a[0].f.norm())));
+                        }
+                    }
+                }
+                rows.sort_by(|p, q| q.0.total_cmp(&p.0));
+                self.jump_report = Some(rows.into_iter().take(8).map(|r| r.1).collect());
+            }
             return Err(SolveError::NoConvergence { iterations: stats.iterations, last_correction: stats.last_correction });
         }
         // Accept.

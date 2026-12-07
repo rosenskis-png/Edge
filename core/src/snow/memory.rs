@@ -333,6 +333,17 @@ impl Memory {
         }
         let c = self.cell;
         let n = FACET_SAMPLES;
+        // Quick rejection: the new facet lies under one already held, over
+        // the whole cell (each plane of that facet has a plane of the new one
+        // below it at all four corners, so min of the new ≤ min of the old
+        // everywhere). Re-imprints of an unchanged cross-section end here.
+        if let Some(d) = self.detail.get(&(i, j)) {
+            let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(a, b)| (a as f64 * c, b as f64 * c));
+            let below = |q: &[f64; 3], p: &[f64; 3]| corners.iter().all(|&(x, y)| q[0] + q[1] * x + q[2] * y <= p[0] + p[1] * x + p[2] * y + FACET_TOL);
+            if d.facets.iter().any(|f| f.planes.iter().all(|p| planes.iter().any(|q| below(q, p)))) {
+                return;
+            }
+        }
         self.make_detailed(i, j);
         let mut det = self.detail.remove(&(i, j)).expect("detailed");
         let mut list = std::mem::take(&mut det.facets);
@@ -390,15 +401,29 @@ impl Memory {
             if m == 0 {
                 break;
             }
-            let mut least = (0, f64::INFINITY);
-            for a in 0..m {
-                let mut excess = f64::NEG_INFINITY;
-                for s in 0..pts.len() {
-                    let other = (0..m).filter(|&b| b != a).fold(raster[s], |o, b| o.max(vals[b][s]));
-                    excess = excess.max(vals[a][s] - other);
+            // Per sample, the highest and second-highest of the raster
+            // (index m) and the facets: the rest's envelope without facet a
+            // is the second where a is the highest.
+            let mut excess = vec![f64::NEG_INFINITY; m];
+            for s in 0..pts.len() {
+                let (mut top, mut second, mut arg) = (raster[s], f64::NEG_INFINITY, m);
+                for (b, vb) in vals.iter().enumerate() {
+                    let v = vb[s];
+                    if v > top {
+                        (second, top, arg) = (top, v, b);
+                    } else if v > second {
+                        second = v;
+                    }
                 }
-                if excess < least.1 {
-                    least = (a, excess);
+                for (a, e) in excess.iter_mut().enumerate() {
+                    let other = if a == arg { second } else { top };
+                    *e = e.max(vals[a][s] - other);
+                }
+            }
+            let mut least = (0, f64::INFINITY);
+            for (a, &e) in excess.iter().enumerate() {
+                if e < least.1 {
+                    least = (a, e);
                 }
             }
             if least.1 <= FACET_TOL {
@@ -492,6 +517,129 @@ impl Memory {
     /// interior breakpoint records the grid line it lies on, so callers can
     /// move it with the segment ([`GridLine::param`]).
     pub fn breakpoints(&self, xa: f64, ya: f64, xb: f64, yb: f64, out: &mut Vec<Breakpoint>) {
+        out.clear();
+        out.push(Breakpoint { t: 0.0, line: None });
+        if !self.any_tile_in(xa, ya, xb, yb) {
+            out.push(Breakpoint { t: 1.0, line: None });
+            return;
+        }
+        let c = self.cell;
+        let (dx, dy) = (xb - xa, yb - ya);
+        let mut ts = vec![Breakpoint { t: 0.0, line: None }, Breakpoint { t: 1.0, line: None }];
+        for ((la, lb), (a, b)) in [((1.0, 0.0), (xa, xb)), ((0.0, 1.0), (ya, yb)), ((1.0, -1.0), (xa - ya, xb - yb))] {
+            if (b - a).abs() < 1e-15 {
+                continue;
+            }
+            let (lo, hi) = (a.min(b), a.max(b));
+            for k in (lo / c).ceil() as i64..=(hi / c).floor() as i64 {
+                let level = k as f64 * c;
+                let t = (level - a) / (b - a);
+                if t > 1e-12 && t < 1.0 - 1e-12 {
+                    ts.push(Breakpoint { t, line: Some(GridLine { a: la, b: lb, level }) });
+                }
+            }
+        }
+        ts.sort_by(|p, q| p.t.total_cmp(&q.t));
+        // Lines through one point (a grid vertex): keep one; the field is
+        // continuous so any of them locates the kink to first order.
+        ts.dedup_by(|p, q| (p.t - q.t).abs() < 1e-12);
+        // Between consecutive grid crossings the segment stays on one
+        // triangle of one cell. A plain cell is one plane there; in a
+        // detailed cell the field is max(corner plane, facets), whose kinks
+        // along the segment are where two of those planes are equal. Only
+        // changes of the active plane are kept.
+        let same = |q: &[f64; 3], pl: &[f64; 3]| {
+            let tol = 1e-12 * (1.0 + q[0].abs());
+            (q[0] - pl[0]).abs() <= tol && (q[1] - pl[1]).abs() <= 1e-9 * (1.0 + q[1].abs()) && (q[2] - pl[2]).abs() <= 1e-9 * (1.0 + q[2].abs())
+        };
+        let mut prev: Option<[f64; 3]> = None;
+        // Planes as linear functions of t along the segment: (value at
+        // t = 0, slope, plane). Index 0 is the corner plane; `groups` are
+        // the facets' index ranges.
+        let mut lines: Vec<(f64, f64, [f64; 3])> = Vec::new();
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        let mut sub: Vec<(f64, usize, usize)> = Vec::new();
+        for w in ts.windows(2) {
+            let (g0, g1) = (w[0].t, w[1].t);
+            let tm = 0.5 * (g0 + g1);
+            let (xm, ym) = (xa + dx * tm, ya + dy * tm);
+            let cell = self.cell_of(xm, ym);
+            let Some(det) = self.detail.get(&cell) else {
+                let pl = self.raster_plane(xm, ym);
+                if prev.is_some_and(|q| !same(&q, &pl)) {
+                    out.push(w[0]);
+                }
+                prev = Some(pl);
+                continue;
+            };
+            let to_1d = |p: [f64; 3]| (p[0] + p[1] * xa + p[2] * ya, p[1] * dx + p[2] * dy, p);
+            lines.clear();
+            groups.clear();
+            lines.push(to_1d(Self::tri_plane(c, cell.0, cell.1, det.corners, xm, ym)));
+            for f in &det.facets {
+                let s = lines.len();
+                lines.extend(f.planes.iter().map(|&p| to_1d(p)));
+                groups.push((s, lines.len()));
+            }
+            // The active plane at t, chosen exactly as [`Memory::plane`] does.
+            let active = |t: f64| -> [f64; 3] {
+                let (mut best, mut v) = (0, lines[0].0 + lines[0].1 * t);
+                for &(s, e) in &groups {
+                    let (mut k, mut fv) = (s, f64::INFINITY);
+                    for (i, l) in lines.iter().enumerate().take(e).skip(s) {
+                        let u = l.0 + l.1 * t;
+                        if u < fv {
+                            (k, fv) = (i, u);
+                        }
+                    }
+                    if fv > v {
+                        (best, v) = (k, fv);
+                    }
+                }
+                lines[best].2
+            };
+            sub.clear();
+            sub.push((g0, usize::MAX, usize::MAX));
+            for i in 0..lines.len() {
+                for j in i + 1..lines.len() {
+                    let ds = lines[j].1 - lines[i].1;
+                    if ds == 0.0 {
+                        continue;
+                    }
+                    let t = (lines[i].0 - lines[j].0) / ds;
+                    if t > g0 + 1e-12 && t < g1 - 1e-12 {
+                        let (p, q) = (lines[i].2, lines[j].2);
+                        if (p[1] - q[1]).hypot(p[2] - q[2]) >= 1e-12 {
+                            sub.push((t, i, j));
+                        }
+                    }
+                }
+            }
+            sub.sort_by(|p, q| p.0.total_cmp(&q.0));
+            sub.dedup_by(|p, q| (p.0 - q.0).abs() < 1e-12);
+            for k in 0..sub.len() {
+                let t1 = sub.get(k + 1).map_or(g1, |n| n.0);
+                let pl = active(0.5 * (sub[k].0 + t1));
+                if prev.is_some_and(|q| !same(&q, &pl)) {
+                    out.push(if k == 0 {
+                        w[0]
+                    } else {
+                        let (p, q) = (lines[sub[k].1].2, lines[sub[k].2].2);
+                        let (a, b) = (p[1] - q[1], p[2] - q[2]);
+                        let norm = (a * a + b * b).sqrt();
+                        Breakpoint { t: sub[k].0, line: Some(GridLine { a: a / norm, b: b / norm, level: (q[0] - p[0]) / norm }) }
+                    });
+                }
+                prev = Some(pl);
+            }
+        }
+        out.push(Breakpoint { t: 1.0, line: None });
+    }
+
+    /// The original all-pairs version of [`Memory::breakpoints`], kept as
+    /// its reference in tests.
+    #[cfg(test)]
+    pub(crate) fn breakpoints_reference(&self, xa: f64, ya: f64, xb: f64, yb: f64, out: &mut Vec<Breakpoint>) {
         out.clear();
         out.push(Breakpoint { t: 0.0, line: None });
         if !self.any_tile_in(xa, ya, xb, yb) {
@@ -618,6 +766,63 @@ mod tests {
         }
         u.breakpoints(-0.03, -0.02, 0.04, 0.03, &mut bps);
         assert_eq!(bps.len(), 2);
+    }
+
+    #[test]
+    fn breakpoints_match_the_all_pairs_reference() {
+        // Ski-like imprints: compacted raster plus several concave facets
+        // per cell at assorted orientations, crossed by assorted segments.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut m = Memory::new(0.002);
+        for i in -6..6 {
+            for j in -6..6 {
+                m.raise(i, j, 1e-4 * rnd());
+            }
+        }
+        for i in -4..4 {
+            for j in -4..4 {
+                for _ in 0..6 {
+                    let th = rnd() * std::f64::consts::TAU;
+                    let (nx, ny) = (th.cos(), th.sin());
+                    let (x0, y0) = ((i as f64 + rnd()) * 0.002, (j as f64 + rnd()) * 0.002);
+                    let depth = 1e-4 + 4e-4 * rnd();
+                    let planes: Vec<[f64; 3]> = (0..3)
+                        .map(|k| {
+                            let s = [1.2, 0.1, -0.9][k] * (0.5 + rnd());
+                            let off = depth - s * (nx * x0 + ny * y0) + [0.0, 2e-5, 0.0][k];
+                            [off, s * nx, s * ny]
+                        })
+                        .collect();
+                    m.add_facet(i, j, planes);
+                }
+            }
+        }
+        assert!(m.facet_count() > 64);
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let mut kinks = 0;
+        for _ in 0..400 {
+            let (xa, ya) = (-0.009 + 0.018 * rnd(), -0.009 + 0.018 * rnd());
+            let th = rnd() * std::f64::consts::TAU;
+            let l = 0.002 + 0.02 * rnd();
+            let (xb, yb) = (xa + l * th.cos(), ya + l * th.sin());
+            m.breakpoints(xa, ya, xb, yb, &mut a);
+            m.breakpoints_reference(xa, ya, xb, yb, &mut b);
+            assert_eq!(a.len(), b.len(), "segment ({xa}, {ya}) → ({xb}, {yb})");
+            for (p, q) in a.iter().zip(&b) {
+                assert!((p.t - q.t).abs() < 1e-9);
+                if let Some(line) = p.line {
+                    assert!((line.param(xa, ya, xb, yb) - p.t).abs() < 1e-9);
+                }
+            }
+            kinks += a.len();
+        }
+        assert!(kinks > 4000);
     }
 
     #[test]
