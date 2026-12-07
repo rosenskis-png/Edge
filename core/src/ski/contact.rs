@@ -214,7 +214,7 @@ fn end_param<T: Real>(bp: &Breakpoint, kink: Option<(usize, [f64; 3])>, tb: &[([
 }
 
 fn fixed(t: f64) -> Breakpoint {
-    Breakpoint { t, line: None }
+    Breakpoint::fixed(t)
 }
 
 /// Face parameter of a breakpoint for the face (a, b), moving with it.
@@ -414,13 +414,15 @@ struct View<'a> {
 }
 
 impl View<'_> {
-    /// Index of the bridge that sets δ_p at (xr, yr), if any.
-    fn bridge_at(&self, xr: f64, yr: f64) -> Option<usize> {
+    /// The memory's plane at (xr, yr) and the index of the bridge that
+    /// sets δ_p there, if any.
+    fn lookup(&self, xr: f64, yr: f64) -> ([f64; 3], Option<usize>) {
+        let m = self.mem.plane_at(xr, yr);
         if self.sw.bridges.is_empty() {
-            return None;
+            return (m, None);
         }
         let u = self.sw.a * xr + self.sw.b * yr;
-        let mut best = (None, self.mem.at(xr, yr));
+        let mut best = (None, m[0] + m[1] * xr + m[2] * yr);
         for (i, br) in self.sw.bridges.iter().enumerate() {
             let (lo, hi) = (br.u_fixed.min(br.u_moving), br.u_fixed.max(br.u_moving));
             if u > lo && u < hi {
@@ -430,26 +432,25 @@ impl View<'_> {
                 }
             }
         }
-        best.0
+        (m, best.0)
     }
-    fn eval_in<T: Real>(&self, x: T, y: T, xr: f64, yr: f64) -> T {
-        match self.bridge_at(xr, yr) {
-            Some(i) => {
-                let pl = self.sw.bridges[i].plane;
-                x * pl[1] + y * pl[2] + pl[0]
-            }
-            None => self.mem.eval_in(x, y, xr, yr),
+    /// The plane of δ_p in the piece around (xr, yr).
+    fn plane(&self, xr: f64, yr: f64) -> [f64; 3] {
+        match self.lookup(xr, yr) {
+            (_, Some(i)) => self.sw.bridges[i].plane,
+            (m, None) => m,
         }
     }
     fn at(&self, x: f64, y: f64) -> f64 {
-        self.eval_in(x, y, x, y)
+        let p = self.plane(x, y);
+        p[0] + p[1] * x + p[2] * y
     }
     /// δ_p and its gradient at (x, y) in the piece around (xr, yr), with the
     /// bridges' planes `tb` from [`Sweep::planes`].
     fn eval_t<T: Real>(&self, tb: &[([T; 3], T)], x: T, y: T, xr: f64, yr: f64) -> (T, T, T) {
-        let (gx, gy) = self.mem.gradient_at(xr, yr);
-        let (m, gx, gy) = (self.mem.eval_in(x, y, xr, yr), T::cst(gx), T::cst(gy));
-        match self.bridge_at(xr, yr) {
+        let (pm, br) = self.lookup(xr, yr);
+        let (m, gx, gy) = (x * pm[1] + y * pm[2] + pm[0], T::cst(pm[1]), T::cst(pm[2]));
+        match br {
             // Blended in by the sweep's weight (continuous where the bridge
             // meets the memory, so the region test stays exact).
             Some(i) => {
@@ -478,7 +479,8 @@ impl View<'_> {
         for br in &self.sw.bridges {
             let line = GridLine { a: self.sw.a, b: self.sw.b, level: br.u_fixed };
             if let Some(t) = inside(&line, 0.0, 1.0) {
-                extra.push(Breakpoint { t, line: Some(line) });
+                // The band's fixed end: δ_p may jump there.
+                extra.push(Breakpoint { t, line: Some(line), jump: true });
             }
         }
         for w in out.windows(2) {
@@ -491,7 +493,7 @@ impl View<'_> {
                     let line = GridLine { a: a / norm, b: b / norm, level: (m[0] - br.plane[0]) / norm };
                     if let Some(t) = inside(&line, w[0].t, w[1].t) {
                         // δ_p is continuous here: no jump term, so no line.
-                        extra.push(Breakpoint { t, line: None });
+                        extra.push(Breakpoint::fixed(t));
                         kinks.push((t, i, m));
                     }
                 }
@@ -673,17 +675,19 @@ impl SkiContact {
                 let (b0, b1) = (w[0], w[1]);
                 let (s0, s1) = (b0.t, b1.t);
                 let qm = at(0.5 * (s0 + s1));
-                let (xr, yr) = (qm.x, qm.y);
+                // δ_p's plane in this piece, looked up once.
+                let pl = mem.plane(qm.x, qm.y);
+                let dp_at = |q: Vec3| pl[0] + pl[1] * q.x + pl[2] * q.y;
                 let g1 = |s: f64| {
                     let q = at(s);
-                    depth(q) - mem.eval_in(q.x, q.y, xr, yr)
+                    depth(q) - dp_at(q)
                 };
                 // Elastic → virgin boundary δ = δ*(δ_p). (Not k_e(δ−δ_p) − p_v(δ):
                 // on virgin snow that is identically zero along the elastic
                 // ramp, hiding the kink at the crush onset δ_e.)
                 let g2 = |s: f64| {
                     let q = at(s);
-                    depth(q) - pack.crossing(mem.eval_in(q.x, q.y, xr, yr).max(0.0))
+                    depth(q) - pack.crossing(dp_at(q).max(0.0))
                 };
                 // Regime roots (the integrand is continuous across them, so
                 // they stay fixed under differentiation).
@@ -840,13 +844,15 @@ impl SkiContact {
                     first += q * pn;
                 }
             }
-            // Ends on memory lines move with the face. Where δ_p jumps across
-            // such a line (the border of a detailed memory cell), moving it
-            // changes the work by ψ there: −∂/∂x of ∫ψ over a moving range.
-            // Where δ_p is continuous the two pieces' terms cancel.
+            // Ends on lines move with the face. Where δ_p jumps across such
+            // a line (a bridge's fixed end), moving it changes the work by ψ
+            // there: −∂/∂x of ∫ψ over a moving range. Where δ_p is
+            // continuous (every memory line) the two pieces' terms would
+            // cancel; they are left out, as near a face parallel to the line
+            // (dn → 0) their roundoff would not.
             let qm = (va + (vb - va) * ((s0 + s1) * 0.5)).val();
             for (end, s, sgn) in [(&pc.s0, s0, -1.0), (&pc.s1, s1, 1.0)] {
-                let Some(l) = end.line else { continue };
+                let Some(l) = end.line.filter(|_| end.jump) else { continue };
                 let q = va + (vb - va) * s;
                 let dl = snow.terrain.height(q.x, q.y) - q.z;
                 let dp = mem.eval_t(&tb, q.x, q.y, qm.x, qm.y).0;

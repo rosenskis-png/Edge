@@ -48,8 +48,11 @@ pub struct StepStats {
     /// Extra residual evaluations spent in line searches, all iterations.
     pub line_evals: usize,
     /// Iterations whose Newton direction did not descend the step's
-    /// incremental potential (Jacobian not positive definite there), so the
-    /// line search fell back to backtracking on ‖G‖₂.
+    /// incremental potential (Jacobian not positive definite there), so it
+    /// was regularized (Levenberg–Marquardt) until it did.
+    pub regularized: usize,
+    /// Iterations where even that failed, so the line search fell back to
+    /// backtracking on ‖G‖₂.
     pub non_descent: usize,
     pub bdf2: bool,
 }
@@ -283,6 +286,9 @@ impl World {
         let mut g_try = vec![[0.0; 6]; nv];
         let norm2 = |v: &[Vec6]| v.iter().flatten().map(|x| x * x).sum::<f64>().sqrt();
         let norm_inf = |v: &[Vec6]| v.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+        let dot = |a: &[Vec6], b: &[Vec6]| a.iter().zip(b).map(|(x, y)| (0..6).map(|k| x[k] * y[k]).sum::<f64>()).sum::<f64>();
+        let (mut raw, mut lm) = (mat.clone(), mat.clone());
+        let mut d_lm = vec![[0.0; 6]; nv];
         let mut stats = StepStats { bdf2, ..Default::default() };
         let settings = self.newton;
         let x_scale = topo.body_of_var.iter().map(|&b| self.bodies[b].x).fold(1.0f64, |m, x| m.max(x.x.abs()).max(x.y.abs()).max(x.z.abs()));
@@ -299,6 +305,7 @@ impl World {
                 converged = true;
                 break;
             }
+            raw.clone_from(&mat);
             mat.factor(&topo.pattern).map_err(|Singular { var }| {
                 let body = topo.body_of_var[var];
                 SolveError::Singular { body, name: self.bodies[body].name.clone() }
@@ -309,6 +316,9 @@ impl World {
                 }
             }
             mat.solve(&topo.pattern, &mut d);
+            // Converge on the full Newton correction (the distance to the
+            // solution Newton estimates), not the damped step actually taken.
+            let correction = norm_inf(&d);
             // Diagnostic (trace only): the slope of ½‖G‖² along d by finite
             // differences at two scales, relative to the −‖G‖² a consistent
             // Jacobian predicts. ≈1 at both scales: consistent; ≈1 only at
@@ -327,13 +337,51 @@ impl World {
                     probe[slot] = (norm2(&g_try) * norm2(&g_try) - m2) / (2.0 * eps) / -m2;
                 }
             }
+            // A Newton direction that climbs the incremental potential (the
+            // Jacobian is indefinite along it: the snow's δ_p is a max of
+            // planes, so the work has concave kinks where a face rides a
+            // ridge) is regularized, J + λ·|diag J|, until it descends, so
+            // that Φ stays the one merit function. Falling back to ‖G‖ there
+            // instead lets the two merits undo each other's steps (measured:
+            // A → B on Φ, B → A on ‖G‖, forever; 2026-12-07).
+            if dot(&d, &g) >= 0.0 {
+                for k in 0..8 {
+                    let lam = 1e-3 * 10f64.powi(k);
+                    lm.clone_from(&raw);
+                    let mut big = 0.0f64;
+                    for v in 0..nv {
+                        let b = lm.get(&topo.pattern, v, v);
+                        big = (0..6).fold(big, |m, r| m.max(b.m[r][r].abs()));
+                    }
+                    for v in 0..nv {
+                        let mut add = Mat6::ZERO;
+                        let b = *lm.get(&topo.pattern, v, v);
+                        for r in 0..6 {
+                            add.m[r][r] = lam * b.m[r][r].abs().max(1e-9 * big);
+                        }
+                        lm.add(&topo.pattern, v, v, &add);
+                    }
+                    if lm.factor(&topo.pattern).is_err() {
+                        continue;
+                    }
+                    for (di, gi) in d_lm.iter_mut().zip(g.iter()) {
+                        for k in 0..6 {
+                            di[k] = -gi[k];
+                        }
+                    }
+                    lm.solve(&topo.pattern, &mut d_lm);
+                    if dot(&d_lm, &g) < 0.0 {
+                        d.clone_from(&d_lm);
+                        stats.regularized += 1;
+                        break;
+                    }
+                }
+            }
             let alpha = self.line_search(topo, &pred, &u, &d, &g, gh, &ctx, &mut u_try, &mut g_try, &mut stats);
             core::mem::swap(&mut u, &mut u_try);
-            // Converge on the full Newton correction (the distance to the
-            // solution Newton estimates), not the damped step actually taken.
-            stats.last_correction = norm_inf(&d);
+            stats.last_correction = correction;
             stats.residual = norm_inf(&g_try);
-            let trace_row = [r0, alpha, stats.residual, norm_inf(&d), probe[0], probe[1]];
+            let trace_row = [r0, alpha, stats.residual, correction, probe[0], probe[1]];
             if let Some(t) = self.newton_trace.as_mut() {
                 t.push(trace_row);
             }
@@ -448,14 +496,14 @@ impl World {
         assemble_forces(&self.systems, topo, states, gh, 1.0, -gh, ctx, g, mat);
     }
 
-    /// The residual alone, in f64 (line search).
     /// Step length along the Newton direction d.
     ///
     /// For the conservative forces, the step equation is the stationarity
     /// of an incremental potential: G = ∇ᵤΦ with
     /// Φ(u) = ½(u − û)ᵀM(u − û) + E(x(u)). The slope of Φ along d is then
     /// s(α) = d·G(u + αd), computed from residuals alone. The line search
-    /// takes the full step if Φ still descends at α = 1, and otherwise finds
+    /// takes the full step if Φ still descends at α = 1 (or barely
+    /// overshoots while ‖G‖ falls), and otherwise finds
     /// the minimiser of Φ along d (zero of s, Illinois on a sign bracket) to
     /// |s| ≤ C2·|s(0)| (strong Wolfe). This is the right globalisation for
     /// stiff contact: Φ is convex and C¹ through contact onset and the
@@ -497,7 +545,11 @@ impl World {
         eval(1.0, u_try, g_try);
         if s0 < 0.0 {
             let s1 = dot(d, g_try);
-            if s1 <= C2 * -s0 {
+            // Full step if Φ still descends there, or overshoots its minimum
+            // along d only slightly and ‖G‖ falls too. The curvature test
+            // alone admits A → B → A cycles across a kink of G, each step
+            // overshooting (measured: settle on hard snow, 2026-12-07).
+            if s1 <= 0.0 || (s1 <= C2 * -s0 && norm2(g_try) < norm2(g)) {
                 return 1.0;
             }
             // Bracket [a, b] with s(a) < 0 < s(b).

@@ -13,9 +13,19 @@
 //! *detailed* (decision 0003): it keeps its own corner values, frozen when it
 //! became detailed, plus *facets*, the exact imprints of the cross-sections
 //! committed over it since. Its field is max(own corners' interpolant,
-//! facets): piecewise linear with kinks on world-fixed lines. Across the
-//! border of a detailed cell the field may jump; contact integration moves
-//! breakpoints on cell borders with the face, so that is accounted for.
+//! facets): piecewise linear with kinks on world-fixed lines.
+//!
+//! Neighbouring cells need not agree on their shared border (a facet's
+//! groove sits above the neighbour's node chord; frozen corners lag the live
+//! nodes). A jump there makes the contact work discontinuous in the ski's
+//! pose wherever a face lies along the border, which Newton cannot solve.
+//! So each cell's field also reaches into its neighbours as a *halo*: its
+//! own field on the side (or corner) facing them, tapered by HALO_SLOPE per
+//! metre of L∞ distance; a detailed cell gets the live raster's halo from
+//! its plain neighbours likewise. The field is the max of a cell's own terms
+//! and the halos reaching it: continuous everywhere, and equal to the cell's
+//! own field except in a band of width (disagreement)/HALO_SLOPE along a
+//! border where the neighbour's side is higher.
 
 use crate::math::Real;
 use std::collections::BTreeMap;
@@ -28,6 +38,15 @@ const FACETS_PER_CELL: usize = 4;
 const FACET_SAMPLES: usize = 9;
 /// A facet no more than this above the rest of the field is dropped (m).
 const FACET_TOL: f64 = 1e-9;
+/// Taper of a cell's halo into its neighbours, dδ_p per unit L∞ distance
+/// (decision 0003, 2026-12-07 e). Assumption: steep enough that the band it
+/// smooths is narrow (1 µm per 50 µm of disagreement) and that a halo falls
+/// below the field within one cell (disagreements under HALO_SLOPE·cell =
+/// 0.1 m at 2 mm); it only rounds walls steeper than 88.9° at borders.
+const HALO_SLOPE: f64 = 50.0;
+/// A halo no more than this above a cell's own field over a breakpoint
+/// interval (m) is left out there: roundoff where the two agree.
+const HALO_TOL: f64 = 1e-12;
 /// Slope difference below which two facets count as the same cross-section
 /// in the same orientation, candidates for merging into one sweep.
 const FACET_SLOPE_TOL: f64 = 1e-6;
@@ -45,6 +64,30 @@ pub struct Memory {
 struct Detail {
     corners: [f64; 4],
     facets: Vec<Facet>,
+    /// An upper bound of its own field over the cell (for skipping halos).
+    top: f64,
+}
+
+impl Detail {
+    /// Sets `top`: the highest corner, or the highest facet bound (each
+    /// facet lies under every one of its planes, whose max over the cell is
+    /// at a corner).
+    fn set_top(&mut self, i: i64, j: i64, c: f64) {
+        let pts = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(a, b)| (a as f64 * c, b as f64 * c));
+        let corner_max = |p: &[f64; 3]| pts.iter().map(|&(x, y)| p[0] + p[1] * x + p[2] * y).fold(f64::NEG_INFINITY, f64::max);
+        self.top = self.corners.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        for f in &self.facets {
+            self.top = self.top.max(f.planes.iter().map(corner_max).fold(f64::INFINITY, f64::min));
+        }
+    }
+}
+
+/// Where the field's terms are wanted, for skipping halos that cannot win
+/// there.
+#[derive(Clone, Copy)]
+enum Near {
+    Point(f64, f64),
+    Segment(f64, f64, f64, f64),
 }
 
 /// The plastic sinkage one committed ski cross-section left over one cell:
@@ -182,12 +225,85 @@ impl GridLine {
     }
 }
 
-/// A breakpoint along a segment: its parameter, and the grid line it lies
-/// on (`None` for the segment's ends).
+/// A breakpoint along a segment: its parameter, the line it lies on
+/// (`None` for the segment's ends), and whether δ_p may jump across it.
+/// The memory's own field is continuous, so its breakpoints never jump.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Breakpoint {
     pub t: f64,
     pub line: Option<GridLine>,
+    pub jump: bool,
+}
+
+impl Breakpoint {
+    /// A breakpoint fixed in the segment's parameter (an end).
+    pub fn fixed(t: f64) -> Self {
+        Breakpoint { t, line: None, jump: false }
+    }
+    /// A breakpoint on a line across which δ_p is continuous.
+    pub fn on(t: f64, line: GridLine) -> Self {
+        Breakpoint { t, line: Some(line), jump: false }
+    }
+}
+
+/// The field around one cell as groups of planes: a group's value is the
+/// min of its planes, the field the max over groups (the first wins ties).
+/// The cell's own groups come first.
+#[derive(Default)]
+struct Terms {
+    planes: Vec<[f64; 3]>,
+    groups: Vec<(usize, usize)>,
+    own: usize,
+}
+
+impl Terms {
+    fn clear(&mut self) {
+        self.planes.clear();
+        self.groups.clear();
+        self.own = 0;
+    }
+    fn push(&mut self, planes: impl IntoIterator<Item = [f64; 3]>) {
+        let s = self.planes.len();
+        self.planes.extend(planes);
+        if self.planes.len() > s {
+            self.groups.push((s, self.planes.len()));
+        }
+    }
+    /// A halo group: `planes` less HALO_SLOPE times the distance, which is
+    /// `dist.0`, or the max of it and `dist.1`.
+    fn push_halo(&mut self, planes: impl Iterator<Item = [f64; 3]>, dist: ([f64; 3], Option<[f64; 3]>)) {
+        let k = HALO_SLOPE;
+        let taper = |q: [f64; 3], e: [f64; 3]| [q[0] - k * e[0], q[1] - k * e[1], q[2] - k * e[2]];
+        let s = self.planes.len();
+        for q in planes {
+            self.planes.push(taper(q, dist.0));
+            if let Some(e) = dist.1 {
+                self.planes.push(taper(q, e));
+            }
+        }
+        self.groups.push((s, self.planes.len()));
+    }
+    /// The active plane at (x, y).
+    fn active(&self, x: f64, y: f64) -> [f64; 3] {
+        let mut best = ([0.0; 3], f64::NEG_INFINITY);
+        for &(s, e) in &self.groups {
+            let (mut p, mut v) = (self.planes[s], f64::INFINITY);
+            for q in &self.planes[s..e] {
+                let w = q[0] + q[1] * x + q[2] * y;
+                if w < v {
+                    (p, v) = (*q, w);
+                }
+            }
+            if v > best.1 {
+                best = (p, v);
+            }
+        }
+        best.0
+    }
+}
+
+thread_local! {
+    static TERMS: std::cell::RefCell<Terms> = std::cell::RefCell::new(Terms::default());
 }
 
 impl Memory {
@@ -253,7 +369,9 @@ impl Memory {
     pub fn make_detailed(&mut self, i: i64, j: i64) {
         if !self.detail.contains_key(&(i, j)) {
             let corners = [self.node(i, j), self.node(i + 1, j), self.node(i, j + 1), self.node(i + 1, j + 1)];
-            self.detail.insert((i, j), Detail { corners, facets: Vec::new() });
+            let mut d = Detail { corners, facets: Vec::new(), top: 0.0 };
+            d.set_top(i, j, self.cell);
+            self.detail.insert((i, j), d);
         }
     }
     /// Detailed cells within the box spanned by two points (and one cell
@@ -271,18 +389,17 @@ impl Memory {
         out
     }
 
-    /// δ_p at a point, by linear interpolation on the triangle containing
-    /// the reference point (xr, yr). The field is continuous, so the choice
-    /// only matters for derivatives; pass a point strictly inside the piece
-    /// (from [`Memory::breakpoints`]) being integrated so that derivatives
-    /// follow that piece's plane.
+    /// δ_p at a point, on the plane of the field active at the reference
+    /// point (xr, yr). The field is continuous, so the choice only matters
+    /// for derivatives; pass a point strictly inside the piece (from
+    /// [`Memory::breakpoints`]) being integrated so that derivatives follow
+    /// that piece's plane.
     pub fn eval_in<T: Real>(&self, x: T, y: T, xr: f64, yr: f64) -> T {
-        if self.detail.contains_key(&self.cell_of(xr, yr)) {
-            let p = self.plane(xr, yr);
+        let (i, j) = self.cell_of(xr, yr);
+        if let Some(p) = self.plane_near(i, j, xr, yr) {
             return x * p[1] + y * p[2] + p[0];
         }
         let c = self.cell;
-        let (i, j) = ((xr / c).floor() as i64, (yr / c).floor() as i64);
         let fx = x / c - i as f64;
         let fy = y / c - j as f64;
         let v00 = self.node(i, j);
@@ -301,23 +418,155 @@ impl Memory {
         self.eval_in(x, y, x, y)
     }
 
-    /// The plane of the field active at (xr, yr): the raster triangle's or
-    /// a facet's, whichever is highest there.
+    /// The plane of the field active at (xr, yr): the highest of the cell's
+    /// own terms (raster triangle, facets) and the halos reaching it.
     pub fn plane_at(&self, xr: f64, yr: f64) -> [f64; 3] {
         self.plane(xr, yr)
     }
     fn plane(&self, xr: f64, yr: f64) -> [f64; 3] {
-        let mut best = self.raster_plane(xr, yr);
-        if let Some(d) = self.detail.get(&self.cell_of(xr, yr)) {
-            let mut v = best[0] + best[1] * xr + best[2] * yr;
-            for f in &d.facets {
-                let (p, w) = f.active(xr, yr);
-                if w > v {
-                    (best, v) = (p, w);
+        let (i, j) = self.cell_of(xr, yr);
+        self.plane_near(i, j, xr, yr).unwrap_or_else(|| Self::tri_plane(self.cell, i, j, self.nodes(i, j), xr, yr))
+    }
+    /// As [`Memory::plane`] where a detailed cell is within one cell of
+    /// (i, j), `None` where the field is the plain raster.
+    fn plane_near(&self, i: i64, j: i64, xr: f64, yr: f64) -> Option<[f64; 3]> {
+        if self.detail.is_empty() {
+            return None;
+        }
+        let nb = self.around(i, j);
+        if nb.iter().all(Option::is_none) {
+            return None;
+        }
+        Some(TERMS.with(|t| {
+            let mut t = t.borrow_mut();
+            self.terms(i, j, &nb, xr, yr, Near::Point(xr, yr), &mut t);
+            t.active(xr, yr)
+        }))
+    }
+    fn nodes(&self, i: i64, j: i64) -> [f64; 4] {
+        [self.node(i, j), self.node(i + 1, j), self.node(i, j + 1), self.node(i + 1, j + 1)]
+    }
+    /// The detail of the 3×3 cells around (i, j), at (di + 1) + 3·(dj + 1).
+    fn around(&self, i: i64, j: i64) -> [Option<&Detail>; 9] {
+        let mut out = [None; 9];
+        if !self.detail.is_empty() {
+            for di in -1..=1 {
+                for (&(ci, cj), d) in self.detail.range((i + di, j - 1)..=(i + di, j + 1)) {
+                    out[(ci - i + 1) as usize + 3 * (cj - j + 1) as usize] = Some(d);
                 }
             }
         }
-        best
+        out
+    }
+    /// The field's groups for points of cell (i, j) on the same side of its
+    /// diagonal as (xr, yr), given `nb` = [`Memory::around`]`(i, j)`.
+    ///
+    /// Own groups: the raster triangle (live nodes in a plain cell, frozen
+    /// corners in a detailed one) and a detailed cell's facets. Then the
+    /// halos: each detailed neighbour's own terms on its side or corner
+    /// facing this cell (its planes with the clamped coordinate fixed), and
+    /// in a detailed cell the live raster from each plain neighbour, less
+    /// HALO_SLOPE times the L∞ distance from that neighbour. Each halo meets
+    /// its source's own field on their shared border, so the max over all
+    /// is continuous; one cell on it is HALO_SLOPE·cell below its source
+    /// and is no longer included (assumed below the field by then).
+    fn terms(&self, i: i64, j: i64, nb: &[Option<&Detail>; 9], xr: f64, yr: f64, near: Near, t: &mut Terms) {
+        t.clear();
+        let c = self.cell;
+        let (x0, y0) = (i as f64 * c, j as f64 * c);
+        let (x1, y1) = (x0 + c, y0 + c);
+        let lower = (xr / c - i as f64) >= (yr / c - j as f64);
+        let pts = match near {
+            Near::Point(x, y) => [(x, y), (x, y)],
+            Near::Segment(xa, ya, xb, yb) => [(xa, ya), (xb, yb)],
+        };
+        let needs_live = nb[4].is_none() || nb.iter().enumerate().any(|(n, d)| n != 4 && d.is_none());
+        let live = if needs_live { Self::tri_plane(c, i, j, self.nodes(i, j), xr, yr) } else { [0.0; 3] };
+        match nb[4] {
+            Some(d) => {
+                t.push([Self::tri_plane(c, i, j, d.corners, xr, yr)]);
+                for f in &d.facets {
+                    t.push(f.planes.iter().copied());
+                }
+            }
+            None => t.push([live]),
+        }
+        t.own = t.groups.len();
+        // The own field's least value over `near` (each own group is
+        // concave, so least at an end): a halo whose bound is no higher
+        // cannot win anywhere there.
+        let val = |p: &[f64; 3], (x, y): (f64, f64)| p[0] + p[1] * x + p[2] * y;
+        let floor = t.groups.iter().map(|&(s, e)| pts.iter().map(|&q| t.planes[s..e].iter().map(|p| val(p, q)).fold(f64::INFINITY, f64::min)).fold(f64::INFINITY, f64::min)).fold(f64::NEG_INFINITY, f64::max);
+        let live_top = pts.iter().map(|&q| val(&live, q)).fold(f64::NEG_INFINITY, f64::max);
+        for (n, d) in nb.iter().enumerate() {
+            if n == 4 || (d.is_none() && nb[4].is_none()) {
+                continue;
+            }
+            let (di, dj) = (n as i64 % 3 - 1, n as i64 / 3 - 1);
+            // L∞ distance from the neighbour: one line, or the max of two.
+            // Their kink is this cell's diagonal for the (−1, −1) and (1, 1)
+            // neighbours (resolved by side) and its anti-diagonal otherwise
+            // (kept: the halo is then the min over both).
+            let ex = match di {
+                -1 => Some([-x0, 1.0, 0.0]),
+                1 => Some([x1, -1.0, 0.0]),
+                _ => None,
+            };
+            let ey = match dj {
+                -1 => Some([-y0, 0.0, 1.0]),
+                1 => Some([y1, 0.0, -1.0]),
+                _ => None,
+            };
+            // Least distance over `near`: each component is linear there.
+            let lo = |e: Option<[f64; 3]>| e.map_or(0.0, |e| pts.iter().map(|&q| val(&e, q)).fold(f64::INFINITY, f64::min));
+            let dist_lo = lo(ex).max(lo(ey));
+            let top = d.map_or(live_top, |d| d.top);
+            if top - HALO_SLOPE * dist_lo <= floor {
+                continue;
+            }
+            let dist = match (ex, ey) {
+                (Some(a), None) => (a, None),
+                (None, Some(b)) => (b, None),
+                (Some(a), Some(b)) if di == dj => (if (di == -1) == lower { a } else { b }, None),
+                (Some(a), Some(b)) => (a, Some(b)),
+                (None, None) => unreachable!("the cell itself is skipped"),
+            };
+            match d {
+                Some(d) => {
+                    let cx = match di {
+                        -1 => Some(x0),
+                        1 => Some(x1),
+                        _ => None,
+                    };
+                    let cy = match dj {
+                        -1 => Some(y0),
+                        1 => Some(y1),
+                        _ => None,
+                    };
+                    let clamp = |p: &[f64; 3]| {
+                        let mut q = *p;
+                        if let Some(v) = cx {
+                            q[0] += p[1] * v;
+                            q[1] = 0.0;
+                        }
+                        if let Some(v) = cy {
+                            q[0] += p[2] * v;
+                            q[2] = 0.0;
+                        }
+                        q
+                    };
+                    // The neighbour's triangle on that side: the one holding
+                    // the side's midpoint (or the corner).
+                    let (px, py) = (cx.unwrap_or(x0 + 0.5 * c), cy.unwrap_or(y0 + 0.5 * c));
+                    let tri = Self::tri_plane(c, i + di, j + dj, d.corners, px, py);
+                    t.push_halo(std::iter::once(clamp(&tri)), dist);
+                    for f in &d.facets {
+                        t.push_halo(f.planes.iter().map(clamp), dist);
+                    }
+                }
+                None => t.push_halo(std::iter::once(live), dist),
+            }
+        }
     }
 
     /// Records the plastic profile one committed cross-section left over
@@ -442,6 +691,7 @@ impl Memory {
             }
         }
         det.facets = list;
+        det.set_top(i, j, c);
         self.detail.insert((i, j), det);
     }
 
@@ -484,14 +734,6 @@ impl Memory {
 
     /// Plane of the raster triangle containing (xr, yr): δ_p = v + gx·x + gy·y,
     /// from the cell's own corners if it is detailed, else from the nodes.
-    fn raster_plane(&self, xr: f64, yr: f64) -> [f64; 3] {
-        let (i, j) = self.cell_of(xr, yr);
-        let v = match self.detail.get(&(i, j)) {
-            Some(d) => d.corners,
-            None => [self.node(i, j), self.node(i + 1, j), self.node(i, j + 1), self.node(i + 1, j + 1)],
-        };
-        Self::tri_plane(self.cell, i, j, v, xr, yr)
-    }
     /// Plane of the triangle of cell (i, j) containing (xr, yr), from its
     /// corner values [v00, v10, v01, v11]; the cell is split along its
     /// (i,j)–(i+1,j+1) diagonal.
@@ -509,23 +751,31 @@ impl Memory {
 
     /// Breakpoints 0 = t₀ < t₁ < … < t_n = 1 splitting the segment
     /// (xa, ya) → (xb, yb) into pieces on each of which δ_p is one plane:
-    /// crossings of grid lines and cell diagonals, with neighbouring pieces
-    /// on the same plane merged. Appends to `out` (cleared first).
+    /// crossings of grid lines and cell diagonals, and where the active
+    /// term changes within a cell, with neighbouring pieces on the same
+    /// plane merged. Appends to `out` (cleared first).
     ///
     /// ∇δ_p jumps across a breakpoint, so integrals of quantities involving
     /// it change at second order as the segment moves over the grid: each
-    /// interior breakpoint records the grid line it lies on, so callers can
-    /// move it with the segment ([`GridLine::param`]).
+    /// interior breakpoint records the line it lies on, so callers can move
+    /// it with the segment ([`GridLine::param`]).
     pub fn breakpoints(&self, xa: f64, ya: f64, xb: f64, yb: f64, out: &mut Vec<Breakpoint>) {
+        self.breakpoints_with(xa, ya, xb, yb, true, out);
+    }
+
+    /// [`Memory::breakpoints`]; with `reject`, halos that cannot rise above
+    /// a cell's own field over an interval are left out of it (an exact
+    /// shortcut, up to HALO_TOL).
+    fn breakpoints_with(&self, xa: f64, ya: f64, xb: f64, yb: f64, reject: bool, out: &mut Vec<Breakpoint>) {
         out.clear();
-        out.push(Breakpoint { t: 0.0, line: None });
+        out.push(Breakpoint::fixed(0.0));
         if !self.any_tile_in(xa, ya, xb, yb) {
-            out.push(Breakpoint { t: 1.0, line: None });
+            out.push(Breakpoint::fixed(1.0));
             return;
         }
         let c = self.cell;
         let (dx, dy) = (xb - xa, yb - ya);
-        let mut ts = vec![Breakpoint { t: 0.0, line: None }, Breakpoint { t: 1.0, line: None }];
+        let mut ts = vec![Breakpoint::fixed(0.0), Breakpoint::fixed(1.0)];
         for ((la, lb), (a, b)) in [((1.0, 0.0), (xa, xb)), ((0.0, 1.0), (ya, yb)), ((1.0, -1.0), (xa - ya, xb - yb))] {
             if (b - a).abs() < 1e-15 {
                 continue;
@@ -535,7 +785,7 @@ impl Memory {
                 let level = k as f64 * c;
                 let t = (level - a) / (b - a);
                 if t > 1e-12 && t < 1.0 - 1e-12 {
-                    ts.push(Breakpoint { t, line: Some(GridLine { a: la, b: lb, level }) });
+                    ts.push(Breakpoint::on(t, GridLine { a: la, b: lb, level }));
                 }
             }
         }
@@ -544,46 +794,78 @@ impl Memory {
         // continuous so any of them locates the kink to first order.
         ts.dedup_by(|p, q| (p.t - q.t).abs() < 1e-12);
         // Between consecutive grid crossings the segment stays on one
-        // triangle of one cell. A plain cell is one plane there; in a
-        // detailed cell the field is max(corner plane, facets), whose kinks
-        // along the segment are where two of those planes are equal. Only
-        // changes of the active plane are kept.
+        // triangle of one cell. A plain cell away from detailed ones is one
+        // plane there; otherwise the field is the max of the terms' groups
+        // (each the min of its planes), whose kinks along the segment are
+        // where two planes are equal. Only changes of the active plane are
+        // kept.
         let same = |q: &[f64; 3], pl: &[f64; 3]| {
             let tol = 1e-12 * (1.0 + q[0].abs());
             (q[0] - pl[0]).abs() <= tol && (q[1] - pl[1]).abs() <= 1e-9 * (1.0 + q[1].abs()) && (q[2] - pl[2]).abs() <= 1e-9 * (1.0 + q[2].abs())
         };
         let mut prev: Option<[f64; 3]> = None;
+        let mut terms = Terms::default();
         // Planes as linear functions of t along the segment: (value at
-        // t = 0, slope, plane). Index 0 is the corner plane; `groups` are
-        // the facets' index ranges.
+        // t = 0, slope, plane), in groups as in `terms`.
         let mut lines: Vec<(f64, f64, [f64; 3])> = Vec::new();
         let mut groups: Vec<(usize, usize)> = Vec::new();
+        let mut own_ends: Vec<(f64, f64)> = Vec::new();
         let mut sub: Vec<(f64, usize, usize)> = Vec::new();
+        let mut near: Option<((i64, i64), [Option<&Detail>; 9])> = None;
         for w in ts.windows(2) {
             let (g0, g1) = (w[0].t, w[1].t);
             let tm = 0.5 * (g0 + g1);
             let (xm, ym) = (xa + dx * tm, ya + dy * tm);
             let cell = self.cell_of(xm, ym);
-            let Some(det) = self.detail.get(&cell) else {
-                let pl = self.raster_plane(xm, ym);
+            let nb = match near {
+                Some((k, nb)) if k == cell => nb,
+                _ => {
+                    let nb = self.around(cell.0, cell.1);
+                    near = Some((cell, nb));
+                    nb
+                }
+            };
+            let single = |pl: [f64; 3], prev: &mut Option<[f64; 3]>, out: &mut Vec<Breakpoint>| {
                 if prev.is_some_and(|q| !same(&q, &pl)) {
                     out.push(w[0]);
                 }
-                prev = Some(pl);
-                continue;
+                *prev = Some(pl);
             };
+            if nb.iter().all(Option::is_none) {
+                single(Self::tri_plane(c, cell.0, cell.1, self.nodes(cell.0, cell.1), xm, ym), &mut prev, out);
+                continue;
+            }
+            let (xg0, yg0, xg1, yg1) = (xa + dx * g0, ya + dy * g0, xa + dx * g1, ya + dy * g1);
+            self.terms(cell.0, cell.1, &nb, xm, ym, Near::Segment(xg0, yg0, xg1, yg1), &mut terms);
             let to_1d = |p: [f64; 3]| (p[0] + p[1] * xa + p[2] * ya, p[1] * dx + p[2] * dy, p);
+            let at = |ls: &[(f64, f64, [f64; 3])], t: f64| ls.iter().map(|l| l.0 + l.1 * t).fold(f64::INFINITY, f64::min);
             lines.clear();
             groups.clear();
-            lines.push(to_1d(Self::tri_plane(c, cell.0, cell.1, det.corners, xm, ym)));
-            for f in &det.facets {
-                let s = lines.len();
-                lines.extend(f.planes.iter().map(|&p| to_1d(p)));
-                groups.push((s, lines.len()));
+            own_ends.clear();
+            for (gi, &(s, e)) in terms.groups.iter().enumerate() {
+                let st = lines.len();
+                lines.extend(terms.planes[s..e].iter().map(|&p| to_1d(p)));
+                if gi < terms.own {
+                    own_ends.push((at(&lines[st..], g0), at(&lines[st..], g1)));
+                } else if reject {
+                    // A halo none of whose planes rises above some own
+                    // group's chord (which that concave group lies on or
+                    // above) at either end stays below the field throughout.
+                    let below = lines[st..].iter().any(|l| own_ends.iter().any(|&(v0, v1)| l.0 + l.1 * g0 <= v0 + HALO_TOL && l.0 + l.1 * g1 <= v1 + HALO_TOL));
+                    if below {
+                        lines.truncate(st);
+                        continue;
+                    }
+                }
+                groups.push((st, lines.len()));
             }
-            // The active plane at t, chosen exactly as [`Memory::plane`] does.
+            if lines.len() == 1 {
+                single(lines[0].2, &mut prev, out);
+                continue;
+            }
+            // The active plane at t, chosen as [`Terms::active`] does.
             let active = |t: f64| -> [f64; 3] {
-                let (mut best, mut v) = (0, lines[0].0 + lines[0].1 * t);
+                let (mut best, mut v) = (0, f64::NEG_INFINITY);
                 for &(s, e) in &groups {
                     let (mut k, mut fv) = (s, f64::INFINITY);
                     for (i, l) in lines.iter().enumerate().take(e).skip(s) {
@@ -627,82 +909,13 @@ impl Memory {
                         let (p, q) = (lines[sub[k].1].2, lines[sub[k].2].2);
                         let (a, b) = (p[1] - q[1], p[2] - q[2]);
                         let norm = (a * a + b * b).sqrt();
-                        Breakpoint { t: sub[k].0, line: Some(GridLine { a: a / norm, b: b / norm, level: (q[0] - p[0]) / norm }) }
+                        Breakpoint::on(sub[k].0, GridLine { a: a / norm, b: b / norm, level: (q[0] - p[0]) / norm })
                     });
                 }
                 prev = Some(pl);
             }
         }
-        out.push(Breakpoint { t: 1.0, line: None });
-    }
-
-    /// The original all-pairs version of [`Memory::breakpoints`], kept as
-    /// its reference in tests.
-    #[cfg(test)]
-    pub(crate) fn breakpoints_reference(&self, xa: f64, ya: f64, xb: f64, yb: f64, out: &mut Vec<Breakpoint>) {
-        out.clear();
-        out.push(Breakpoint { t: 0.0, line: None });
-        if !self.any_tile_in(xa, ya, xb, yb) {
-            out.push(Breakpoint { t: 1.0, line: None });
-            return;
-        }
-        let c = self.cell;
-        let mut ts = vec![Breakpoint { t: 0.0, line: None }, Breakpoint { t: 1.0, line: None }];
-        for ((la, lb), (a, b)) in [((1.0, 0.0), (xa, xb)), ((0.0, 1.0), (ya, yb)), ((1.0, -1.0), (xa - ya, xb - yb))] {
-            if (b - a).abs() < 1e-15 {
-                continue;
-            }
-            let (lo, hi) = (a.min(b), a.max(b));
-            for k in (lo / c).ceil() as i64..=(hi / c).floor() as i64 {
-                let level = k as f64 * c;
-                let t = (level - a) / (b - a);
-                if t > 1e-12 && t < 1.0 - 1e-12 {
-                    ts.push(Breakpoint { t, line: Some(GridLine { a: la, b: lb, level }) });
-                }
-            }
-        }
-        // In facet cells, every line where two candidate planes are equal;
-        // the merge below keeps only those where the active plane changes.
-        for (ci, cj) in self.detailed_cells_in(xa, ya, xb, yb) {
-            let (x0, y0) = (ci as f64 * c, cj as f64 * c);
-            let mut planes = vec![self.raster_plane(x0 + 0.75 * c, y0 + 0.25 * c), self.raster_plane(x0 + 0.25 * c, y0 + 0.75 * c)];
-            for f in &self.detail[&(ci, cj)].facets {
-                planes.extend_from_slice(&f.planes);
-            }
-            for (k, p) in planes.iter().enumerate() {
-                for q in &planes[k + 1..] {
-                    let (a, b) = (p[1] - q[1], p[2] - q[2]);
-                    let norm = (a * a + b * b).sqrt();
-                    if norm < 1e-12 {
-                        continue;
-                    }
-                    let line = GridLine { a: a / norm, b: b / norm, level: (q[0] - p[0]) / norm };
-                    let t = line.param(xa, ya, xb, yb);
-                    if t.is_finite() && t > 1e-12 && t < 1.0 - 1e-12 && self.cell_of(xa + (xb - xa) * t, ya + (yb - ya) * t) == (ci, cj) {
-                        ts.push(Breakpoint { t, line: Some(line) });
-                    }
-                }
-            }
-        }
-        ts.sort_by(|p, q| p.t.total_cmp(&q.t));
-        // Lines through one point (a grid vertex): keep one; the field is
-        // continuous so any of them locates the kink to first order.
-        ts.dedup_by(|p, q| (p.t - q.t).abs() < 1e-12);
-        let mut prev: Option<[f64; 3]> = None;
-        for w in ts.windows(2) {
-            let tm = 0.5 * (w[0].t + w[1].t);
-            let pl = self.plane(xa + (xb - xa) * tm, ya + (yb - ya) * tm);
-            if let Some(q) = prev {
-                let tol = 1e-12 * (1.0 + q[0].abs());
-                let same = (q[0] - pl[0]).abs() <= tol && (q[1] - pl[1]).abs() <= 1e-9 * (1.0 + q[1].abs()) && (q[2] - pl[2]).abs() <= 1e-9 * (1.0 + q[2].abs());
-                if same {
-                    continue;
-                }
-                out.push(w[0]);
-            }
-            prev = Some(pl);
-        }
-        out.push(Breakpoint { t: 1.0, line: None });
+        out.push(Breakpoint::fixed(1.0));
     }
 }
 
@@ -769,7 +982,7 @@ mod tests {
     }
 
     #[test]
-    fn breakpoints_match_the_all_pairs_reference() {
+    fn breakpoints_match_the_unrejected_reference() {
         // Ski-like imprints: compacted raster plus several concave facets
         // per cell at assorted orientations, crossed by assorted segments.
         let mut seed = 0x2545_f491_4f6c_dd1du64;
@@ -812,8 +1025,17 @@ mod tests {
             let l = 0.002 + 0.02 * rnd();
             let (xb, yb) = (xa + l * th.cos(), ya + l * th.sin());
             m.breakpoints(xa, ya, xb, yb, &mut a);
-            m.breakpoints_reference(xa, ya, xb, yb, &mut b);
+            m.breakpoints_with(xa, ya, xb, yb, false, &mut b);
             assert_eq!(a.len(), b.len(), "segment ({xa}, {ya}) → ({xb}, {yb})");
+            // Each piece is one plane: the one the field has at its middle.
+            let pt = |t: f64| (xa + (xb - xa) * t, ya + (yb - ya) * t);
+            for w in a.windows(2) {
+                let (xr, yr) = pt(0.5 * (w[0].t + w[1].t));
+                for f in [0.05, 0.3, 0.7, 0.95] {
+                    let (x, y) = pt(w[0].t + (w[1].t - w[0].t) * f);
+                    assert!((m.at(x, y) - m.eval_in(x, y, xr, yr)).abs() < 1e-12, "piece {w:?} of ({xa}, {ya}) → ({xb}, {yb})");
+                }
+            }
             for (p, q) in a.iter().zip(&b) {
                 assert!((p.t - q.t).abs() < 1e-9);
                 if let Some(line) = p.line {
@@ -823,6 +1045,74 @@ mod tests {
             kinks += a.len();
         }
         assert!(kinks > 4000);
+    }
+
+    /// A memory where neighbouring cells disagree on their borders: random
+    /// raster, and concave facets that rise above it, at assorted
+    /// orientations, in most cells of a patch.
+    fn disagreeing_memory() -> Memory {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut m = Memory::new(0.002);
+        for i in -6..6 {
+            for j in -6..6 {
+                m.raise(i, j, 1e-4 * rnd());
+            }
+        }
+        for i in -4..4 {
+            for j in -4..4 {
+                if rnd() < 0.25 {
+                    continue;
+                }
+                for _ in 0..3 {
+                    let th = rnd() * std::f64::consts::TAU;
+                    let (nx, ny) = (th.cos(), th.sin());
+                    let (x0, y0) = ((i as f64 + rnd()) * 0.002, (j as f64 + rnd()) * 0.002);
+                    let depth = 1e-4 + 4e-4 * rnd();
+                    let planes: Vec<[f64; 3]> = [1.5, 0.05, -1.1].iter().map(|&s0| {
+                        let s = s0 * (0.5 + rnd());
+                        [depth - s * (nx * x0 + ny * y0), s * nx, s * ny]
+                    }).collect();
+                    m.add_facet(i, j, planes);
+                }
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn the_field_is_continuous_across_cell_borders() {
+        let m = disagreeing_memory();
+        // The cells' own fields alone jump on their borders.
+        let own = |x: f64, y: f64| {
+            let (i, j) = m.cell_of(x, y);
+            let nb = m.around(i, j);
+            let mut t = Terms::default();
+            m.terms(i, j, &nb, x, y, Near::Point(x, y), &mut t);
+            t.groups.truncate(t.own);
+            let p = t.active(x, y);
+            p[0] + p[1] * x + p[2] * y
+        };
+        let (c, e) = (0.002, 1e-11);
+        let (mut jump_own, mut jump) = (0.0f64, 0.0f64);
+        for k in -6..=6 {
+            for s in 0..400 {
+                let along = -0.012 + 0.024 * (s as f64 + 0.37) / 400.0;
+                let b = k as f64 * c;
+                for (p, q) in [((b - e, along), (b + e, along)), ((along, b - e), (along, b + e))] {
+                    jump_own = jump_own.max((own(p.0, p.1) - own(q.0, q.1)).abs());
+                    jump = jump.max((m.at(p.0, p.1) - m.at(q.0, q.1)).abs());
+                }
+            }
+        }
+        assert!(jump_own > 1e-5, "the test memory should disagree on borders ({jump_own})");
+        // Steepest slope HALO_SLOPE over 2e: anything more is a jump.
+        assert!(jump < 2.0 * e * (HALO_SLOPE + 5.0), "jump {jump}");
     }
 
     #[test]

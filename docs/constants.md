@@ -54,6 +54,8 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | μ_s | 0.12 | provisional | No source for ski-on-snow static friction. |
 | z_ref (bristle) | 0.2 mm | provisional | Pre-sliding displacement scale. No source. |
 | Memory cell | 2 mm | provisional | Set by the contact convergence gate. Sub-cell grooves are smeared. |
+| HALO_SLOPE (memory continuity) | 50 (dδ_p per unit L∞ distance) | numerical | Each memory cell's field reaches its neighbours tapered at this slope, so δ_p is continuous across cell borders (0003 e). Where neighbours disagree the field follows the higher one, falling off at 88.9° over disagreement/50. Assumes disagreements < 50·cell = 0.1 m. Walls steeper than 88.9° are rounded at borders only. |
+| HALO_TOL | 10⁻¹² m | numerical | A halo within this of a cell's own field over a breakpoint interval is treated as not rising above it (roundoff of planes in world coordinates). |
 | Quadrature `max_piece` | 10 mm | provisional | Set by the contact convergence gate; exact for plane terrain with the linear law. |
 | Edge corner segments | 8 per corner | accepted | Sagitta 0.5 % of the tune radius. |
 

@@ -243,3 +243,35 @@ The residual below tan Ψ has two causes:
   - At γ = 15°, steep faces cut 27–39 % lighter per unit edge length in Tada's data. The model is invariant there.
   - Snow-state dependence of μ_c is unknown.
   - Edge angles 0–15° are an interpolation.
+
+### Result 2026-12-07 (e): a continuous memory field
+**Symptom.** Settles stalled in Newton (one-ski rig on flat hard snow at step 258–295; the sledge within 0.1 s). A jump finder (`World::jump_report`) located the cause: one station's force changed from −0.13 to −2214 N under a 10⁻⁸ perturbation of the iterate, on a 10⁻¹⁴-long piece next to a face vertex.
+
+**Cause.** δ_p jumped across the borders of detailed cells.
+- A facet's concave groove sits above the neighbour's node chord.
+- Frozen corners lag the live nodes the plain neighbour uses.
+- The 4-facet cap drops or bakes facets in one cell only.
+
+The contact handled jumps exactly, with a line term ψ·(…)/dn at each piece end on a cell border. The work of a discontinuous field is itself discontinuous in the pose wherever a face lies along the jump line, and the term blows up as dn → 0. No solver converges on that.
+
+**Fix: halos** (`memory.rs`). Each cell's field also reaches into its 8 neighbours:
+- A detailed cell contributes its own terms (frozen-corner triangle, facets) on the side or corner facing the neighbour.
+- A detailed cell receives the live raster from each plain neighbour.
+- Each halo is less HALO_SLOPE = 50 times the L∞ distance from its source.
+- The field is the max of a cell's own terms and the halos reaching it. Every term is continuous and meets its source's own field on their shared border, so the max is continuous by construction.
+- Where neighbours agree the halos never win. Where they disagree, the field follows the higher side and falls off at 88.9° over (disagreement)/50: 1 µm per 50 µm.
+- A halo is dropped one cell on, where it is 0.1 m below its source. This assumes neighbours never disagree by more than that.
+- Pieces now break where a halo meets the own field (lines move with the face as before). Halos that cannot rise above the own field over a piece or point are skipped, using a per-cell upper bound; this is exact.
+- With δ_p continuous, the memory's line terms would cancel between pieces. They are dropped, since near dn → 0 their roundoff would not cancel. `Breakpoint::jump` keeps them for the one remaining jump, a bridge's fixed band end.
+
+**Solver.** The fix exposed a second stall: Newton 2-cycling between states A and B. Φ descended to B; at B the Newton direction pointed back to A and climbed Φ. A max of planes in δ_p makes the work concave where a face rides a ridge, so J is indefinite there, and the ‖G‖ fallback accepted the climb. Now a direction that climbs Φ is regularized (Levenberg–Marquardt) until it descends, so Φ stays the only merit function (0001).
+
+**Evidence.**
+- Unit tests:
+  - continuity, with neighbours whose own fields jump by > 10⁻⁵ m, holds to the slope bound at 10⁻¹¹ m from every border;
+  - breakpoints with and without halo skipping agree;
+  - each piece is one plane.
+- `settle_check 0.67 35 0` (one ski, flat hard snow, 300 steps) now completes with μ on and with μ = 0. Before, it stalled at step 295 / 258; with continuity alone, at 270 / 265 (the cycle).
+- Unchanged: the machining gate table above, to the third decimal at every angle and state; skid at 1 ms, 13.86 / 12.92 m/s² with / without the sweep; Newton iterations per step.
+- Cost: +8 % on `skid 1 20`, after looking up each piece's plane once (the first version was +84 %).
+
