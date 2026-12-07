@@ -50,6 +50,15 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | Quadrature `max_piece` | 10 mm | provisional | Set by the contact convergence gate; exact for plane terrain with the linear law. |
 | Edge corner segments | 8 per corner | accepted | Sagitta 0.5 % of the tune radius. |
 
+## Flowing snow (core/src/snow/flow.rs, decision 0004)
+| Constant | Value | Status | Source / reasoning |
+|---|---|---|---|
+| Basal friction μ (flowing snow) | 0.22–0.55; bench and tests use 0.45 | sourced range, chosen point | Platzer, Bartelt & Kern 2007, GRL 34, doi:10.1029/2006GL028670: chute force plates, Mohr–Coulomb fit, no velocity dependence of basal S/N. Rate dependence pending the chute-regime evidence (0004). |
+| Cohesion | 0 (not modelled) | omitted | Platzer et al. measured about 500 Pa in several wet-snow flows. |
+| Earth-pressure coefficient K | 1 (hydrostatic) | estimate | Standard choice in depth-averaged granular models; Savage–Hutter active/passive K not used. |
+| Flowing / deposit density | none yet | needed | The layer is volume-only until it exchanges mass with the snowpack (0004 step 3). |
+| Bench cell size | 0.5–4 cm | bench | Convergence shown in `sluff_chute`. Game resolution set by the convergence gate once the rheology is sourced. |
+
 ## Solver
 | Constant | Value | Status | Notes |
 |---|---|---|---|

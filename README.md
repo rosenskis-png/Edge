@@ -255,7 +255,7 @@ This is the make-or-break milestone. **There is no mountain until this bowl feel
 - Machine-learned controller (only if the hand-built one fails to generalise).
 - Poles, and arms as separate bodies (needed for richer air control and hand drags).
 - Phone haptics and gyro controls.
-- Sluff and avalanches.
+- Slab avalanches. (Local sluff and spray around the player: in development, [decision 0004](docs/decisions/0004-local-snow-transport.md).)
 - Fatigue.
 
 ---
@@ -276,7 +276,7 @@ This is the make-or-break milestone. **There is no mountain until this bowl feel
 - poles and arms (arms are lumped into the torso)
 - fatigue
 - fear
-- sluff and avalanches
+- slab avalanches; sluff and spray until [0004](docs/decisions/0004-local-snow-transport.md) is complete
 - temperature-dependent glide
 
 **Refused:**

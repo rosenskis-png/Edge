@@ -15,10 +15,12 @@
 //!   matter. It requires k_e > sup p_col', asserted in [`Snowpack::new`].
 
 pub mod column;
+pub mod flow;
 pub mod memory;
 pub mod terrain;
 
 pub use column::{ColumnLaw, Layer};
+pub use flow::{Edge, Edges, FlowLayer, StepReport};
 pub use memory::{Breakpoint, GridLine, Memory};
 pub use terrain::{Terrain, Wave};
 

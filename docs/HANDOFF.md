@@ -32,6 +32,23 @@
    - h/resolution convergence of each;
    - native/WASM identical results and the touch dev viewer (not started).
 
+## Parallel track: local snow transport (decision 0004)
+Spray, sluff (the "swoosh" of each turn) and deposits, within a window around the player. Independent of the ski until 0003 provides removed snow as a source.
+- **Built:**
+  - `core/src/snow/flow.rs`: a depth-averaged flowing layer on a slope-aligned staggered grid. Coulomb friction is an exact projection with the yield decided per cell. Mass then momentum. Outflow is counted.
+  - Tests: `core/tests/flow.rs`.
+  - Bench: `cargo run --release -p edge-bench --example sluff_chute [dambreak|rest|regimes]`.
+- **Verified:**
+  - exact Coulomb acceleration;
+  - exact static rest, with no creep;
+  - dam break on an incline converging to the exact solution;
+  - mass to rounding.
+- **Finding:** constant μ gives no steady-uniform chute regime (stops below atan μ, accelerates above). The measured natural-snow chute (Rognon et al., Col du Lac Blanc, 30°–45°) reportedly has one.
+- **Next:**
+  1. Find the Rognon et al. full paper and replicate the chute, side-wall friction included.
+  2. Choose μ(I) or Voellmy from it.
+  3. Then snowpack exchange (deposition, entrainment), the ski source (after 0003), spray parcels and the moving window. Sequence and open questions in 0004.
+
 ## Flags and known limitations
 - **Unsourced constants** (docs/constants.md):
   - k_e = 10·H_V. Theile 2009 (~3 µm elastic rebound) could source it from the full text: paywalled, doi:10.1007/s11249-009-9476-9.
