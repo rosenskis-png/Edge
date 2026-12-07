@@ -64,16 +64,20 @@ fn main() {
     }
     if mode.as_deref() == Some("crush") {
         // Crush-front snow (0006 P6, L5) at the game raster: prediction is
-        // F_c/N → tan Ψ (face normal), friction excluded.
+        // F_c/N → tan Ψ + μ_c (face normal and crushing friction); μ is
+        // face friction. Tada (2014): tan Ψ + 0.19. MU_CRUSH=0 turns μ_c off.
         let deg: f64 = std::env::args().nth(3).map(|s| s.parse().unwrap()).unwrap_or(45.0);
         let t = det::tan(deg.to_radians());
         println!("crush-front snow, {deg}°, load {load} N/m, cell 2 mm: F_c/N (tan Ψ = {t:.3}, 1.45 tan Ψ = {:.3})", 1.45 * t);
         let mu_k = edge_core::snow::MU_KINETIC;
         for (state, pack) in [(1, Snowpack::federolf_average()), (2, Snowpack::federolf_hard())] {
-            for (pk, label) in [(Snowpack::federolf_plate(state), "k_e = C (plate)"), (pack.clone(), "k_e = surface")] {
+            for (mut pk, label) in [(Snowpack::federolf_plate(state), "k_e = C (plate)"), (pack.clone(), "k_e = surface")] {
+                if let Some(v) = std::env::var("MU_CRUSH").ok().and_then(|s| s.parse().ok()) {
+                    pk.mu_crush = v;
+                }
                 for mu in [0.0, mu_k] {
                     let (e, ratio) = run_mu(&pk, 2e-3, deg.to_radians(), load * LENGTH, mu);
-                    println!("  {:<26} {label:<16} μ {mu:4.2}  depth {:6.3} mm  F_c/N {ratio:6.3}  ({:.2} tan Ψ)", pack.name, e * 1e3, ratio / t);
+                    println!("  {:<26} {label:<16} μ {mu:4.2}  depth {:6.3} mm  F_c/N {ratio:6.3}  ({:.2} tan Ψ, excess {:+.3})", pack.name, e * 1e3, ratio / t, ratio - t);
                 }
             }
         }

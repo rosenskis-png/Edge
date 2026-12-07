@@ -152,6 +152,39 @@ fn sweep_weight<T: Real>(du: T) -> T {
     }
 }
 
+/// Face slope (rise per unit across travel, ahead of the motion) from which
+/// crushing friction acts in full: tan 15°, the lowest edge angle Tada
+/// (2014) measured. A flat face crushes nothing as it slides across, so
+/// μ_c is off there; between the two it blends in (an assumption).
+const CRUSH_SLOPE: f64 = 0.267_949_192_431_122_7;
+
+/// C² gate 0 → 1 on the face slope s over [0, CRUSH_SLOPE].
+fn slope_gate<T: Real>(s: T) -> T {
+    let x = s.val() / CRUSH_SLOPE;
+    if x <= 0.0 {
+        T::zero()
+    } else if x >= 1.0 {
+        T::cst(1.0)
+    } else {
+        let t = s * (1.0 / CRUSH_SLOPE);
+        t.sq() * t * (t * (t * 6.0 - 15.0) + 10.0)
+    }
+}
+
+/// Blend-in of crushing friction over the same travel as [`sweep_weight`],
+/// but C²: smootherstep 6t⁵ − 15t⁴ + 10t³.
+fn crush_weight<T: Real>(du: T) -> T {
+    let x = du.val().abs() / SWEEP_RAMP - 1.0;
+    if x <= 0.0 {
+        T::zero()
+    } else if x >= 1.0 {
+        T::cst(1.0)
+    } else {
+        let t = du * (du.val().signum() / SWEEP_RAMP) - 1.0;
+        t.sq() * t * (t * (t * 6.0 - 15.0) + 10.0)
+    }
+}
+
 /// Quadrature piece: face index and parameter range on it. An end on a
 /// memory grid line moves with the face (∇δ_p jumps there).
 #[derive(Clone, Copy, Debug)]
@@ -196,6 +229,9 @@ fn param<T: Real>(bp: &Breakpoint, a: Vec3<T>, b: Vec3<T>) -> T {
 struct Plan {
     pieces: Vec<Piece>,
     sweep: Sweep,
+    /// Station position at the last commit, as of planning (`commit`
+    /// records the new one before its report is evaluated).
+    from: Option<Vec3>,
 }
 
 /// Across-ski frame of a station: u across the ski and w along it (both
@@ -679,7 +715,7 @@ impl SkiContact {
                 }
             }
         }
-        Some(Plan { pieces, sweep })
+        Some(Plan { pieces, sweep, from: self.last_commit[k] })
     }
 
     /// The station's bridges (see [`Bridge`]) from its position at the
@@ -731,6 +767,21 @@ impl SkiContact {
         let mem = View { mem: &snow.memory, sw: &plan.sweep };
         let vert = |j: usize| p + r.mul_vec(Vec3::new(T::zero(), T::cst(sec.verts[j][0]), T::cst(sec.verts[j][1])));
         let tb = plan.sweep.planes(p, &r, vert);
+        let sw = &plan.sweep;
+        let fr = FrameT::new(p, &r);
+        let (a_t, b_t) = (-fr.xa.y * fr.inv_al, fr.xa.x * fr.inv_al);
+        // Crushing friction (μ_c, see [`Snowpack::mu_crush`]) resists the
+        // station's across-ski travel since the last commit (rotation within
+        // a step ignored, as in the sweep), ramped in as the crush-work flux
+        // is. It depends on nothing else, so it stays continuous where the
+        // sweep's bridges appear or vanish.
+        let kc = match plan.from {
+            Some(q0) if (p.val() - q0).norm() <= MAX_SWEEP => {
+                let du = fr.across(p - Vec3::cst(q0));
+                crush_weight(du) * (du.val().signum() * pack.mu_crush)
+            }
+            _ => T::zero(),
+        };
         let mut f = Vec3::<T>::zero();
         let mut m = Vec3::<T>::zero();
         let mut load = T::zero();
@@ -747,6 +798,13 @@ impl SkiContact {
                 ((yb[0] - ya[0]) * (yb[0] - ya[0]) + (yb[1] - ya[1]) * (yb[1] - ya[1])).sqrt()
             };
             let (s0, s1) = (end_param(&pc.s0, pc.k0, &tb, va, vb), end_param(&pc.s1, pc.k1, &tb, va, vb));
+            // Crushing friction acts where the across travel crushes: the
+            // face rises ahead of the motion, slope (n·ĉ)/(−n_z) > 0.
+            let gate = if kc.val() == 0.0 || foot.val() <= 1e-9 {
+                T::zero()
+            } else {
+                slope_gate((nrm.x * a_t + nrm.y * b_t) / foot * kc.val().signum())
+            };
             for (xi, wg) in GAUSS3 {
                 let s = s0 + (s1 - s0) * (0.5 * (1.0 + xi));
                 let q = va + (vb - va) * s;
@@ -763,6 +821,18 @@ impl SkiContact {
                 let phi = Vec3::new(-pr * tx - psi_p * gx, -pr * ty - psi_p * gy, pr) * (foot * w);
                 f += phi;
                 m += (q - p).cross(phi) + nxz * (psi * w);
+                // μ_c on this point's vertical load, weighted by how far
+                // into the reload band toward crushing it is (0 at δ_p, 1
+                // from δ* on): continuous, so the band's ends can stay fixed.
+                // A face at yield but not rising ahead (a flat base sliding
+                // over its own imprint) is gated off above.
+                if gate.val() != 0.0 && pr.val() > 0.0 {
+                    let band = pack.crossing_r(dp) - dp;
+                    let chi = if band.val() <= 0.0 || dl.val() >= dp.val() + band.val() { T::cst(1.0) } else { (dl - dp) / band };
+                    let fe = Vec3::new(a_t, b_t, T::zero()) * (-(kc * gate * chi * phi.z));
+                    f += fe;
+                    m += (q - p).cross(fe);
+                }
                 // Face-normal pressure for friction: −n·φ, where it pushes.
                 let pn = -nrm.dot(phi);
                 if pn.val() > 0.0 {
@@ -797,8 +867,6 @@ impl SkiContact {
         // deeper along a straight-line path. A real cut at constant depth
         // has no such support, and without them the straight cut gives
         // F_c = tan Ψ·N, F_z = N exactly at any step, so they are left out.
-        let sw = &plan.sweep;
-        let fr = FrameT::new(p, &r);
         for br in &sw.bridges {
             let (qf, qm) = sw.ends(&fr, br, p, vert);
             let du = fr.across(qm) - fr.across(qf);
@@ -806,7 +874,6 @@ impl SkiContact {
             if sg.val() == 0.0 {
                 continue;
             }
-            let (a_t, b_t) = (-fr.xa.y * fr.inv_al, fr.xa.x * fr.inv_al);
             let dm = snow.terrain.height(qm.x, qm.y) - qm.z;
             let qmv = qm.val();
             // Old δ_p under the vertex, moving with it (its slope is part of

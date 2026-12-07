@@ -23,15 +23,21 @@ fn main() {
     let hs: Vec<f64> = std::env::var("H").map(|s| s.split(',').map(|x| x.parse::<f64>().unwrap() * 1e-3).collect()).unwrap_or(vec![1e-3, 5e-4, 2.5e-4]);
     for &sweep in &sweeps {
         for &h in &hs {
-            let mut spec = RigSpec::new("All-mountain", Snowpack::federolf_average());
+            let mut pack = Snowpack::federolf_average();
+            if let Some(v) = std::env::var("MU_CRUSH").ok().and_then(|s| s.parse().ok()) {
+                pack.mu_crush = v;
+            }
+            let mut spec = RigSpec::new("All-mountain", pack);
             spec.edge_angle = edge.to_radians();
             spec.h = h;
             spec.contact = ContactSettings { step_sweep: sweep, ..ContactSettings::default() };
             let mut rig = Rig::build(&spec);
             // Settle under gravity for 0.15 s.
             let settle = (0.15 / h) as usize;
-            for _ in 0..settle {
-                rig.world.step().expect("settle");
+            for i in 0..settle {
+                if let Err(e) = rig.world.step() {
+                    panic!("settle step {i} of {settle}: {e:?}");
+                }
             }
             // Sideways: world +y, the side the tilted base faces (into the
             // snow the edge must cut), as in `machining`. The kick resets

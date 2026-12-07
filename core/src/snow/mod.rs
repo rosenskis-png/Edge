@@ -52,13 +52,20 @@ pub struct Snowpack {
     /// stiffness is k = N / z_ref, so breakaway takes μ_s·z_ref of tangential
     /// displacement. Provisional.
     pub z_ref: f64,
+    /// Crushing friction μ_c: horizontal resistance to across-edge travel
+    /// per unit vertical load on snow being crushed, on top of the face's
+    /// normal and friction forces. Tada (2014) and Tada & Kobayashi (2005):
+    /// F_c/F_V = tan α + 0.19 in both snows tested, the same at attack
+    /// angles 15–90° where face sliding is mostly along the edge, so it is
+    /// not face friction (docs/decisions/0003, 2026-12-07 (d)).
+    pub mu_crush: f64,
 }
 
 impl Snowpack {
     pub fn new(name: &'static str, column: ColumnLaw, ke: f64, mu_static: f64, mu_kinetic: f64, z_ref: f64) -> Self {
         assert!(ke > column.max_slope(), "elastic reload stiffness must exceed the virgin stiffness (k_e > sup p_col')");
         assert!(mu_static >= mu_kinetic && mu_kinetic >= 0.0 && z_ref > 0.0);
-        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref }
+        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref, mu_crush: MU_CRUSH }
     }
 
     /// Crush-front snow (0006 P6, L5): elastic k_e up to the onset σ_b,
@@ -247,6 +254,9 @@ pub const KE_SURFACE: f64 = 1.0e10;
 pub const MU_STATIC: f64 = 0.12;
 pub const MU_KINETIC: f64 = 0.04;
 pub const Z_REF: f64 = 0.2e-3;
+/// Crushing friction μ_c (Tada 2014; see [`Snowpack::mu_crush`]): the
+/// measured excess 0.19 less the face friction μ_k already in the model.
+pub const MU_CRUSH: f64 = 0.15;
 /// Memory grid cell (m).
 pub const MEMORY_CELL: f64 = 0.002;
 

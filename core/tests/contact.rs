@@ -44,7 +44,9 @@ fn force_is_gradient_of_contact_work() {
     gradient_check(Snowpack::federolf_plate(2));
 }
 
-fn gradient_check(pack: Snowpack) {
+fn gradient_check(mut pack: Snowpack) {
+    // Crushing friction dissipates and is not part of the column work.
+    pack.mu_crush = 0.0;
     let mut w = World::new(1e-3);
     let rot = Mat3::exp_rot(Vec3::new(0.0, 0.0, 0.4)).mul(&Mat3::exp_rot(Vec3::new(0.02, 0.0, 0.0))).mul(&Mat3::exp_rot(Vec3::new(0.55, 0.0, 0.0)));
     let place = Placement { origin: Vec3::new(0.1, 0.2, 1.0), rot };

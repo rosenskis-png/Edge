@@ -67,7 +67,7 @@ What this shows:
 - **Convergence and the theoretical limit.** `machining` at the game's raster, Ψ = 30–60°, all presets:
   - frictionless F_c/N within 5 % of its converged value;
   - the converged value ≥ 0.9·tan Ψ when the depth is much larger than the edge radius (the frictionless machining limit is tan Ψ).
-- **With bristle friction included:** within the measured band, tan Ψ to 1.45·tan Ψ.
+- **With bristle friction included:** within the measured band, tan Ψ to 1.45·tan Ψ. Since 2026-12-07 (d), with μ_c: F_c/N − tan Ψ = 0.19 ± 0.03 at Ψ = 15–45° (Tada 2014; no data at 60°).
 - **Edge tune.** On ice, F_c/N falls when the depth is ≲ the edge radius (DULL against SHARP; Komissarov's edge force). Qualitative until there is data.
 - **Existing tests.** Grooves still guide, and the exact-gradient and Jacobian tests pass.
 - **Then the dynamic rig:** static hold on a slope, and carve → skid.
@@ -168,3 +168,78 @@ The residual below tan Ψ has two causes:
 - **Resolution.** Hard 60° gives the same at 0.5 mm cells (1.520), so the earlier "2 mm unconverged" reading was the step artifact.
 - **Gate** (tan Ψ … 1.45·tan Ψ): 7 of 8 pass. Hard 60° misses at 0.94, from springback at k_e 10¹⁰. Theile's delay predicts the instantaneous stiffness under a passing edge, which would lift it to ≈ 1.0 (b, cause 1).
 - **Speed.** Tada & Kobayashi's angle-independent +0.2 at speed is still unexplained (shear failure, 0006 P6 item 3).
+
+### Result 2026-12-07 (d): Tada 2014. The low-angle excess is crushing friction, not face friction
+**Source.** Tada N. (2014), "Measurement of compacted snow cutting forces for analysis and design of a snow ski and a snowboard", *J. Ski Sci.* 11(1):81–86. Japanese text, English figures.
+- **Rig.** Steel cutter, Ra 1.6 µm. Edging angle α = 15 / 45 / 90° (rake α − 90°). Attack angle γ = 15 / 45 / 90°, the angle between edge and cutting velocity, so γ = 90° is a pure sideways cut. V = 1 / 3 / 5 m/s. Depth d_c = 3–6 mm.
+- **Snow.** Dendritic snow compacted to 361 kg/m³, −6 °C, cut within 30 min (unsintered).
+- **Forces.** F_H runs along the velocity, F_T lies in the cut plane perpendicular to it, F_V is normal to the cut plane. Each is reported as P = F/(edge length in contact · d_c). Force ∝ depth was checked in earlier work.
+- **Second snow.** Fig. 9 adds Tada & Kobayashi 2005's granular snow (554 kg/m³, −4.2 °C) at γ = 15°, V = 3 m/s.
+
+**Edge frame.** Values are read by eye, ±10 kPa. Across the edge: F_c = P_H sin γ + P_T cos γ. Along it: F_a = P_H cos γ − P_T sin γ.
+
+| snow | α | γ | F_c | F_a | P_V (kPa) | F_c/P_V | − tan α |
+|---|---|---|---|---|---|---|---|
+| compacted | 15° | 15° | 199 | 29 | 415 | 0.48 | 0.21 |
+| | | 45° | 223 | 18 | 495 | 0.45 | 0.18 |
+| | | 90° | 225 | 0 | 490 | 0.46 | 0.19 |
+| | 45° | 15° | 105 | 18 | 90 | 1.17 | 0.17 |
+| | | 45° | 138 | 11 | 110 | 1.25 | 0.25 |
+| | | 90° | 145 | 0 | 125 | 1.16 | 0.16 |
+| | 90° | 15 / 45 / 90° | 68 / 67 / 110 | 13 / 4 / 0 | ≈ 10 | | |
+| granular | 15° | 15° | 107 | 13 | 240 | 0.45 | 0.18 |
+| | 45° | 15° | 47 | 3 | 40 | 1.18 | 0.18 |
+
+1. **Attack angle hardly matters per unit edge length.** At α = 15°, F_c and F_V stay within 12 % from γ = 15° to 90°. Motion along a straight edge is nearly invisible, which is what a rate-independent column model predicts.
+   - Exception: steep faces at γ = 15° lose 27 % (α = 45°) and 39 % (α = 90°), in F_c and F_V alike. A candidate is oblique chip flow along the edge.
+   - Not modelled: one snow, three angles.
+2. **The column identity holds across edge angle.** At γ = 90°, P_V·tan α = p̄ is 131 kPa at 15° and 125 kPa at 45°. At 90°, F_c = 110 ≈ p̄ as well. The crush work sets F_c, and the face normal sets F_V = F_c/tan α (before the excess).
+3. **The excess is 0.19 ± 0.03, flat.** F_c/F_V − tan α takes this value in all eight cutting cases: both snows, both α, every γ. This rules out face friction three ways:
+   - As a friction angle it would need μ = 0.17 at 15° but 0.08 at 45°.
+   - At γ = 15° about 96 % of the face's slip runs along the edge, so isotropic face friction would put only about a quarter of itself across. Yet the excess does not change.
+   - The along-edge drag F_a ≈ 0.04–0.07·N (granular 0.05) bounds the face friction coefficient itself.
+
+   So the excess resists crushing across the edge, is proportional to the vertical load, and ignores the along-edge slip. Call it crushing friction μ_c.
+   - Mechanism (hypothesis, not needed by the model): freshly crushed snow is dragged across with the face and shears on a near-horizontal plane under the crushed layer, a Coulomb plane loaded by F_V. Along the edge nothing new is crushed, so the face slides over a formed track. A dead zone in negative-rake cutting is the analogy.
+4. **Speed.** Fig. 6 shows no dependence over 1–5 m/s, i.e. across-edge speeds of 0.26–3.5 m/s. Cutting is rate-independent, as modelled. Theile's 21 ms reload delay leaves no visible trace at these speeds (Fig. 6 shows only P_T at α = 45°).
+5. **Magnitude.** p̄ ≈ 128 kPa lies between Federolf's soft and average states. The granular snow is weaker despite its density (p̄ ≈ 64 kPa at 15°): it is unsintered, with few bonds.
+
+**Model.** μ_c = 0.15 (`MU_CRUSH`) is the 0.19 excess less the model's face friction μ_k = 0.04, which acts across the edge in a sideways cut.
+- It multiplies the vertical load of each quadrature point.
+- A face-slope gate requires the face to rise ahead of the motion, s = (n·ĉ)/(−n_z)·sgn(du) > 0. Plastic loading needs both yield and a positive crush rate, and a flat base sliding over its own imprint is at yield but crushes nothing. The gate is C² from 0 at s = 0 (physics) to 1 at s = tan 15° (`CRUSH_SLOPE`, the lowest angle measured). The blend between is an assumption.
+- Each point is weighted by χ = (δ − δ_p)/(δ* − δ_p), clipped to [0, 1]: 0 at the reload start, 1 on the virgin branch. The weight is continuous, so the band's ends stay fixed under differentiation.
+- The force is horizontal, perpendicular to the ski axis. It opposes the station's across-ski travel since the last commit, with the same `SWEEP_RAMP` blend as the crush-work flux.
+- Rotation within a step is ignored, as in the sweep. It does nothing while the ski presses straight down or runs along its axis.
+- The travel ramp is C² (smootherstep): with the C¹ smoothstep the settle stalled at h = 0.5 ms, Newton cycling at the 10 µm ramp scale.
+- A first version took its sense from the sweep's bridges. Bridges appear only when a vertex cuts rather than presses (its path is shallower than its face), so μ_c switched on and off and the skid rig's settle stopped converging. Keyed to the station's travel alone, it is continuous.
+- Snow-state dependence is unknown: two snows give the same 0.19.
+
+**Machining with μ_c** (`STEPS=60 machining 700 crush <deg>`, 2 mm cells, surface k_e), excess F_c/N − tan Ψ. Tada: +0.19 ± 0.03 at 15° and 45°.
+
+| state | friction | 15° | 30° | 45° | 60° |
+|---|---|---|---|---|---|
+| average | μ_c | +0.140 | +0.131 | +0.113 | +0.052 |
+| average | μ_c + μ_k | +0.185 | +0.187 | +0.196 | +0.200 |
+| hard | μ_c | +0.123 | +0.108 | +0.076 | −0.075 |
+| hard | μ_c + μ_k | +0.168 | +0.163 | +0.158 | +0.042 |
+
+- **Gate.**
+  - Average is within Tada's band at every angle.
+  - Hard is within it at 15–45° (no data at 60°). Its 60° shortfall is the springback deficit of (b), cause 1, which the frictionless rows show.
+  - In units of tan Ψ, average with μ_k is 1.69 / 1.32 / 1.20 / 1.12. That is above the old 1.45·tan Ψ synthesis band at 15°, where Tada measures 1.71.
+- **Flat ski** (`skid 1 0`): unchanged by μ_c, decelerating at 0.33 m/s² ≈ μ_k·g. At 5°, μ_c is partly gated on (2.21 → 2.58 m/s²).
+- **Skid** (`skid 1 20`, sweep on). Deceleration at h = 1 / 0.5 / 0.25 / 0.125 ms:
+
+  | | 1 ms | 0.5 ms | 0.25 ms | 0.125 ms |
+  |---|---|---|---|---|
+  | with μ_c (m/s²) | 13.86 | 14.21 | 14.65 | 14.75 |
+  | without μ_c (m/s²) | 10.29 | 10.36 | 10.60 | 10.67 |
+
+  - The +35 % matches the lateral ratio (tan 20° + μ_k + μ_c)/(tan 20° + μ_k) ≈ 1.37. The reported snow force gives F_y/F_z = 0.53.
+  - The step spread is 6 % (4 % without μ_c). It is dominated by the 20 ms window, in which the ski climbs out of its groove.
+  - Newton effort is unchanged: 5.8 iterations per step at 1 ms.
+- **Fixed with it.** `commit` records the new position before it evaluates the station report, so a term reading `last_commit` saw zero travel. The plan now carries the position at planning time.
+- **Open.**
+  - At γ = 15°, steep faces cut 27–39 % lighter per unit edge length in Tada's data. The model is invariant there.
+  - Snow-state dependence of μ_c is unknown.
+  - Edge angles 0–15° are an interpolation.
