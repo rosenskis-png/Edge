@@ -41,6 +41,9 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 | Plastic memory on a 2 mm raster, with detailed cells (facet memory) | verified (groomed); hard piste **pending** | Raster alone is unconverged for the sideways force (needs cells ≲ depth/10). Cells where an imprint kinks (edge, bevel, contact front) keep frozen corners plus exact swept facets (0003). Groomed, 45°, 2 mm cells: F_c/N 0.758 vs 0.759 converged at 0.0625 mm; ±4 % chatter at cell crossings. Facets per cell (4) and pruning are numerical choices |
 | Force terms for jumps of δ_p at detailed-cell borders | physics, verified | Boundary term of ∫ψ over a moving range; `force_is_gradient_of_contact_work` passes |
 | Sideways force while skidding (base pushed into fresh snow) | physics; **open** (resolution, k_e) | The column-work gradient makes the snow push normal to the base, which is what machining data show for snow and ice (Komissarov 2021). Converged at 45°: 0.76·tan Ψ (groomed), against tan Ψ in theory and up to 1.45·tan Ψ measured. The shortfall tracks k_e (the groove floor springs back onto the trailing corner) plus an unexplained ≈ 0.12 (`machining` bench) |
+| Unload/reload stiffness vs contact size | measured at three scales, not yet a law | Grain (Theile 2009) ≈ 13 MPa/mm; plate (Federolf 2010, citing Federolf 2005) C = 0.15–1.15 MPa/mm against loading 2A = 0.01–0.08; ski-scale model (Mössner 2014) 10–100× the load branch. Consistent with E/b plus Theile's delay. 0006 P6 bench item 2 |
+| Sideways onset S·ε, independent of edge angle | measured (Mössner 2004, 2014) | S = 0.06–0.15 N/mm² from the sledge fits. Our gradient scales as H·ε²; reconcile on the bench (0006 P6 item 3) |
+| Memory (hypoplastic) decides carved-turn tracks | measured, system level | Mössner 2014: track error 0.14 m with memory vs 7.5 m elastic (carver); Federolf 2010: radius right only with plastic groove plus sidecut sweep (groove ≈ 120°) |
 | Bristle friction (elastoplastic, true static) | assumption (form) | Standard pre-sliding friction model; μ_k estimate; μ_s, z_ref **unsourced** |
 | Onset shear failure S_f (Mössner) | measured, unused | What it means for a ski under load is open: it is a plate test at prescribed depth (0003 revision) |
 
@@ -59,14 +62,15 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 | Regime map of dimensionless numbers | assumption (dimensional analysis), unvalidated | 0006 |
 | Merchant machining theory for onset failure | contradicted (Mössner 2013) | 0005, 0006 |
 | Ski reaction normal to the base during sustained skidding, F_c ≈ N·tan Ψ | measured (Tada & Hirano; Tada & Kobayashi; Lieu & Mote; synthesis by Komissarov 2021) | 0003 gate |
-| Elastic contact stiffness scales as E/B (Winkler modulus of a strip on a half-space) | physics, but **not the dominant compliance** under a ski (Theile 2009) | 0003 plan 2, superseded |
-| Facet memory (per-cell wedge profiles) resolves edge cuts at any cell size | assumption, not prototyped | 0003 plan 1 |
+| Elastic contact stiffness scales as E/B (Winkler modulus of a strip on a half-space) | physics; reinstated as the size scaling of the unload stiffness, with Theile's delay as the time scaling | 0003 plan 2, 0006 P6 |
+| Facet memory (per-cell wedge profiles) resolves edge cuts at any cell size | implemented; groomed verified | 0003 plan 1 |
 | Shear element for sideways resistance (0003 version 1) | withdrawn | Compared a prescribed-depth plowing force against an onset strength |
 
 ## Papers wanted (paywalled; ask the user)
 Listed only when they unblock the critical path. Kept short on purpose.
-1. *(received 2026-12-07, used above)* **Theile, Szabo, Deplazes, Nachbauer, Erard (2009),** *Tribology Letters*, [doi:10.1007/s11249-009-9476-9](https://doi.org/10.1007/s11249-009-9476-9). Elastic and delayed-elastic snow response under a ski base. Sources k_e, which the `machining` bench shows sets edge hold, and the damping that governs rebound and groove riding. **Highest value.**
-2. **Federolf, Jeannin, Scheiber, Denoth (2006),** "Deformation of snow during a carving turn", *Cold Regions Science and Technology* 46. Measured pressure–penetration normal to a real ski base: an independent check of the column law under a ski.
-3. **Mössner et al. (2014),** *Scand. J. Med. Sci. Sports* 24(3):577–585. The hypoplastic memory model validated on trajectories; the basis of 0002's memory.
+1. **A same-snow plate-width series** (Bekker k_c, k_φ for snow): Wong, *Theory of Ground Vehicles*, pressure–sinkage chapter; or CRREL snow-trafficability reports (Harrison 1975; Shoop 1993). Decides 0006 P6. **Highest value.**
+2. **Mössner M. (2006),** *Investigations on the ski-snow contact in alpine skiing*, doctoral thesis, Univ. Innsbruck. Free at sport1.uibk.ac.at/mm/publ/Moessner_Thesis.pdf, but that host refuses this container. Measurement device, S vs edge angle and depth, sledge data.
+3. **Federolf P. (2005),** *Finite element simulation of a carving snow ski*, Diss. ETH Zürich. Plate geometry, unloading C, the snow fits behind 2006/2010.
+4. *(lower)* Federolf et al. 2004, rapid impact, *Snow Engineering V*: depths below 3 mm and rate.
 
-Freely available and already used: Mössner 2013 (J. Glaciol.), Komissarov 2021a/b (Sports Engineering, open access), Mellor 1975 (IAHS 114).
+Received and used: Theile et al. 2009 (Tribol. Lett. 36:223); Federolf et al. 2006 (CRST 46:69); Federolf, Roos, Lüthi, Dual 2010 (Sports Eng. 12:123, preprint); Mössner, Heinrich, Schindelwig, Kaps, Schretter, Nachbauer 2014 (Scand. J. Med. Sci. Sports 24:577, doi:10.1111/sms.12035). Freely available and used: Mössner 2013 (J. Glaciol.), Komissarov 2021a/b, Mellor 1975.
