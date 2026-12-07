@@ -1,6 +1,6 @@
 # 0002 — Snow contact: vertical columns with memory, energy-gradient forces, bristle friction
 
-**Status:** accepted for compaction, memory and friction. **Lateral shear failure is missing and flagged** (below); the Milestone 1 carve→skid gate is blocked on it.
+**Status:** accepted for compaction, memory and friction. **Sideways resistance is wrong and is redesigned in 0003** (measured: plowing scales with hardness and is 10–100× too strong on hard snow; option 1 below is ill-posed).
 
 ## Context
 The snow must be a material, not a surface with a friction coefficient: the ski sinks, compacts, leaves a groove, rides in it, and meets a different response the next time it passes. Measured data for compacted piste snow (Mössner et al. 2013, *J. Glaciol.* 59(218):1170–1178) gives:
@@ -53,7 +53,7 @@ The snow must be a material, not a surface with a friction coefficient: the ski 
 - **Options, for decision:**
   1. **Shear-off as a second dissipation mechanism in the column work.** When the lateral work rate per unit length exceeds S_f·e·v_lateral, the excess columns fail: their δ_p is set to the face, the snow is removed (it becomes spray), and the work is S_f·e per unit swept area instead of ψ. Keeps one energy functional with two dissipation branches; needs a sourced S_f per snow type (Mössner gives it).
   2. **A 2D cross-section plasticity model** (Drucker–Prager in the y–z plane per station). Physically richest; an order of magnitude more cost and parameters, few of them sourced.
-  3. **Recommendation: option 1.** It uses exactly the data we have (S_f with H_V from the same instrument), adds one mechanism, and keeps energy consistency.
+  3. ~~Recommendation: option 1.~~ **Withdrawn:** option 1 is ill-posed, because the failure mode depends on the direction the face moves, which a column work density cannot express. See 0003.
 
 ## Measured on the rig (bench/src/rig.rs, `settle` example)
 40 kg carriage on one All-mountain ski, flat snow, dropped from 10 µm, 1 s simulated:

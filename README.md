@@ -212,6 +212,7 @@ A carriage loads one ski through a binding. It is explicitly a test fixture, lik
 
 **Gate.** All of these must pass with zero unreal terms:
 - Penetration depth falls within sourced ranges for each snow type.
+- Mössner's measured tool experiments, replicated on the bench with prescribed motion: penetration force H_V·V at any tilt up to 60°, and sideways failure S_f = F_t/(L·e) within the measured 0.04–0.40 N/mm² (`lateral_shear` example), converged in resolution.
 - Bending and twisting match analytic beam results, and vibration frequencies are plausible.
 - The ski holds still on a slope.
 - A groove forms and the tail rides in it.
