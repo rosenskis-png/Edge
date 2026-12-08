@@ -53,7 +53,7 @@ fn run(pack: &Snowpack, cell: f64, theta: f64, n_total: f64) -> (f64, f64, usize
     let rot = Mat3::exp_rot(Vec3::new(theta, 0.0, 0.0));
     let place = Placement { origin: Vec3::ZERO, rot };
     let m = SkiModel::build(&mut w, SkiProfile::new(uniform_test_beam(LENGTH, WIDTH, 0.014)), Discretization::default(), place, None);
-    let settings = ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ..ColumnSettings::default() };
+    let settings = ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), crease_filter: std::env::var("FILTER").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0), ..ColumnSettings::default() };
     let mut c = ColumnContact::new(&m, settings);
     let base = w.states();
     let lowest = (0..c.stations().len())

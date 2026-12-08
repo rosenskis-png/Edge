@@ -45,7 +45,7 @@ fn main() {
     let c = Corner::build(&spec);
     let ski = &c.ski;
     let mut old = SkiContact::new(ski, spec.contact);
-    let mut col = ColumnContact::new(ski, ColumnSettings { step_sweep: sweep, ..ColumnSettings::default() });
+    let mut col = ColumnContact::new(ski, ColumnSettings { step_sweep: sweep, crease_filter: std::env::var("FILTER").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0), ..ColumnSettings::default() });
     let mut snow_old = Snow::new(Terrain::flat(0.0), pack.clone());
     snow_old.memory = Memory::new(env("MEM").unwrap_or(2.0) * 1e-3);
     let mut snow_col = Snow::new(Terrain::flat(0.0), pack.clone());

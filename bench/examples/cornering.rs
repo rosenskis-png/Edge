@@ -50,7 +50,7 @@ fn main() {
         h,
         disc: Discretization::default(),
         contact: ContactSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ..ContactSettings::default() },
-        columns: (std::env::var("CONTACT").as_deref() == Ok("columns")).then(|| ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3) }),
+        columns: (std::env::var("CONTACT").as_deref() == Ok("columns")).then(|| ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), crease_filter: env("FILTER").unwrap_or(1.0) }),
     };
     let mut c = Corner::build(&spec);
     if let Some(cell) = env("CELL") {
