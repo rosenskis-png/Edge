@@ -5,7 +5,7 @@ Read first:
 - `docs/provenance.md` gives the status of each mechanism: measured, physics or assumption.
 - `docs/constants.md` lists the values.
 - Decision 0003 (results b–d) covers the contact work; 0009 is the memory (δ_p stored on shared grid edges, continuous by construction). 0007 is the sledge gate, 0008 the carving gates on the cornering bench.
-- **Decision 0010 is the current contact work** (branch `claude/column-contact`): an Eulerian column contact that replaces stations, edge memory and bridges. Read it before the station sections below, which describe the contact it is meant to replace.
+- **Decision 0010 is the contact** (branch `claude/column-contact`, accepted 2026-12-08): an Eulerian column contact, the default in the rig, the cornering bench and the identity digest. It replaces stations, edge memory and bridges. Read it before the station sections below, which describe the contact it replaced (`CONTACT=stations` still selects it).
 - Branch `claude/confident-carson-fyu2wi` is abandoned: never merge it.
 
 ## Column contact (0010), state at 2026-12-08
@@ -22,7 +22,7 @@ Read first:
   3b. Speed: the 5 cm sweep cap is gone; 40 m/s converges in h and in cell (0.5 / 0.25 mm: slip within 0.5°, R_path within 4 % over 0.6 s). Fresh snow in closed form was measured and not built: machining reloads its own trail (4 % of its pressure is fresh), so only a fast skid's force would get cheaper (0010 Results). The skid bench accelerates (40 → 78 m/s in 1 s): a fixed-speed skid bench is wanted.
   3c. Steady skid bench (`DRIVE=path SLIP=β`, 0010 Results): converged in h and cell, forces speed-independent (10–45 m/s), across the ski 0.68–0.73·N. Its cost at small slip was the memory writing overlapping swept patches: now 15.9 ms per 2 ms step at −10°, 45 m/s (was 91), bit-identical. A fast skid costs 16–19 ms per 2 ms step on 2 threads (carve 2.4–2.7 on 4): the frame-budget question for fast skids is open (0010 Open).
   4. 0008 gates on columns (2026-12-08, 0008): speed limit and carve → skid emerge as on stations, saturating at 0.535 g = 0.76·tan θ (stations 0.83); static hold holds with no creep. Crushing friction against Tada (0010): μ_c adds +0.13 to +0.15 at every angle; the steep-angle shortfall is the frictionless machining deficit.
-- **Benches:** `cornering gs` with `CONTACT=columns` (env CELL mm, RING mm, LOCK, PITCH_FREE, TOL, DEMAND k, EDGE_R mm, SWEEP_EDGES; DRIVE=path holds the speed along the path, SLIP deg then holds the slip: a steady skid), `colmachining`, `coljac`, `contactcmp` (env SLIP, KICK).
+- **Benches:** `cornering gs` (columns by default; env CELL mm, RING mm, LOCK, PITCH_FREE, TOL, DEMAND k, EDGE_R mm, SWEEP_EDGES; DRIVE=path holds the speed along the path, SLIP deg then holds the slip: a steady skid), `colmachining`, `coljac`, `contactcmp` (env SLIP, KICK).
 - **Tests:** `cargo test --release` passes; clippy is clean (2026-12-08).
 
 ## Built and verified
@@ -77,7 +77,7 @@ Read first:
    - carve → skid at other edge angles and on soft snow, and by edge angle at fixed speed;
    - time-step and resolution halving: the carve is within 3–4 % (0008); still to do for skid and static;
    - breakable crust;
-   - native/WASM identity: passes on the rig, 1000 steps bit-identical (`wasm/identity.sh`; needs the wasm32-unknown-unknown target and node). On the column contact too (`wasm/identity.sh 1000 columns`, 2026-12-08), and independent of EDGE_THREADS;
+   - native/WASM identity: passes on the rig, bit-identical, on the column contact (the default; `wasm/identity.sh 1000`, 868f0a05dc794ecc at Newton tolerance 10⁻⁶, 2026-12-08) and on stations (`wasm/identity.sh 1000 stations`), independent of EDGE_THREADS;
    - dev viewer.
 
 ## Snow-on-snow: priority is the near field (decision 0005), sluff and spray second (0004)

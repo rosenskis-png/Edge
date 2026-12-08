@@ -29,6 +29,12 @@ pub const BINDING_BETA: f64 = 2.0e-4;
 pub const GUIDE_KR: f64 = 2.0e5;
 pub const GUIDE_BETA: f64 = 2.0e-3;
 
+/// Newton tolerance (m/s and N·s) on the column contact. Its force
+/// changes stepwise as columns change faces, so Newton stalls near
+/// 10⁻⁹ m/s and the default 10⁻¹² only buys retries. At 10⁻⁶ (1 nm per
+/// 1 ms step) the 8 m/s carve's means match 10⁻¹² and cost half (0010).
+pub const COLUMN_NEWTON_TOL: f64 = 1e-6;
+
 #[derive(Clone, Debug)]
 pub struct RigSpec {
     pub ski: &'static str,
@@ -44,14 +50,24 @@ pub struct RigSpec {
     pub heading: f64,
     pub h: f64,
     pub disc: Discretization,
+    /// The station contact's settings, used when `columns` is `None`.
     pub contact: ContactSettings,
-    /// The column contact (0010) in place of the station contact.
+    /// The column contact (0010), the default; `None` selects the station
+    /// contact (0002, 0003, 0009).
     pub columns: Option<ColumnSettings>,
 }
 
 impl RigSpec {
+    /// The step sweep on or off, in whichever contact is selected.
+    pub fn set_step_sweep(&mut self, on: bool) {
+        self.contact.step_sweep = on;
+        if let Some(c) = self.columns.as_mut() {
+            c.step_sweep = on;
+        }
+    }
+
     pub fn new(ski: &'static str, pack: Snowpack) -> Self {
-        Self { ski, pack, slope: 0.0, load: 40.0, edge_angle: 0.0, heading: 0.0, h: 5e-4, disc: Discretization::default(), contact: ContactSettings::default(), columns: None }
+        Self { ski, pack, slope: 0.0, load: 40.0, edge_angle: 0.0, heading: 0.0, h: 5e-4, disc: Discretization::default(), contact: ContactSettings::default(), columns: Some(ColumnSettings::default()) }
     }
 }
 
@@ -67,6 +83,10 @@ impl Rig {
     /// Build the rig with the ski's lowest point just touching the snow.
     pub fn build(spec: &RigSpec) -> Self {
         let mut world = World::new(spec.h);
+        if spec.columns.is_some() {
+            world.newton.tol_velocity = COLUMN_NEWTON_TOL;
+            world.newton.tol_residual = COLUMN_NEWTON_TOL;
+        }
         // Snow plane through the origin, fall line −x.
         let terrain = Terrain::slope(Vec3::ZERO, spec.slope, vec![]);
         // Ski frame: along the heading in the slope plane, rolled by the
@@ -140,8 +160,10 @@ impl Rig {
     }
 
     /// Kinetic + gravitational + elastic energy including the elastic
-    /// energy stored in the snow (memory as it stands).
+    /// energy stored in the snow (memory as it stands). Station contact
+    /// only (the column contact does not report its work yet).
     pub fn energy(&self) -> f64 {
+        assert!(!self.columns, "Rig::energy: station contact only (set RigSpec::columns = None)");
         let states = self.world.states();
         let c = self.contact();
         let snow_e: f64 = (0..c.stations().len()).map(|k| c.station_work(k, &self.world.snow, &states)).sum();

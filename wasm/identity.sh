@@ -1,7 +1,7 @@
 #!/bin/sh
 # Milestone 1 gate: the native and WebAssembly builds give identical
 # results. Runs the same rig scenario both ways and compares the digests.
-# Usage: wasm/identity.sh [steps] [columns]   (needs the wasm32-unknown-unknown target and node)
+# Usage: wasm/identity.sh [steps] [stations]   (needs the wasm32-unknown-unknown target and node)
 set -e
 cd "$(dirname "$0")/.."
 steps=${1:-300}

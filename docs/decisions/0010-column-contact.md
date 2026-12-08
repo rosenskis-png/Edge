@@ -1,6 +1,6 @@
 # 0010 — Contact summed over the snow's own columns
 
-**Status:** implemented 2026-12-08 on branch `claude/column-contact` (`core/src/ski/columns.rs`, `core/src/snow/columns.rs`). Benches select it with `CONTACT=columns`. `SkiContact` (0002, 0003, 0009) stays the default until the gates are re-run and this decision is accepted.
+**Status:** implemented 2026-12-08 on branch `claude/column-contact` (`core/src/ski/columns.rs`, `core/src/snow/columns.rs`). **Accepted 2026-12-08: the column contact is the default** in the rig, the cornering bench and the identity digest, after the 0008 gates passed on it. `CONTACT=stations` (cornering), `RigSpec::columns = None` or `wasm/identity.sh <steps> stations` select the station contact (0002, 0003, 0009). Station-only diagnostics (`jaccheck`, `touchdown`, `settle`: the rig's energy needs the station work) pin it. The sledge bench stays on stations until its re-test. Column rigs default to Newton tolerance `COLUMN_NEWTON_TOL` = 10⁻⁶ (constants).
 
 ## Problem
 The station contact integrates the column work along the ski's faces against the plastic memory (0009). Three things kept it from the goal:
@@ -195,6 +195,8 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 - The modes agree within the skid's spread in h, which the reference shows too: the choice is cost. `sil` pays in a carve for edges across the ski and quad diagonals, which join faces ≈ ring spacing / bending radius apart and cut ≈ 2 µm past the poses; `sil-lines` drops them.
 - After the patch inversion fix (2026-12-08: on sliver patches, a crease moving almost along itself, an unconverged Newton iterate could be accepted and mark columns up to 0.4 mm outside the patch), the skid gives 36.2 / 38.1 m (`sil-lines`) and 35.8 / 37.7 m (`all`) at h = 2 / 0.5 ms; machining and the Jacobian check are unchanged.
 
+**Rig skid bench on columns** (`skid`, 40 kg, 20° edge, 1 m/s sideways, average piste, 20 ms, 2026-12-08): mean deceleration 9.49 / 9.57 / 9.51 m/s² at h = 1 / 0.5 / 0.25 ms, depth 1.32 mm, 4.2 / 3.1 / 2.2 Newton iterations per step. Converged in h. The station contact gave 13.86 (0003). Both measure the first 20 ms after a kick, the ski climbing the wall of its own settled groove, so the number is a transient, not a gate. With `MU_CRUSH=0` the column rig fails Newton while settling (step 46 at h = 1 ms, correction 1.3·10⁻⁴): Open.
+
 **Fresh snow in closed form: measured, not built** (2026-12-08). In fresh snow on a plane, the depth is linear over each triangle and a linear column law is piecewise linear in depth. So a triangle's moments have exact closed forms over its wetted polygon: the zero-cell limit, at a cost that does not depend on the cell. Only plain columns (not swept this step) with δ_p = 0 qualify. Counted per force pass, as a share of the plain columns' pressure:
 
 | Case | Fresh plain columns | Their share of plain pressure |
@@ -212,5 +214,6 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 - **Per-face pieces for columns that straddle a crease** (lattice noise at the edge). Machining's cell dependence cannot come from fresh snow (Results), so this is the likeliest place.
 - **Skid cost against the frame budget.** A steady skid at 45 m/s costs 16–19 ms per 2 ms step on 2 threads, the carve 2.4–2.7 on 4. In a fast skid the next costs are the f64 pass, the dual columns and reads through pending patches (`invert_bilinear`). The overlap of patches from consecutive segments of one line (≈ 9× at 45 m/s) could be removed by sweeping each line as one surface.
 - **Edge sharpness:** the model's grip depends strongly on the steel edge radius (Results). Is the size of that dependence right? No data found yet on edge radius against grip or turn radius.
-- **Columns as the default.** The 0008 gates now pass on columns as they did on stations (0008, 2026-12-08). The carve and the skid converge in h and in the cell; native/WASM identity holds; μ_c matches its station behaviour. What remains is the decision to make `ColumnContact` the default. The station contact's open items (bridge switches, memory kinks) then retire with it.
+- **Column work for the rig's energy check.** `Rig::energy` sums the station work only, so the energy diagnostics (`touchdown`, `settle`) still run on stations.
 - The step-size trend at 35–45° (≈ 2 % per halving).
+- The rig skid bench with `MU_CRUSH=0` fails Newton while settling on columns (Results). A diagnostic only; with μ_c it converges.

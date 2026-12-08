@@ -17,6 +17,8 @@ fn main() {
             pack.mu_kinetic = 0.0;
         }
         let mut spec = RigSpec::new("All-mountain", pack.clone());
+        // A station-contact diagnostic.
+        spec.columns = None;
         spec.h = h;
         let mut rig = Rig::build(&spec);
         rig.world.newton.max_iters = iters;

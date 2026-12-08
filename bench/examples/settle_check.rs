@@ -4,7 +4,6 @@
 //!
 //! Usage: settle_check <H N/mm³> <edge deg> [sweep 0|1]
 use edge_bench::rig::{Rig, RigSpec};
-use edge_core::ski::ContactSettings;
 use edge_core::snow::Snowpack;
 
 fn main() {
@@ -24,7 +23,7 @@ fn main() {
     let mut spec = RigSpec::new("GS race", pack);
     spec.edge_angle = edge.to_radians();
     spec.h = 1e-3;
-    spec.contact = ContactSettings { step_sweep: sweep, ..ContactSettings::default() };
+    spec.set_step_sweep(sweep);
     let mut rig = Rig::build(&spec);
     let w = spec.load * 9.81;
     for i in 1..=300 {
@@ -42,7 +41,7 @@ fn main() {
             return;
         }
         if i % 20 == 0 {
-            let rep = rig.contact().reports();
+            let rep = rig.view().reports();
             let n: f64 = rep.iter().map(|r| r.load).sum();
             let fz: f64 = rep.iter().map(|r| r.force.z).sum();
             let d = rep.iter().map(|r| r.max_sinkage).fold(0.0, f64::max);

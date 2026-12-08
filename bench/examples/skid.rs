@@ -7,7 +7,6 @@
 //! Usage: skid [v_side m/s] [edge deg]   (env SWEEP, H, MU_CRUSH, TRACE, SETTLE)
 use edge_bench::rig::{Rig, RigSpec};
 use edge_core::math::Vec3;
-use edge_core::ski::ContactSettings;
 use edge_core::snow::Snowpack;
 
 fn main() {
@@ -30,7 +29,7 @@ fn main() {
             let mut spec = RigSpec::new("All-mountain", pack);
             spec.edge_angle = edge.to_radians();
             spec.h = h;
-            spec.contact = ContactSettings { step_sweep: sweep, ..ContactSettings::default() };
+            spec.set_step_sweep(sweep);
             let mut rig = Rig::build(&spec);
             // Settle under gravity (SETTLE s, default 0.6). After 0.15 s, the
             // old default, the rig still rang (F_z 2.7× its weight at the
@@ -56,7 +55,7 @@ fn main() {
             let (mut it, mut nd) = (0usize, 0usize);
             for i in 0..n {
                 if std::env::var("TRACE").is_ok() && i % (n / 10).max(1) == 0 {
-                    let f = rig.contact().reports().iter().fold(Vec3::ZERO, |a, r| a + r.force);
+                    let f = rig.view().reports().iter().fold(Vec3::ZERO, |a, r| a + r.force);
                     let c = &rig.world.bodies[rig.carriage];
                     let sk = &rig.world.bodies[rig.ski.bodies[rig.ski.bodies.len() / 2]];
                     println!("    t {:5.1} ms carriage v ({:+.3},{:+.3},{:+.3}) ski-mid v ({:+.3},{:+.3},{:+.3}) F_snow ({:+.0},{:+.0},{:+.0})", i as f64 * h * 1e3, c.v.x, c.v.y, c.v.z, sk.v.x, sk.v.y, sk.v.z, f.x, f.y, f.z);
@@ -66,7 +65,7 @@ fn main() {
                 nd += st.non_descent;
             }
             let v1 = rig.world.bodies[rig.carriage].v.y;
-            let depth = rig.contact().reports().iter().map(|r| r.max_sinkage).fold(0.0, f64::max);
+            let depth = rig.view().reports().iter().map(|r| r.max_sinkage).fold(0.0, f64::max);
             println!(
                 "  {:<5}  {:5.3}  {:+8.4}                  {:8.2}           {:6.3}      {:5.2}           {nd}",
                 sweep,

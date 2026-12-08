@@ -30,17 +30,19 @@ impl Digest {
 /// `steps` steps of 1 ms (each retried in half steps if Newton fails) and
 /// digests the step statistics, every body's final state, the station
 /// reports and the memory sampled over the track.
+///
+/// On the column contact (0010, the default), the columns' depths over the
+/// track are digested too.
 pub fn identity_digest(steps: u32) -> u64 {
-    identity_run(steps, false).0
-}
-
-/// [`identity_digest`] on the column contact (0010): also digests the
-/// columns' depths over the track.
-pub fn identity_digest_columns(steps: u32) -> u64 {
     identity_run(steps, true).0
 }
 
-/// [`identity_digest`] (or its column form) and a one-line summary of the
+/// [`identity_digest`] on the station contact (0002, 0003, 0009).
+pub fn identity_digest_stations(steps: u32) -> u64 {
+    identity_run(steps, false).0
+}
+
+/// [`identity_digest`] (or its station form) and a one-line summary of the
 /// run (native only).
 pub fn identity_run(steps: u32, columns: bool) -> (u64, String) {
     let mut spec = RigSpec::new("GS race", Snowpack::federolf_hard());
@@ -128,8 +130,8 @@ pub extern "C" fn edge_identity(steps: u32) -> u64 {
     identity_digest(steps)
 }
 
-/// Wasm export of [`identity_digest_columns`].
+/// Wasm export of [`identity_digest_stations`].
 #[unsafe(no_mangle)]
-pub extern "C" fn edge_identity_columns(steps: u32) -> u64 {
-    identity_digest_columns(steps)
+pub extern "C" fn edge_identity_stations(steps: u32) -> u64 {
+    identity_digest_stations(steps)
 }

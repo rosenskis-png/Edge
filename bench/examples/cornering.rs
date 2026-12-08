@@ -7,7 +7,7 @@
 //! Usage: cornering gs|ca
 //! Env: F (side force toward the inside, N; default 0), V (m/s, 3), LOAD
 //! (kg, 43), HV (N/mm³, Table 1), EDGE (deg, 35), T (s after launch, 2),
-//! H (ms, 2), PITCH_KR (N·m/rad, 0), CELL (memory cell, mm; 2), MU_K,
+//! H (ms, 2), PITCH_KR (N·m/rad, 0), CELL (column cell, mm; 0.25), MU_K,
 //! MU_CRUSH, SWEEP, LOCK (1: yaw locked to rotate at v/R_e, a forced pure
 //! carve; τ_lock is then the yaw torque the snow fails to supply, + into
 //! the turn). Snow yaw moment (M) and side force (F) about the carriage,
@@ -15,8 +15,10 @@
 //! roll only. x_N, x_F: load and side-force centroids ahead of the
 //! carriage (m). drift: horizontal distance from the launch point (mm);
 //! with V=0 this is the static-hold test (no speed damper along the heading).
-//! CONTACT=columns: the column contact (0010); then CELL is the column cell
-//! (mm), RING the ring spacing (mm), FILTER the crease filter. TOL: Newton
+//! The column contact (0010) is the default: RING is its ring spacing (mm),
+//! FILTER its crease filter; Newton tolerance 10⁻⁶ unless TOL
+//! (`COLUMN_NEWTON_TOL`). CONTACT=stations: the station contact (0002,
+//! 0003, 0009); then CELL is its memory cell (mm; 2). TOL: Newton
 //! tolerance (m/s and N·s). EDGE_R: steel edge corner radius (mm; 0.05).
 //! DEMAND=k: replaces F by the push that makes the lateral demand on the
 //! snow k·tan θ of the vertical load (a carve needs k < 1).
@@ -63,7 +65,7 @@ fn main() {
         h,
         disc: Discretization::default(),
         contact: ContactSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ..ContactSettings::default() },
-        columns: (std::env::var("CONTACT").as_deref() == Ok("columns")).then(|| ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok() }),
+        columns: (std::env::var("CONTACT").as_deref() != Ok("stations")).then(|| ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok() }),
     };
     let mut c = Corner::build(&spec);
     if let Some(cell) = env("CELL") {
