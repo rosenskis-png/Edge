@@ -58,7 +58,6 @@ type CellMap<V> = HashMap<(i64, i64), V, BuildHasherDefault<CellHasher>>;
 /// t = 0, slope, the plane).
 type Line1 = (f64, f64, [f64; 3]);
 /// Lines and their groups, as in [`Terms`].
-type Grouped = (Vec<Line1>, Vec<(usize, usize)>);
 /// The detail of the 3×3 cells around one ([`Memory::around`]).
 type Around<'a> = [Option<&'a Detail>; 9];
 
@@ -844,6 +843,11 @@ impl Memory {
     /// a cell's own field over an interval are left out of it (an exact
     /// shortcut, up to HALO_TOL).
     fn breakpoints_with(&self, xa: f64, ya: f64, xb: f64, yb: f64, reject: bool, out: &mut Vec<Breakpoint>) {
+        SCRATCH.with(|sc| self.breakpoints_in(xa, ya, xb, yb, reject, out, &mut sc.borrow_mut()));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn breakpoints_in(&self, xa: f64, ya: f64, xb: f64, yb: f64, reject: bool, out: &mut Vec<Breakpoint>, sc: &mut Scratch) {
         out.clear();
         out.push(Breakpoint::fixed(0.0));
         if !self.any_tile_in(xa, ya, xb, yb) {
@@ -852,7 +856,9 @@ impl Memory {
         }
         let c = self.cell;
         let (dx, dy) = (xb - xa, yb - ya);
-        let mut ts = vec![Breakpoint::fixed(0.0), Breakpoint::fixed(1.0)];
+        let Scratch { ts, terms, lines, groups, own_ends, spare, sub } = sc;
+        ts.clear();
+        ts.extend([Breakpoint::fixed(0.0), Breakpoint::fixed(1.0)]);
         for ((la, lb), (a, b)) in [((1.0, 0.0), (xa, xb)), ((0.0, 1.0), (ya, yb)), ((1.0, -1.0), (xa - ya, xb - yb))] {
             if (b - a).abs() < 1e-15 {
                 continue;
@@ -881,14 +887,8 @@ impl Memory {
             (q[0] - pl[0]).abs() <= tol && (q[1] - pl[1]).abs() <= 1e-9 * (1.0 + q[1].abs()) && (q[2] - pl[2]).abs() <= 1e-9 * (1.0 + q[2].abs())
         };
         let mut prev: Option<[f64; 3]> = None;
-        let mut terms = Terms::default();
-        // Planes as linear functions of t along the segment: (value at
-        // t = 0, slope, plane), in groups as in `terms`.
-        let mut lines: Vec<Line1> = Vec::new();
-        let mut groups: Vec<(usize, usize)> = Vec::new();
-        let mut own_ends: Vec<(f64, f64)> = Vec::new();
-        let mut spare: Grouped = Default::default();
-        let mut sub: Vec<(f64, usize, usize)> = Vec::new();
+        // `lines`: planes as linear functions of t along the segment (value
+        // at t = 0, slope, plane), in `groups` as in `terms`.
         let mut near: Option<((i64, i64), Around)> = None;
         for w in ts.windows(2) {
             let (g0, g1) = (w[0].t, w[1].t);
@@ -914,7 +914,7 @@ impl Memory {
                 continue;
             }
             let (xg0, yg0, xg1, yg1) = (xa + dx * g0, ya + dy * g0, xa + dx * g1, ya + dy * g1);
-            self.terms(cell.0, cell.1, &nb, xm, ym, Near::Segment(xg0, yg0, xg1, yg1), &mut terms);
+            self.terms(cell.0, cell.1, &nb, xm, ym, Near::Segment(xg0, yg0, xg1, yg1), terms);
             let to_1d = |p: [f64; 3]| (p[0] + p[1] * xa + p[2] * ya, p[1] * dx + p[2] * dy, p);
             let at = |ls: &[Line1], t: f64| ls.iter().map(|l| l.0 + l.1 * t).fold(f64::INFINITY, f64::min);
             lines.clear();
@@ -937,7 +937,7 @@ impl Memory {
                 }
                 groups.push((st, lines.len()));
             }
-            prune(&mut lines, &mut groups, g0, g1, &mut spare);
+            prune(lines, groups, g0, g1, spare);
             if lines.len() == 1 {
                 single(lines[0].2, &mut prev, out);
                 continue;
@@ -945,7 +945,7 @@ impl Memory {
             // The active plane at t, chosen as [`Terms::active`] does.
             let active = |t: f64| -> [f64; 3] {
                 let (mut best, mut v) = (0, f64::NEG_INFINITY);
-                for &(s, e) in &groups {
+                for &(s, e) in groups.iter() {
                     let (mut k, mut fv) = (s, f64::INFINITY);
                     for (i, l) in lines.iter().enumerate().take(e).skip(s) {
                         let u = l.0 + l.1 * t;
@@ -1006,43 +1006,65 @@ impl Memory {
 /// below another group's chord at both ends (which that concave group lies
 /// on or above), with the same tie rule. Exact: [`Terms::active`] picks the
 /// same plane at every interior point.
-fn prune(lines: &mut Vec<Line1>, groups: &mut Vec<(usize, usize)>, t0: f64, t1: f64, spare: &mut Grouped) {
-    let ends = |l: &Line1| (l.0 + l.1 * t0, l.0 + l.1 * t1);
-    let (kl, kg) = spare;
+fn prune(lines: &mut Vec<Line1>, groups: &mut Vec<(usize, usize)>, t0: f64, t1: f64, spare: &mut Spare) {
+    let Spare { lines: kl, groups: kg, ends, group_ends } = spare;
+    ends.clear();
+    ends.extend(lines.iter().map(|l| (l.0 + l.1 * t0, l.0 + l.1 * t1)));
     kl.clear();
     kg.clear();
+    group_ends.clear();
     for &(s, e) in groups.iter() {
         let st = kl.len();
+        let mut gv = (f64::INFINITY, f64::INFINITY);
         for a in s..e {
-            let (a0, a1) = ends(&lines[a]);
+            let (a0, a1) = ends[a];
             let beaten = (s..e).any(|b| {
-                let (b0, b1) = ends(&lines[b]);
+                let (b0, b1) = ends[b];
                 b != a && b0 <= a0 && b1 <= a1 && (b0 < a0 || b1 < a1 || b < a)
             });
             if !beaten {
-                kl.push(lines[a]);
+                kl.push((lines[a], ends[a]));
+                gv = (gv.0.min(a0), gv.1.min(a1));
             }
         }
         kg.push((st, kl.len()));
+        group_ends.push(gv);
     }
-    // Each group's value at both ends, and whether it is one line.
-    let gv: Vec<(f64, f64)> = kg
-        .iter()
-        .map(|&(s, e)| kl[s..e].iter().map(ends).fold((f64::INFINITY, f64::INFINITY), |m, v| (m.0.min(v.0), m.1.min(v.1))))
-        .collect();
     lines.clear();
     groups.clear();
     for (gi, &(s, e)) in kg.iter().enumerate() {
-        let beaten = kl[s..e].iter().any(|l| {
-            let (l0, l1) = ends(l);
-            gv.iter().enumerate().any(|(hi, &(h0, h1))| hi != gi && l0 <= h0 && l1 <= h1 && (l0 < h0 || l1 < h1 || hi < gi))
-        });
+        let beaten = kl[s..e].iter().any(|&(_, (l0, l1))| group_ends.iter().enumerate().any(|(hi, &(h0, h1))| hi != gi && l0 <= h0 && l1 <= h1 && (l0 < h0 || l1 < h1 || hi < gi)));
         if !beaten {
             let st = lines.len();
-            lines.extend_from_slice(&kl[s..e]);
+            lines.extend(kl[s..e].iter().map(|k| k.0));
             groups.push((st, lines.len()));
         }
     }
+}
+
+/// Reused buffers of [`prune`].
+#[derive(Default)]
+struct Spare {
+    lines: Vec<(Line1, (f64, f64))>,
+    groups: Vec<(usize, usize)>,
+    ends: Vec<(f64, f64)>,
+    group_ends: Vec<(f64, f64)>,
+}
+
+/// Reused buffers of [`Memory::breakpoints`].
+#[derive(Default)]
+struct Scratch {
+    ts: Vec<Breakpoint>,
+    terms: Terms,
+    lines: Vec<Line1>,
+    groups: Vec<(usize, usize)>,
+    own_ends: Vec<(f64, f64)>,
+    spare: Spare,
+    sub: Vec<(f64, usize, usize)>,
+}
+
+thread_local! {
+    static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
 }
 
 #[cfg(test)]
