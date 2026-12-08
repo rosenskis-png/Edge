@@ -86,7 +86,11 @@ impl Columns {
     }
     /// Column index range whose centres lie in [lo, hi] (may be empty).
     pub fn range(&self, lo: f64, hi: f64) -> (i64, i64) {
-        ((lo / self.cell - 0.5).ceil() as i64, (hi / self.cell - 0.5).floor() as i64)
+        // ⌈·⌉, ⌊·⌋ by truncation (no libm call without SSE4.1); exact
+        // below 2⁵³, saturating beyond as `f64::ceil() as i64` does.
+        let (a, b) = (lo / self.cell - 0.5, hi / self.cell - 0.5);
+        let (ta, tb) = (a as i64, b as i64);
+        (if (ta as f64) < a { ta.saturating_add(1) } else { ta }, if (tb as f64) > b { tb.saturating_sub(1) } else { tb })
     }
     pub fn get(&self, i: i64, j: i64) -> f64 {
         let ((ti, ii), (tj, jj)) = (split(i), split(j));

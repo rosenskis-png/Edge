@@ -94,7 +94,6 @@ struct ElemEval<T: Real> {
     /// Moment of the ring's snow force about its ring point.
     ring_moment: Vec<Vec3<f64>>,
     load: T,
-    centroid: Vec3<T>,
     z_trial: Vec3<T>,
     friction: Vec3<T>,
 }
@@ -189,13 +188,37 @@ fn hull_cells(pts: &[[f64; 2]; 4], cols: &Columns, mut f: impl FnMut(i64, i64)) 
     }
 }
 
-/// One element's sweep candidates: by column, each row's span of them,
-/// and the plan boxes of the sweeps they came from.
+/// One element's sweep candidates, by row from `row0`: each row's runs of
+/// consecutive columns (first, last, offset of the first in `cands`).
 #[derive(Clone, Debug, Default)]
 struct Sweep {
-    cells: FixedMap<(i64, i64), Cand>,
-    rows: FixedMap<i64, (i64, i64)>,
-    boxes: Vec<[f64; 4]>,
+    row0: i64,
+    rows: Vec<(usize, usize)>,
+    runs: Vec<(i64, i64, usize)>,
+    cands: Vec<Cand>,
+    /// Column bounds of all candidates (i₀, i₁, j₀, j₁).
+    bounds: [i64; 4],
+}
+
+impl Sweep {
+    fn is_empty(&self) -> bool {
+        self.cands.is_empty()
+    }
+    /// Row `jj`'s runs.
+    fn row(&self, jj: i64) -> &[(i64, i64, usize)] {
+        let r = jj - self.row0;
+        if r < 0 || r as usize >= self.rows.len() {
+            return &[];
+        }
+        let (a, b) = self.rows[r as usize];
+        &self.runs[a..b]
+    }
+    /// Every candidate with its column.
+    fn iter(&self) -> impl Iterator<Item = ((i64, i64), &Cand)> + '_ {
+        self.rows.iter().enumerate().flat_map(move |(r, &(a, b))| {
+            self.runs[a..b].iter().flat_map(move |&(i0, i1, o)| (i0..=i1).map(move |ii| ((ii, self.row0 + r as i64), &self.cands[o + (ii - i0) as usize])))
+        })
+    }
 }
 
 /// A column of a triangle evaluated over T: swept this step, or near a
@@ -274,6 +297,10 @@ pub struct ColumnContact {
 fn crossf<T: Real>(a: Vec3<T>, b: Vec3) -> Vec3<T> {
     Vec3::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 }
+
+/// Plan distance from a triangle's row span within which the edge
+/// functions decide a column (the span ends carry round-off only).
+const EDGE_TOL: f64 = 1e-9;
 
 fn cross2(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
     ax * by - ay * bx
@@ -480,7 +507,6 @@ impl ColumnContact {
     fn scan(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>) -> Sweep {
         let el = &self.elems[e];
         let mut cands: FixedMap<(i64, i64), Cand> = FixedMap::default();
-        let mut boxes = Vec::new();
         if !self.settings.step_sweep || !el.rings.clone().all(|ri| self.start[ri].is_some()) {
             return Sweep::default();
         }
@@ -519,7 +545,6 @@ impl ColumnContact {
                 }
                 let pl = |q: Vec3| [q.x, q.y];
                 let pts = [pl(a0), pl(b0), pl(a1), pl(b1)];
-                let mut found = false;
                 hull_cells(&pts, cols, |ii, jj| {
                     let (x, y) = cols.centre(ii, jj);
                     let Some((s, t)) = invert_bilinear(pts[0], pts[1], pts[2], pts[3], x, y) else { return };
@@ -528,25 +553,39 @@ impl ColumnContact {
                     if plastic(pack, bd).0 <= reader.get(ii, jj) {
                         return;
                     }
-                    found = true;
                     let ent = cands.entry((ii, jj)).or_insert(Cand { b: f64::NEG_INFINITY, ring: j, vert: k, sigma: s, tau: t });
                     if bd > ent.b {
                         *ent = Cand { b: bd, ring: j, vert: k, sigma: s, tau: t };
                     }
                 });
-                if found {
-                    let f = |a: usize, mx: bool| pts.iter().fold(if mx { f64::NEG_INFINITY } else { f64::INFINITY }, |m, p| if mx { m.max(p[a]) } else { m.min(p[a]) });
-                    boxes.push([f(0, false), f(0, true), f(1, false), f(1, true)]);
-                }
             }
         }
-        let mut rows: FixedMap<i64, (i64, i64)> = FixedMap::default();
-        for &(ii, jj) in cands.keys() {
-            let r = rows.entry(jj).or_insert((ii, ii));
-            r.0 = r.0.min(ii);
-            r.1 = r.1.max(ii);
+        // Dense by row: runs of consecutive columns.
+        let mut keys: Vec<(i64, i64)> = cands.keys().map(|&(ii, jj)| (jj, ii)).collect();
+        keys.sort_unstable();
+        let mut sw = Sweep::default();
+        let Some(&(jlo, _)) = keys.first() else { return sw };
+        let jhi = keys.last().expect("nonempty").0;
+        sw.row0 = jlo;
+        sw.rows = vec![(0, 0); (jhi - jlo + 1) as usize];
+        sw.bounds = [i64::MAX, i64::MIN, jlo, jhi];
+        for (n, &(jj, ii)) in keys.iter().enumerate() {
+            let r = (jj - jlo) as usize;
+            let cont = n > 0 && keys[n - 1] == (jj, ii - 1);
+            if cont {
+                sw.runs.last_mut().expect("run").1 = ii;
+            } else {
+                if sw.rows[r].1 == 0 {
+                    sw.rows[r].0 = sw.runs.len();
+                }
+                sw.runs.push((ii, ii, sw.cands.len()));
+            }
+            sw.rows[r].1 = sw.runs.len();
+            sw.cands.push(cands[&(ii, jj)]);
+            sw.bounds[0] = sw.bounds[0].min(ii);
+            sw.bounds[1] = sw.bounds[1].max(ii);
         }
-        Sweep { cells: cands, rows, boxes }
+        sw
     }
 
     /// The f64 pass of element `e` at ring poses `pv`, `rvs` and vertices
@@ -670,7 +709,9 @@ impl ColumnContact {
                         }
                     }
                     let rel1 = out.rel.len();
-                    let check_sweep = !sw.cells.is_empty() && sw.boxes.iter().any(|bx| bx[0] <= xhi && bx[1] >= xlo && bx[2] <= yhi && bx[3] >= ylo);
+                    let bd = sw.bounds;
+                    let check_sweep = !sw.is_empty() && i0 <= bd[1] && i1 >= bd[0] && j0 <= bd[3] && j1 >= bd[2];
+                    let has_rel = rel1 > rel0;
                     let (mut mo, mut mc) = (Moments::default(), Moments::default());
                     let sw0 = out.swept.len();
                     for jj in j0..=j1 {
@@ -697,22 +738,27 @@ impl ColumnContact {
                         if xa > xb {
                             continue;
                         }
-                        let (ia, ib) = cols.range(xa - c, xb + c);
-                        let span = if check_sweep { sw.rows.get(&jj).copied() } else { None };
+                        let (ia, ib) = cols.range(xa - EDGE_TOL, xb + EDGE_TOL);
+                        let runs = if check_sweep { sw.row(jj) } else { &[] };
+                        let mut run = 0;
                         for ii in ia.max(i0)..=ib.min(i1) {
                             let x = (ii as f64 + 0.5) * c;
-                            if (x - xa < c || xb - x < c) && !inside_cw(&plan, x, y) {
+                            if (x - xa < EDGE_TOL || xb - x < EDGE_TOL) && !inside_cw(&plan, x, y) {
                                 continue;
                             }
                             let (xr, yr) = (x - o_x, y - o_y);
                             let zg = z0(x, y);
                             let m = reader.get(ii, jj);
-                            let near = out.rel[rel0..rel1].iter().any(|&ci| {
-                                let cg = &creases[j][ci].1;
-                                ((x - cg[0]) * cg[2] + (y - cg[1]) * cg[3]).abs() < half
-                            });
-                            let cand = match span {
-                                Some((s0, s1)) if ii >= s0 && ii <= s1 => sw.cells.get(&(ii, jj)).copied(),
+                            let near = has_rel
+                                && out.rel[rel0..rel1].iter().any(|&ci| {
+                                    let cg = &creases[j][ci].1;
+                                    ((x - cg[0]) * cg[2] + (y - cg[1]) * cg[3]).abs() < half
+                                });
+                            while run < runs.len() && runs[run].1 < ii {
+                                run += 1;
+                            }
+                            let cand = match runs.get(run) {
+                                Some(&(r0, _, o)) if ii >= r0 => Some(sw.cands[o + (ii - r0) as usize]),
                                 _ => None,
                             };
                             if near || cand.is_some() || all_dual {
@@ -761,8 +807,9 @@ impl ColumnContact {
         let mut pv = Vec::with_capacity(nr);
         let mut rvs = Vec::with_capacity(nr);
         let mut vv: Vec<Vec3> = Vec::with_capacity(nr * nv);
+        let rel = Station::rel_log(&av, &bv);
         for ri in el.rings.clone() {
-            let (p, r) = self.rings[ri].pose(&av, &bv);
+            let (p, r) = self.rings[ri].pose_rel(&av, &bv, rel);
             for v in &self.sections[ri].verts {
                 vv.push(p + r.mul_vec(Vec3::new(0.0, v[0], v[1])));
             }
@@ -1113,9 +1160,8 @@ impl ColumnContact {
         // Friction: one bristle per element, at the pressure centroid.
         let mut friction = Vec3::<T>::zero();
         let mut z_trial = Vec3::<T>::zero();
-        let mut centroid = (a.x + b.x) * T::cst(0.5);
         if load.val() > 0.0 {
-            centroid = first * (T::cst(1.0) / load);
+            let centroid = first * (T::cst(1.0) / load);
             let nb = if force.val().norm() > 0.0 { force.normalized() } else { Vec3::new(T::zero(), T::zero(), T::cst(1.0)) };
             // Share of node b, linear along the chord (clamped).
             let ab = b.x - a.x;
@@ -1148,7 +1194,7 @@ impl ColumnContact {
         if let Some(col) = collect {
             // Every column swept this step keeps its swept depth (filtered
             // as the surface is), in contact now or not.
-            for (&(ii, jj), cd) in sw.cells.iter() {
+            for ((ii, jj), cd) in sw.iter() {
                 let js = cd.ring;
                 if creases_t[js].is_none() {
                     creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
@@ -1159,7 +1205,7 @@ impl ColumnContact {
             col.max_sinkage = col.max_sinkage.max(max_sink);
             col.columns += ncols;
         }
-        ElemEval { out, force, ring_force, ring_moment, load, centroid, z_trial, friction }
+        ElemEval { out, force, ring_force, ring_moment, load, z_trial, friction }
     }
 
     fn term<T: Real>(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
@@ -1193,20 +1239,31 @@ impl ForceSystem for ColumnContact {
         TermBodies::two(self.nodes[n], self.nodes[n + 1])
     }
     fn begin_step(&mut self, ctx: &EvalCtx, guess: &[BodyState<f64>]) {
-        for e in 0..self.elems.len() {
+        self.sweeps = crate::world::par_map(self.elems.len(), |e| {
             let (a, b) = self.elem_states(e, guess);
-            self.sweeps[e] = self.scan(e, ctx.snow, &a, &b);
-            self.passes[e].get_mut().expect("pass cache").key = None;
+            self.scan(e, ctx.snow, &a, &b)
+        });
+        for p in self.passes.iter_mut() {
+            p.get_mut().expect("pass cache").key = None;
         }
     }
     fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
         let pack = ctx.snow.pack.clone();
-        let mut col = Collect::default();
-        for e in 0..self.elems.len() {
+        // The step's own sweeps, so that each element reuses its last
+        // residual's pass when at the same pose.
+        let evs = crate::world::par_map(self.elems.len(), |e| {
             let (a, b) = self.elem_states(e, states);
-            // The step's own sweep, so that the commit reuses the last
-            // residual's pass when it is at the same pose.
+            let mut col = Collect::default();
             let ev = self.eval(e, ctx.snow, &a, &b, ctx.h, &self.sweeps[e], Some(&self.passes[e]), Some(&mut col));
+            (ev, col)
+        });
+        let max_sinkage = evs.iter().fold(0.0f64, |m, (_, c)| m.max(c.max_sinkage));
+        let mut raises = Vec::with_capacity(evs.iter().map(|(_, c)| c.raises.len()).sum());
+        let mut columns = 0;
+        for (e, (ev, col)) in evs.into_iter().enumerate() {
+            raises.extend(col.raises);
+            columns += col.columns;
+            let (a, b) = self.elem_states(e, states);
             let br = &mut self.bristles[e];
             if ev.load <= 0.0 {
                 *br = Bristle::default();
@@ -1229,18 +1286,17 @@ impl ForceSystem for ColumnContact {
             }
             let sliding = br.sliding;
             let el = self.elems[e].clone();
+            let rel = Station::rel_log(&a, &b);
             for (r, ri) in el.rings.clone().enumerate() {
-                let st = &self.rings[ri];
-                let (p, rot) = st.pose(&a, &b);
+                let (p, rot) = self.rings[ri].pose_rel(&a, &b, rel);
                 let f = ev.ring_force[r];
-                self.reports[ri] = StationReport { load: f.norm(), force: f, friction: ev.friction * (f.norm() / ev.force.norm().max(1e-300)), centroid: p, max_sinkage: col.max_sinkage, sliding };
+                self.reports[ri] = StationReport { load: f.norm(), force: f, friction: ev.friction * (f.norm() / ev.force.norm().max(1e-300)), centroid: p, max_sinkage, sliding };
                 self.start[ri] = Some(self.sections[ri].verts.iter().map(|v| p + rot.mul_vec(Vec3::new(0.0, v[0], v[1]))).collect());
                 self.ring_last[ri] = Some(p);
             }
-            let _ = ev.centroid;
         }
-        self.pending = col.raises;
-        self.last_columns = col.columns;
+        self.pending = raises;
+        self.last_columns = columns;
         self.t = ctx.t;
     }
     fn imprint(&self, _states: &[BodyState<f64>], snow: &mut Snow) {

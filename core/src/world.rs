@@ -808,7 +808,7 @@ fn threads() -> usize {
 
 /// f(0), …, f(n − 1), computed on up to [`threads`] threads (term t on
 /// thread t mod k: neighbouring terms cost alike, so this balances).
-fn par_map<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
+pub(crate) fn par_map<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
     let k = threads().min(n);
     if k <= 1 {
         return (0..n).map(f).collect();
