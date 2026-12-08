@@ -39,8 +39,8 @@ for h in 2 1 0.5; do
     run "carve8-h$h" "R_path 22.2 / 22.5 / 22.5 m at h 2 / 1 / 0.5 ms" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=0.5 H=$h $CO gs
 done
 run carve8-sweep-all "R_path 22.2 m (sweep modes agree)" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=0.5 SWEEP_EDGES=all $CO gs
-run carve40 "R_path 27.7 m, ratio 0.86 (h 2 ms; sil 27.0, all 27.1: 0010 Open)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 $CO gs
-run carve40-sweep-all "R_path 27.1 m (sil-lines 27.7 at h 2 ms: 0010 Open)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 SWEEP_EDGES=all $CO gs
+run carve40 "R_path 26.7 m, ratio 0.88 (h 1 ms; sil 26.6, all 27.0; at h 2 ms 27.7: 0010 Open)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 H=1 $CO gs
+run carve40-sweep-all "R_path 27.0 m (h 1 ms)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 H=1 SWEEP_EDGES=all $CO gs
 # Speed limit and static hold (0008, on columns, 0.25 mm, F = 0).
 for v in 8 14; do
     run "speed$v" "v 8: R_path 22.7, ratio 0.99; v 14: R_path 37.1–37.2, ratio 0.61" "second half" V=$v EDGE=35 $CO gs
