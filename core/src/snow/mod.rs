@@ -22,12 +22,14 @@
 
 pub mod column;
 pub mod columns;
+pub mod crust;
 pub mod flow;
 pub mod memory;
 pub mod terrain;
 
 pub use column::{ColumnLaw, Layer};
 pub use columns::{COLUMN_CELL, Columns};
+pub use crust::{Crust, Plate, PlateSolve};
 pub use flow::{Edge, Edges, FlowLayer, StepReport};
 pub use memory::{Breakpoint, GridLine, Memory, Part};
 pub use terrain::{Terrain, Wave};

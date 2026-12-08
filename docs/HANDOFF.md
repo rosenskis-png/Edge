@@ -77,7 +77,7 @@ Read first:
    - groove riding (indirect so far);
    - carve → skid at other edge angles and on soft snow, and by edge angle at fixed speed;
    - time-step and resolution halving: the carve is within 3–4 % (0008); still to do for skid and static;
-   - breakable crust;
+   - breakable crust: the crust is a plate on the column law (0011, `crustlab`). It is validated against Hetényi and Hertz, and it holds then cracks at 250–2500 N/m line load across sourced ranges, after which it loses its support. Not yet coupled to the ski contact (0011 Open 1);
    - native/WASM identity: passes on the rig, bit-identical, on the column contact (the default; `wasm/identity.sh 1000`, 868f0a05dc794ecc at Newton tolerance 10⁻⁶, 2026-12-08) and on stations (`wasm/identity.sh 1000 stations`), independent of EDGE_THREADS;
    - dev viewer.
 
