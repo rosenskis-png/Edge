@@ -55,6 +55,12 @@ fn main() {
         c.world.snow.memory = Memory::new(cell * 1e-3);
     }
     println!("cornering {which}: H {hv} N/mm³, load {load} kg, edge {edge}°, v {speed} m/s, side force {f_side:+} N, h {} ms", h * 1e3);
+    let r_sc = edge_core::ski::SkiProfile::new(spec.ski.clone()).sidecut_radius();
+    println!(
+        "  sidecut radius {r_sc:.1} m, Howe R_sc·cos θ {:.1} m; carving limit v² = g·R·tan θ at R = Howe: {:.1} m/s",
+        r_sc * det::cos(edge.to_radians()),
+        (9.81 * r_sc * det::cos(edge.to_radians()) * det::tan(edge.to_radians())).sqrt()
+    );
     let wall = std::time::Instant::now();
     for i in 0..(0.3 / h).round() as usize {
         if let Err(e) = c.world.step_retry(RETRY_DEPTH) {

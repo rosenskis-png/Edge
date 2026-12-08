@@ -1,6 +1,6 @@
 # 0007 — System gate: the Mössner 2014 sledge turn
 
-**Status:** gate built, not passed. Carves on soft snow at low speed; on hard snow, and on soft snow at speed, the skis yaw at about half their carving rate.
+**Status:** gate built, not passed. After the outline fix (2026-12-08) both runs follow the measured track until the sledge is too fast and tips over outward. Speed (friction) and the unknown sledge geometry now set the result. Before the fix, the skis yawed at about half their carving rate on hard snow.
 
 ## The test
 Mössner et al. (2014) ran a rigid sledge on two skis, both edged 35°, on a 13° planar slope (Stuben, Mössner et al. 2001). It starts in a traverse and turns on its own, so the turn belongs to the skis and the snow alone. A theodolite surveyed the track of the loaded outer ski. Two runs:
@@ -95,8 +95,23 @@ Two diagnostics:
 
 The GS ski now carves on hard snow from F = −280 N, where the snow holds 0.57·N near the base normal, to F = +100 N, where the edge is over-tilted for the load and the snow pushes outward through the side face. The CA ski on soft snow under 150 N of side force carves with some skid.
 
+### Sledge with the fix (μ_k 0.04, μ_c 0.15, Table 1 mean H)
+
+| | Δ | Deviations along the track | Radius at arc s | End |
+|---|---|---|---|---|
+| GS | 7.71 m | ≤ 1.36 m over the first 43 m, then 3.6, 7.7 m | 23, 22, 24, 28 m to s = 18 m (measured ~25 m), then 34–41 m | inner ski at 0 N from 5.5 s (11 m/s), tips at 6.7 s |
+| CA | 12.61 m (was 14.9 m) | 0.15–3.3 m over the first 26 m, then 6.0, 9.2, 12.6 m | 11–15 m to s = 23 m (measured 10.5 m) | inner ski at 0 N at 5.5 s (7.5 m/s), outer at 6.0 s, tips |
+
+- **The path now holds.** The early turn matches: GS deviates at most 1.4 m where it earlier ran at 40–47 m radius.
+- **Both runs end tipped over.** The sledge rolls outward once lateral acceleration times centre-of-mass height beats half the stance against gravity. That depends on two assumptions (stance 0.45 m, centre of mass 0.40 m up) and on speed.
+- **We are too fast.** GS covered 49.5 m in 6.75 s, reaching 11.7 m/s; the measured run took 10.0 s for 66.9 m. CA covered 33.6 m in 6.95 s, against 41.7 m in 9.5 s.
+- **Their μ(v) of 0.08–0.12 includes all along-track dissipation.** Our μ_k of 0.04 plus what the contact dissipates is evidently well short of it.
+- Before the fix the CA run never got fast enough to tip, because its radius opened to ~58 m.
+
+Diagnostic in progress: both runs with μ_k set to their fitted μ (GS 0.107, CA 0.088), to test the path at their speeds. This is labelled a diagnostic: it double-counts our contact dissipation, and is not the model's prediction.
+
 ## Next
-*(Item 1 done, see above; item 2 reopened as a separate question, since the yaw deficit was not evidence for it.)*
+*(Item 1 done, see above; item 2 reopened as a separate question, since the yaw deficit was not evidence for it. Item 3, friction, is now the blocker, together with the sledge geometry: stance and centre-of-mass height decide when it tips.)*
 1. **Cornering bench, before any model change.** One ski on a carriage at a prescribed radius, speed, load and slip angle, on GS snow. It measures sideways force and yaw moment against slip: the ski's cornering characteristic.
    - It takes minutes, where the sledge takes hours.
    - It separates the contact law from the sledge.

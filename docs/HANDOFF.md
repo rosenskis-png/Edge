@@ -4,7 +4,7 @@ Read first:
 - `docs/references.md` lists every source, what we take from it and where.
 - `docs/provenance.md` gives the status of each mechanism: measured, physics or assumption.
 - `docs/constants.md` lists the values.
-- Decision 0003 (results b–e) covers the latest contact work; (e) is the continuous memory field. 0007 is the sledge gate.
+- Decision 0003 (results b–e) covers the latest contact work; (e) is the continuous memory field. 0007 is the sledge gate, 0008 the carving gates on the cornering bench.
 - Branch `claude/confident-carson-fyu2wi` is abandoned: never merge it.
 
 ## Built and verified
@@ -37,11 +37,15 @@ Read first:
 - **Flowing layer (0004).** See below.
 
 ## Next, in order
-1. **Sledge gate (0007): yaw deficit found and fixed; sledge rerun pending.**
-   - Before: hard-snow skis yawed at about half their carving rate (GS path ~45 m on a 23 m edge arc; CA Δ = 14.9 m against their 0.70 m).
-   - Cornering bench (`cornering`, minutes per run) traced this to the section's extrusion frame. Facets, swept hull, bridges and μ_c used the centreline tangent where a sidecut ski's outline runs along the edge line, so grooves were widened by |β|·half and carving stations appeared to skid.
-   - Fixed by extruding and sliding each section vertex along its own outline (`outline` in contact.rs). The GS bench ski now carves: R_path 27.3 m on R_e 27.0 m at F = 0, 25.7 on 24.7 m at F = −150 N.
-   - Next: sledge Δ with the fix, then friction for the times. Wall shear (0006 P6.5) stays open on its own merits; the yaw deficit no longer argues for it.
+1. **Sledge gate (0007): the path holds; friction and the unknown sledge geometry now decide it.**
+   - Before: hard-snow skis yawed at about half their carving rate (GS path ~45 m on a 23 m edge arc; CA Δ = 14.9 m).
+   - Cause: sections were extruded and slid along the centreline, where a sidecut ski's outline runs along the edge line. Fixed with `outline` in contact.rs.
+   - With the fix:
+     - GS stays within 1.4 m of the measured track for 43 m (Δ 7.7 m), and CA within 3.3 m for 26 m (Δ 12.6 m).
+     - Both then tip over outward at 1.5× the measured speed.
+     - Our μ_k 0.04 plus contact dissipation is short of their lumped μ 0.08–0.12, and stance and centre-of-mass height are assumed.
+   - In progress: runs with their μ as a diagnostic.
+   - Wall shear (0006 P6.5) stays open on its own merits.
 2. **Open contact items (0003 d, b):**
    - steep faces at small attack angle cut 27–39 % lighter in Tada's data (the model is invariant);
    - hard snow at 60° is short of tan Ψ: Theile's rate-dependent reload, which needs the virgin curve indexed by plastic sinkage;
@@ -49,10 +53,11 @@ Read first:
    - the 0–15° blend.
 3. **State variables:** post-crush hardening source, density and sintering memory; `Snowpack` built from a local layer state (0006).
 4. **Elastic-branch damping** (Mellor tan δ; one Zener state per column).
-5. **Remaining Milestone 1 gates:**
+5. **Remaining Milestone 1 gates** (0008 has the first pass of the carving gates: Howe in band, speed limit and carve → skid emerge, at 0.83·tan θ on hard snow):
    - static hold on a slope;
-   - groove riding;
-   - carve → skid;
+   - groove riding (indirect so far);
+   - carve → skid at other edge angles and on soft snow, and by edge angle at fixed speed;
+   - time-step and resolution halving (running for the carve);
    - breakable crust;
    - native/WASM identity;
    - dev viewer.

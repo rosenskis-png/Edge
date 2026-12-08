@@ -75,6 +75,7 @@ This is the single list of sources. The detail lives where each source is used: 
 |---|---|---|---|
 | Barthelmes 2018, TerRA | R | **ctx.** Real-time terramechanics with plastic-sinkage hysteresis but no spatial memory. Our memory raster does what it says it cannot. | provenance |
 | Kern et al. 2026, arXiv 2601.04547 | R | **ctx.** Regression-based real-time lunar terramechanics. | provenance |
+| Reid R.C., Haugen P., Gilgien M., Kipp R.W., Smith G.A. (2020). Alpine ski motion characteristics in slalom. *Front. Sports Act. Living* 2:25, doi 10.3389/fspor.2020.00025 | F (abstract and introduction verbatim; results via a summary, not yet checked against the tables) | **gate (band shape).** Field slalom on hard snow, six national-team skiers, 14 m sidecut skis. Measured radius against Howe's R_sc·cos θ: close above ~45° edge angle (RMSE 2.5–6.4 m), far above Howe below 45° (RMSE 42–72 m). The introduction cites Federolf (FE) agreeing below 40° and underestimating above, and Yoneyama et al. at ~2× the edge-defined radius. | 0008 (Howe gate) |
 | Muscolo & Binosi 2026. *Front. Sports Act. Living* 8:1887357 | R | **ctx.** Skier-safety review naming Mössner's hypoplastic contact and Federolf's groove as the state of the art. | provenance |
 | Shoop S. (1993). Methods survey (CRREL) | R | **ctx.** | provenance |
 
