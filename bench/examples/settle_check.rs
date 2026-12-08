@@ -47,7 +47,7 @@ fn main() {
             let fz: f64 = rep.iter().map(|r| r.force.z).sum();
             let d = rep.iter().map(|r| r.max_sinkage).fold(0.0, f64::max);
             let c = &rig.world.bodies[rig.carriage];
-            println!("t {:.2} s  N {n:7.1}  F_z {fz:7.1} (weight {w:.0})  δ_max {:.3} mm  v_carriage ({:+.4}, {:+.4}, {:+.4}) m/s  facets {}", i as f64 * 1e-3, d * 1e3, c.v.x, c.v.y, c.v.z, rig.world.snow.memory.facet_count());
+            println!("t {:.2} s  N {n:7.1}  F_z {fz:7.1} (weight {w:.0})  δ_max {:.3} mm  v_carriage ({:+.4}, {:+.4}, {:+.4}) m/s  kinks {}", i as f64 * 1e-3, d * 1e3, c.v.x, c.v.y, c.v.z, rig.world.snow.memory.kink_count());
         }
     }
 }

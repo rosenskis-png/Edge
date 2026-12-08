@@ -27,7 +27,7 @@ pub mod terrain;
 
 pub use column::{ColumnLaw, Layer};
 pub use flow::{Edge, Edges, FlowLayer, StepReport};
-pub use memory::{Breakpoint, GridLine, Memory};
+pub use memory::{Breakpoint, GridLine, Memory, Part};
 pub use terrain::{Terrain, Wave};
 
 use crate::math::Real;
@@ -237,6 +237,21 @@ impl Snowpack {
             return 0.0;
         }
         (delta - self.virgin_f64(delta) / self.ke).max(0.0)
+    }
+
+    /// [`Snowpack::plastic_after`] continued below the crush onset δ_e
+    /// along its tangent there (negative), and its slope dδ_p/dδ: the
+    /// memory finds where an imprint starts crushing by where this crosses
+    /// the old δ_p (decision 0009).
+    pub fn plastic_raw(&self, delta: f64) -> (f64, f64) {
+        let de = self.elastic_limit();
+        if delta > de {
+            let dp = self.column.pressure(crate::math::Dual::<1>::var(delta - de, 0)).d[0];
+            (self.plastic_after(delta), 1.0 - dp / self.ke)
+        } else {
+            let slope = 1.0 - self.column.initial_hardness() / self.ke;
+            ((delta - de) * slope, slope)
+        }
     }
 }
 

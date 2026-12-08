@@ -53,9 +53,9 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | CRUSH_SLOPE (μ_c full from face slope) | tan 15° | half sourced | μ_c is zero on a face that does not rise ahead of its across motion (physics: no crush rate) and full from 15°, the lowest edge angle Tada measured (data). The C² blend between is an assumption. |
 | μ_s | 0.12 | provisional | No source for ski-on-snow static friction. |
 | z_ref (bristle) | 0.2 mm | provisional | Pre-sliding displacement scale. No source. |
-| Memory cell | 2 mm | provisional | Set by the contact convergence gate. Sub-cell grooves are smeared. |
-| HALO_SLOPE (memory continuity) | 50 (dδ_p per unit L∞ distance) | numerical | Each memory cell's field reaches its neighbours tapered at this slope, so δ_p is continuous across cell borders (0003 e). Where neighbours disagree the field follows the higher one, falling off at 88.9° over disagreement/50. Assumes disagreements < 50·cell = 0.1 m. Walls steeper than 88.9° are rounded at borders only. |
-| HALO_TOL | 10⁻¹² m | numerical | A halo within this of a cell's own field over a breakpoint interval is treated as not rising above it (roundoff of planes in world coordinates). |
+| Memory cell | 2 mm | provisional | Set by the contact convergence gate. Straight grooves narrower than a cell are exact (0009); where kink lines cross inside a cell its interior is a continuous guess. |
+| KINKS_PER_EDGE (memory) | 8 | numerical | Kinks of δ_p kept per grid edge (0009). Room for a track crossing an edge (edge, bevel, base, both plastic fronts) and a few older kinks; beyond it the kink whose removal changes δ_p least is dropped, in both cells alike, so the loss is smooth. |
+| Memory roundoff tolerances (`straight_tol`, `planar_tol`) | 10⁻¹³ + 10⁻¹²·\|v\| m; 10⁻¹⁴ + 10⁻¹³·\|v\| m | numerical | A value on a chord within `straight_tol` is not a kink; a piece whose vertices lie on one plane within `planar_tol` is one plane, which bounds the field's continuity error across cell borders (0009). |
 | Quadrature `max_piece` | 10 mm | provisional | Set by the contact convergence gate; exact for plane terrain with the linear law. |
 | Edge corner segments | 8 per corner | accepted | Sagitta 0.5 % of the tune radius. |
 

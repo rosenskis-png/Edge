@@ -171,4 +171,6 @@ fn main() {
         mean(&|r| r.2),
         wall.elapsed().as_secs_f64()
     );
+    let (cells, pieces, lines) = c.world.snow.memory.mesh_counts();
+    println!("  memory: {} kinks, {cells} cells with pieces ({pieces} pieces, {lines} lines)", c.world.snow.memory.kink_count());
 }

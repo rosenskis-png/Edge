@@ -63,7 +63,7 @@ use super::model::{SkiModel, Station};
 use super::section::Section;
 use crate::body::{BodyId, BodyState, Wrench};
 use crate::math::{Dual, Mat3, Real, Vec3, perturb_rot};
-use crate::snow::{Breakpoint, GridLine, Snow};
+use crate::snow::{Breakpoint, GridLine, Part, Snow};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 
 /// 3-point Gauss–Legendre on [−1, 1].
@@ -378,7 +378,7 @@ struct Bridge {
     u_moving: f64,
     /// Section vertex at the fixed end (the section as it is, shifted back
     /// to the last commit's position), and δ_p per metre of depth past δ_e
-    /// (see `facet_imprint`).
+    /// (see `Snowpack::plastic_after`).
     vertex_fixed: usize,
     scale: f64,
     /// Section vertex that swept the strip.
@@ -413,32 +413,6 @@ impl Bridge {
         };
         let other = (!self.moving).then(|| line(self.u_moving, self.beta_moving));
         std::iter::once(line(self.u_fixed, self.beta_fixed)).chain(other)
-    }
-}
-
-/// A station's committed imprint (see `facet_imprint`): the swept lower
-/// hull's edges as height planes, whose max is the hull's underside, and
-/// its two ends as (u, β), the band they bound running along the end
-/// vertices' outlines as for [`Bridge`]. The raster is raised from the
-/// same planes as the facets, so the two agree on every node.
-struct SweptImprint {
-    planes: Vec<[f64; 3]>,
-    /// Box of the swept slab, [x0, x1, y0, y1], and the shift to the
-    /// sweep's other end (zero without a sweep).
-    bbox: [f64; 4],
-    shift: Vec3,
-    ends: [(f64, f64); 2],
-    a: f64,
-    b: f64,
-    w0: f64,
-}
-
-impl SweptImprint {
-    /// Height of the imprint's underside at (x, y), if inside its band.
-    fn z_at(&self, x: f64, y: f64) -> Option<f64> {
-        let (u, dw) = (self.a * x + self.b * y, self.b * x - self.a * y - self.w0);
-        let [(u0, k0), (u1, k1)] = self.ends;
-        (u - k0 * dw >= u0 && u - k1 * dw <= u1).then(|| self.planes.iter().map(|z| z[0] + z[1] * x + z[2] * y).fold(f64::NEG_INFINITY, f64::max))
     }
 }
 
@@ -957,7 +931,7 @@ impl SkiContact {
             if dl <= de {
                 continue;
             }
-            // δ_p = plastic_after(δ) as in `facet_imprint` (affine past δ_e).
+            // δ_p = plastic_after(δ) (affine past δ_e for a linear column).
             let scale = snow.pack.plastic_after(dl) / (dl - de);
             let z = fr.plane_t(e[0].2, (e[1].1 - e[0].1) / du, (outline(r, fl[e[0].4]) + outline(r, fl[e[1].4])) * 0.5);
             let plane = [scale * (h0 - tx * p.x - ty * p.y - z[0] - de), scale * (tx - z[1]), scale * (ty - z[2])];
@@ -1227,177 +1201,62 @@ impl SkiContact {
         (p, e.f - e.friction, e.m - (e.centroid - p).cross(e.friction), e.load)
     }
 
-    /// Footprint of station `k` in the horizontal plane and its imprint on
-    /// the memory grid: δ_p ← max(δ_p, δ − p_col(δ)/k_e) at every grid node
-    /// under the slab.
-    fn imprint_station(&self, k: usize, states: &[BodyState<f64>], snow: &mut Snow) {
+    /// The regions station `k` imprints at a commit (decision 0009): its
+    /// section extruded along the ski over its slab, swept in a straight
+    /// line from its position at the previous commit (when there is one).
+    /// For a convex section the swept underside is the lower convex hull of
+    /// the two positions' vertices, so its height is one max of planes
+    /// (rotation between commits is ignored in the sweep). It covers the
+    /// slab at either end of the sweep (horizontally, along the ski),
+    /// between the hull's ends (lines along the end vertices' outlines).
+    fn stamp_parts(&self, k: usize, states: &[BodyState<f64>]) -> Vec<Part> {
         let (a, b) = self.node_states(k, states);
         let st = &self.stations[k];
-        let sec = &self.sections[k];
+        let (sec, fl) = (&self.sections[k], &self.flare[k]);
         let (p, r) = st.pose(&a, &b);
         let half = 0.5 * st.tributary;
-        let from = self.sweep_from[k];
-        let (facets, imprint) = Self::facet_imprint(sec, &self.flare[k], from, p, &r, half, snow);
-        // The raster is raised at the nodes under the same swept imprint as
-        // the facets (one imprint, two representations that agree at every
-        // node; decision 0003, 2026-12-08 c), over the slab at either end
-        // of the sweep.
-        let mut marks = Vec::new();
-        if let Some(im) = &imprint {
-            let c = snow.memory.cell();
-            let [x0, x1, y0, y1] = im.bbox;
-            let (i0, i1) = ((x0 / c).ceil() as i64, (x1 / c).floor() as i64);
-            let (j0, j1) = ((y0 / c).ceil() as i64, (y1 / c).floor() as i64);
-            for gi in i0..=i1 {
-                for gj in j0..=j1 {
-                    let (x, y) = (gi as f64 * c, gj as f64 * c);
-                    let Some(z) = im.z_at(x, y) else { continue };
-                    let q = Vec3::new(x, y, z);
-                    let in_slab = |o: Vec3| r.tmul_vec(q - o).x.abs() <= half;
-                    if !(in_slab(p) || in_slab(p + im.shift)) {
-                        continue;
-                    }
-                    let dl = snow.terrain.height(x, y) - z;
-                    if dl > 0.0 {
-                        marks.push((gi, gj, snow.pack.plastic_after(dl)));
-                    }
-                }
-            }
-        }
-        for (gi, gj, v) in marks {
-            snow.memory.raise(gi, gj, v);
-        }
-        for ((ci, cj), planes) in facets {
-            snow.memory.add_facet(ci, cj, planes);
-        }
-    }
-
-    /// Facets (decision 0003). The station's section, extruded along the ski
-    /// over its slab, swept in a straight line from its position at the
-    /// previous commit (when there is one): for a convex section the swept
-    /// underside is the lower convex hull of the two positions' vertices, so
-    /// its imprint stays one concave min-of-planes (rotation between commits
-    /// is ignored in the sweep). Cells where that imprint kinks below the
-    /// surface (a hull vertex: an edge, a bevel line) or meets it (the front
-    /// where the base leaves the snow) are made detailed here, before the
-    /// commit raises the nodes. Returned: the facet for every detailed cell
-    /// under the sweep, to add after the raise.
-    ///
-    /// δ_p = plastic_after(δ) = a·(δ − δ_e) past the crush onset δ_e, with a
-    /// constant for a linear post-crush law (exact: an affine map keeps the
-    /// min-of-planes form); otherwise a is the secant from δ_e to the
-    /// deepest point sampled (approximation). Terrain is taken as its tangent plane over a
-    /// cell.
-    #[allow(clippy::type_complexity)]
-    #[allow(clippy::too_many_arguments)]
-    fn facet_imprint(sec: &Section, fl: &[[f64; 2]], from: Option<Vec3>, p: Vec3, r: &Mat3, half: f64, snow: &mut Snow) -> (Vec<((i64, i64), Vec<[f64; 3]>)>, Option<SweptImprint>) {
-        let Some(fr) = Frame::new(p, r) else { return (Vec::new(), None) };
-        let across = |q: Vec3| fr.across(q);
-        let shift = from.filter(|q| (*q - p).norm() <= MAX_SWEEP).map(|q| q - p);
-        let hull = swept_hull(sec, fl, p, r, &fr, shift);
-        // Outline direction at each hull point (see [`outline`]), and how
-        // far a plane's span across the ski drifts over the slab.
-        let t_at = |h: &(f64, f64, Vec3, u8, usize)| outline(r, fl[h.4]);
-        let drift = half * hull.iter().map(|h| (fr.across(t_at(h)) / fr.along(t_at(h))).abs()).fold(0.0, f64::max);
-        // Each hull edge as a height plane z = c₀ + c_x·x + c_y·y, with its
-        // span across the ski.
-        let mut fp: Vec<(f64, f64, [f64; 3])> = Vec::new();
+        let Some(fr) = Frame::new(p, &r) else { return Vec::new() };
+        let shift = self.sweep_from[k].filter(|q| (*q - p).norm() <= MAX_SWEEP).map(|q| q - p);
+        let hull = swept_hull(sec, fl, p, &r, &fr, shift);
+        let t_at = |h: &(f64, f64, Vec3, u8, usize)| outline(&r, fl[h.4]);
+        let mut planes = Vec::new();
         for e in hull.windows(2) {
             let du = e[1].0 - e[0].0;
-            if du < 1e-12 {
-                continue;
+            if du >= 1e-12 {
+                planes.push(fr.plane_t(e[0].2, (e[1].1 - e[0].1) / du, (t_at(&e[0]) + t_at(&e[1])) * 0.5));
             }
-            fp.push((e[0].0, e[1].0, fr.plane_t(e[0].2, (e[1].1 - e[0].1) / du, (t_at(&e[0]) + t_at(&e[1])) * 0.5)));
         }
-        if fp.is_empty() {
-            return (Vec::new(), None);
+        if planes.is_empty() {
+            return Vec::new();
         }
-        let beta = |h: &(f64, f64, Vec3, u8, usize)| {
-            let t = t_at(h);
-            fr.across(t) / fr.along(t)
-        };
-        let (h0, h1) = (&hull[0], &hull[hull.len() - 1]);
         let mut bbox = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
         for h in &hull {
             for q in [h.2 + t_at(h) * half, h.2 - t_at(h) * half] {
                 bbox = [bbox[0].min(q.x), bbox[1].max(q.x), bbox[2].min(q.y), bbox[3].max(q.y)];
             }
         }
-        let imprint = SweptImprint {
-            planes: fp.iter().map(|f| f.2).collect(),
-            bbox,
-            shift: shift.unwrap_or_else(Vec3::zero),
-            ends: [(h0.0, beta(h0)), (h1.0, beta(h1))],
-            a: -fr.xa.y / fr.al,
-            b: fr.xa.x / fr.al,
-            w0: fr.w0,
+        // u = a·x + b·y across, w = b·x − a·y along; the band's ends are
+        // u − β(w − w0) = u_end (β of the end vertex's outline).
+        let (ua, ub) = (-fr.xa.y / fr.al, fr.xa.x / fr.al);
+        let beta = |h: &(f64, f64, Vec3, u8, usize)| {
+            let t = t_at(h);
+            fr.across(t) / fr.along(t)
         };
-        let terrain = &snow.terrain;
-        let depth = |x: f64, y: f64| terrain.height(x, y) - fp.iter().map(|f| f.2[0] + f.2[1] * x + f.2[2] * y).fold(f64::NEG_INFINITY, f64::max);
-        // Lines along the ski that trigger detail: interior hull vertices
-        // below the surface, and crossings of the surface between vertices.
-        let mut lines: Vec<(Vec3, Vec3)> = Vec::new();
-        let dz: Vec<f64> = hull.iter().map(|h| terrain.height(h.2.x, h.2.y) - h.2.z).collect();
-        for k in 0..hull.len() {
-            if k > 0 && k + 1 < hull.len() && dz[k] > 0.0 {
-                lines.push((hull[k].2, t_at(&hull[k])));
-            }
-            if k + 1 < hull.len() && (dz[k] > 0.0) != (dz[k + 1] > 0.0) {
-                let t = dz[k] / (dz[k] - dz[k + 1]);
-                lines.push((hull[k].2 + (hull[k + 1].2 - hull[k].2) * t, (t_at(&hull[k]) + t_at(&hull[k + 1])) * 0.5));
-            }
-        }
-        let c = snow.memory.cell();
-        let cell_of = |q: Vec3| ((q.x / c).floor() as i64, (q.y / c).floor() as i64);
-        let steps = ((2.0 * half / (0.125 * c)).ceil() as usize).max(1);
-        // Each line sample's cell and depth, kept as the deepest per cell.
-        let mut deepest: std::collections::HashMap<(i64, i64), f64> = std::collections::HashMap::new();
-        for &(q0, t) in &lines {
-            for i in 0..=steps {
-                let q = q0 + t * (-half + 2.0 * half * i as f64 / steps as f64);
-                let d = depth(q.x, q.y);
-                deepest.entry(cell_of(q)).and_modify(|m| *m = m.max(d)).or_insert(d);
-            }
-        }
-        let mut cells: std::collections::BTreeSet<(i64, i64)> = deepest.keys().copied().collect();
-        for &(ci, cj) in &cells {
-            snow.memory.make_detailed(ci, cj);
-        }
-        // Every detailed cell under the sweep receives the facet.
-        let (mut x0, mut x1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-        for h in &hull {
-            for q in [h.2 + t_at(h) * half, h.2 - t_at(h) * half] {
-                (x0, x1, y0, y1) = (x0.min(q.x), x1.max(q.x), y0.min(q.y), y1.max(q.y));
-            }
-        }
-        cells.extend(snow.memory.detailed_cells_in(x0, y0, x1, y1));
-        let mut out = Vec::new();
-        for (ci, cj) in cells {
-            let (xc, yc) = ((ci as f64 + 0.5) * c, (cj as f64 + 0.5) * c);
-            let corners = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)].map(|(dx, dy)| (xc + dx * c, yc + dy * c));
-            // Deepest point in the cell: a corner or where a line crosses it.
-            let mut dl = corners.iter().map(|&(x, y)| depth(x, y)).fold(f64::NEG_INFINITY, f64::max);
-            if let Some(&d) = deepest.get(&(ci, cj)) {
-                dl = dl.max(d);
-            }
-            let de = snow.pack.elastic_limit();
-            if dl <= de {
-                continue;
-            }
-            let scale = snow.pack.plastic_after(dl) / (dl - de);
-            let h0 = terrain.height(xc, yc);
-            let (tx, ty) = terrain.gradient(xc, yc);
-            let us = corners.map(|(x, y)| across(Vec3::new(x, y, 0.0)));
-            let (u0, u1) = us.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &u| (lo.min(u), hi.max(u)));
-            let (u0, u1) = (u0 - drift, u1 + drift);
-            let planes: Vec<[f64; 3]> = fp
-                .iter()
-                .filter(|(lo, hi, _)| *hi >= u0 && *lo <= u1)
-                .map(|(_, _, z)| [scale * (h0 - tx * xc - ty * yc - z[0] - de), scale * (tx - z[1]), scale * (ty - z[2])])
-                .collect();
-            out.push(((ci, cj), planes));
-        }
-        (out, Some(imprint))
+        let (h0, h1) = (&hull[0], &hull[hull.len() - 1]);
+        let (k0, k1) = (beta(h0), beta(h1));
+        let band = [
+            GridLine::unit(-ua + k0 * ub, -ub - k0 * ua, -h0.0 + k0 * fr.w0),
+            GridLine::unit(ua - k1 * ub, ub + k1 * ua, h1.0 - k1 * fr.w0),
+        ];
+        let hh = half * fr.al;
+        let slab = |o: Vec3| {
+            let w = ub * o.x - ua * o.y;
+            [GridLine::unit(ub, -ua, w + hh), GridLine::unit(-ub, ua, -w + hh)]
+        };
+        std::iter::once(p)
+            .chain(shift.map(|d| p + d))
+            .map(|o| Part { planes: planes.clone(), region: band.iter().copied().chain(slab(o)).collect(), bbox, end_dir: [ua, ub] })
+            .collect()
     }
 }
 
@@ -1425,10 +1284,12 @@ impl ForceSystem for SkiContact {
         if snow.terrain.is_none() {
             return;
         }
-        for k in 0..self.stations.len() {
-            if self.reports[k].load > 0.0 {
-                self.imprint_station(k, states, snow);
-            }
-        }
+        let parts: Vec<Part> = (0..self.stations.len()).filter(|&k| self.reports[k].load > 0.0).flat_map(|k| self.stamp_parts(k, states)).collect();
+        let (terrain, pack) = (&snow.terrain, &snow.pack);
+        let ground = |x: f64, y: f64| {
+            let (gx, gy) = terrain.gradient(x, y);
+            (terrain.height(x, y), gx, gy)
+        };
+        snow.memory.stamp(&parts, &ground, &|d| pack.plastic_raw(d));
     }
 }

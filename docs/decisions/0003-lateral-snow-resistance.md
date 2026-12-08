@@ -246,6 +246,8 @@ The residual below tan Ψ has two causes:
   - Edge angles 0–15° are an interpolation.
 
 ### Result 2026-12-07 (e): a continuous memory field
+**Superseded 2026-12-08 by decision 0009.** Halos are a penalty method for continuity: neighbours still disagreed by up to mm on their borders, and the 50:1 ramp carried load under a face (CA settle: Δ 2.3·10⁴ N). The memory now stores its detail on grid edges, which neighbouring cells share. The solver change (Levenberg–Marquardt on non-descent directions) below stands.
+
 **Symptom.** Settles stalled in Newton (one-ski rig on flat hard snow at step 258–295; the sledge within 0.1 s). A jump finder (`World::jump_report`) located the cause: one station's force changed from −0.13 to −2214 N under a 10⁻⁸ perturbation of the iterate, on a 10⁻¹⁴-long piece next to a face vertex.
 
 **Cause.** δ_p jumped across the borders of detailed cells.

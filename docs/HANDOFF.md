@@ -4,7 +4,7 @@ Read first:
 - `docs/references.md` lists every source, what we take from it and where.
 - `docs/provenance.md` gives the status of each mechanism: measured, physics or assumption.
 - `docs/constants.md` lists the values.
-- Decision 0003 (results b–e) covers the latest contact work; (e) is the continuous memory field. 0007 is the sledge gate, 0008 the carving gates on the cornering bench.
+- Decision 0003 (results b–d) covers the contact work; 0009 is the memory (δ_p stored on shared grid edges, continuous by construction). 0007 is the sledge gate, 0008 the carving gates on the cornering bench.
 - Branch `claude/confident-carson-fyu2wi` is abandoned: never merge it.
 
 ## Built and verified
@@ -18,8 +18,7 @@ Read first:
 - **Snow column law (0002, 0006 P6).**
   - L5 crush front: elastic k_e up to σ_b, then σ_b + h·(δ − δ_e).
   - Federolf piste states (soft/average/hard), with k_e = `KE_SURFACE` 10¹⁰ Pa/m (Theile, near-surface). The Mössner presets are kept for tests.
-  - Plastic memory: 2 mm raster plus facet memory for edge cuts.
-  - The memory field is continuous across cell borders (0003 e): each cell takes the max of its own terms and its neighbours' terms tapered by `HALO_SLOPE`. Before this, δ_p jumped at borders and Newton stalled.
+  - Plastic memory (0009): δ_p at 2 mm nodes plus its kinks along each grid edge; each cell rebuilds its interior from its four edges, so the field is continuous by construction. An imprint is an exact max on nodes and edges. Straight grooves narrower than a cell are exact; crossing kink lines inside one cell are a continuous guess.
   - Contact force is the exact gradient of the column work; the Jacobian is consistent.
 - **Step sweep (0003 c).** Incremental plastic update within a step: bridges plus a crush-work flux, ramped over `SWEEP_RAMP`. A straight cut is exact at any step.
   - It is the one discontinuity left in the contact: bridges switch with the swept hull's topology, and the flux loads the friction. Under friction a few steps per run fail and are retried in half steps (sledge: `RETRY_DEPTH` 5). `SWEEP=0` gives no retries.
@@ -46,14 +45,15 @@ Read first:
      - Our μ_k 0.04 plus contact dissipation is short of their lumped μ 0.08–0.12, and stance and centre-of-mass height are assumed.
    - In progress: runs with their μ as a diagnostic.
    - Wall shear (0006 P6.5) stays open on its own merits.
-2. **Open contact items (0003 d, b):**
+2. **Bridge switches (0003 c):** the step sweep's representation of the swept floor changes when its hull's topology does, and that is now the only source of Newton retries (see Flags). Make the bridge and no-bridge forms agree at a hull degeneracy. Then re-run the 0008 gates: the memory change moved the cornering bench (R_path 28.3 → 27.6 m, ω/(v/R_e) 0.97 → 0.89 since the first pass).
+3. **Open contact items (0003 d, b):**
    - steep faces at small attack angle cut 27–39 % lighter in Tada's data (the model is invariant);
    - hard snow at 60° is short of tan Ψ: Theile's rate-dependent reload, which needs the virgin curve indexed by plastic sinkage;
    - μ_c's snow-state dependence;
    - the 0–15° blend.
-3. **State variables:** post-crush hardening source, density and sintering memory; `Snowpack` built from a local layer state (0006).
-4. **Elastic-branch damping** (Mellor tan δ; one Zener state per column).
-5. **Remaining Milestone 1 gates** (0008 has the first pass of the carving gates: Howe in band, speed limit and carve → skid emerge, at 0.83·tan θ on hard snow):
+4. **State variables:** post-crush hardening source, density and sintering memory; `Snowpack` built from a local layer state (0006).
+5. **Elastic-branch damping** (Mellor tan δ; one Zener state per column).
+6. **Remaining Milestone 1 gates** (0008 has the first pass of the carving gates: Howe in band, speed limit and carve → skid emerge, at 0.83·tan θ on hard snow):
    - static hold on a slope: holds at 22° and 30° equivalents with no creep (0008), on the bench rather than a true slope;
    - groove riding (indirect so far);
    - carve → skid at other edge angles and on soft snow, and by edge angle at fixed speed;
@@ -85,19 +85,20 @@ Read first:
   - Ski torsion modulus and loss factors.
 - **Performance:** one ski on fresh snow is ~13× slower than real time at h = 0.5 ms (6.5 ms/step).
   - Sledge (two skis, 1–3·10⁴ facets, h = 1 ms), GS, first 100 run steps: 1386 ms/step on 2026-12-08 before these changes; 366 ms/step on one thread now, 244 on two. Settle: 254 → 46 s.
+  - Edge memory (0009): GS settle 44 s on two threads, 3·10⁴ kinks; GS without the sweep 173 ms/step on one thread (other jobs running). On the cornering bench the memory (stamp, cell rebuilds, lookups) is ~45 % of the time, with ~22 pieces per cell that has kinks, mostly fans where near-parallel kink lines did not pair. Better pairing is the next speedup.
   - Results are bit-identical on the cornering bench and the sledge settle: plan cache per pose, imprint bucketing, envelope walk, hashed tiles, tan(slope) kept, δ_p looked up once per breakpoint window, parallel terms.
   - The strip-end fix (0007, 2026-12-08 b) is the one change to results.
   - Terms (contact stations, rods, joints) are evaluated on `EDGE_THREADS` threads (default: all cores, at most 16) and summed in a fixed order, so results do not depend on the thread count. Set `EDGE_THREADS=1` per job when running several jobs at once.
-  - Profile now: breakpoints ~35 %, plane lookups ~20 %, add_facet ~9 % (sample grid), terms 6 %. Serial at commit: the imprint (stations share cells, so it stays in order).
+  - Profile before the edge memory: breakpoints ~35 %, plane lookups ~20 %, add_facet ~9 % (sample grid), terms 6 %. Serial at commit: the imprint (stations share cells, so it stays in order).
   - Next if needed: an exact pre-filter for the envelope walk's crossing search; split the imprint into a parallel geometry phase and an ordered apply; loosening the Newton tolerance (≈15 % fewer iterations) would be a decision-0001 change, not an optimization.
-- **Solver stalls at contact-force discontinuities.**
-  - Newton stalls on some steps (descent probe ≪ 0 at ε = 10⁻⁸; the jump report points at a contact station), and the half-step retry usually rescues them.
-  - CA settle: 11 rescues with the old strip ends, 1 with the fixed ones.
-  - At μ_k 0.088 the CA settle still failed at step 26 of a chunk. Nudging μ_k by 10⁻⁶ relative passes, so this is chance along the trajectory, not a regime.
-  - Cause found (2026-12-08): not the strip's fixed end but a memory halo. Neighbouring cells disagree by up to mm on their shared border, and the HALO_SLOPE = 50 ramp that glues them sits under a loaded face. Then ψ_p·∇δ_p jumps by ~10⁴ N across a µm band (CA settle: station 36, Δ 2.3·10⁴ N).
-  - Disagreement sources: exact facets next to raster chords; frozen corners vs live nodes; the 4-facet cap dropping a facet in one cell only; the detail trigger missing real kink lines (the plastic front at δ_e, and crossings with older memory).
-  - Two continuity patches tried (committed 2026-12-08 as experimental): raster marks from the same swept imprint as the facets, and old-only hull edges kept as fixed bridges. The CA settle still fails, now at step 23. Cornering V=8 moved: load 183→193 N, R_path 28.3→27.2 m, ω/(v/R_e) 0.97→0.87. Gates not re-run.
-  - Conclusion: halos are a penalty method for continuity, and HALO_SLOPE is a penalty constant that now carries load. Design review: store the memory's detail on shared grid edges, so continuity holds by construction (decision pending).
+- **Solver retries at the step sweep's bridge switches.**
+  - Newton stalls on some steps (descent probe ≪ 0 at ε = 10⁻⁸; the jump report points at a contact station), and the half-step retry rescues them (sledge `RETRY_DEPTH` 5).
+  - The memory cause is gone: halos (CA settle Δ 2.3·10⁴ N) were replaced by the edge memory (0009), and the CA settle passes.
+  - Located 2026-12-08 with a plan diff at the failing iterate (a debug hook, not committed). With the station's plan held fixed, its force changes by 10⁻⁹ N over the probe; replanned, by 3–9 N. In every case the sweep's bridge set changed: a swept-hull edge coplanar with a face appears or vanishes at finite width (moving bridges, and the old-only "fixed" bridges of 40f6ea3).
+  - The swept floor itself is continuous there; its representation is not. Under a bridge a face rests on δ_p = plastic_after(δ) moving with the vertex, plus the crush flux at the vertex; without it, on memory with the column law's crush work. The pressure is the same; ψ_p·G and the flux are not. A µm mismatch against k_e = 10¹⁰ Pa/m is newtons.
+  - GS sledge, first 400 run steps (μ_k 0.107, one thread): no retries with `SWEEP=0`. With the sweep, 66 retried steps (64 without the fixed bridges, so they are not the cause). The halo memory, same window: 20 retried, but 10.4 Newton iterations per step against 7.7 now and 2.6× the wall time per step.
+  - Fix direction (a decision, 0003 c): make the two representations agree at a hull degeneracy, e.g. count the strip's crush work in one form only, or fade a bridge in by how far its hull vertex lies below the current face.
+- **Skid rig settle fails** at step 64 of 150 (`skid`, last correction 1.1·10⁻⁷, just above tolerance), with the halo memory too: pre-existing, not yet bisected.
 - **Large worlds:** the Newton tolerance floor is 64 ulps of position per step, so it grows with distance from the origin (10⁻⁹ m/s at 1 km). Positions must be kept local (origin rebasing or per-region frames) before the terrain milestone.
 - **Energy accounting:** the rig's energy total omits the friction bristle's stored energy, so with friction it can rise by ~10⁻⁵ J in a step. Frictionless it never rises.
 - **`World::solve_static` has no friction** (the bristle advances with the step's velocity). Static checks run dynamically.

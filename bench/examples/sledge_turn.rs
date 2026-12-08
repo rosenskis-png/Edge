@@ -212,7 +212,7 @@ fn main() {
     }
     let load = |sl: &Sledge, k: usize| sl.contact(k).reports().iter().map(|s| s.load).sum::<f64>();
     println!("  settle: {settle_retries} steps retried in half steps");
-    println!("  settled in {:.0} s wall: N_out {:.0} N, N_in {:.0} N (weight {:.0} N), facets {}", wall.elapsed().as_secs_f64(), load(&sl, 0), load(&sl, 1), 76.2 * 9.81 * det::cos(13f64.to_radians()), sl.world.snow.memory.facet_count());
+    println!("  settled in {:.0} s wall: N_out {:.0} N, N_in {:.0} N (weight {:.0} N), kinks {}", wall.elapsed().as_secs_f64(), load(&sl, 0), load(&sl, 1), 76.2 * 9.81 * det::cos(13f64.to_radians()), sl.world.snow.memory.kink_count());
     {
         let v = sl.world.bodies[sl.frame].v;
         let lat = sl.normal.cross(sl.forward);
@@ -261,7 +261,7 @@ fn main() {
                 retried += usize::from(k > 1);
                 if std::env::var("STEPLOG").is_ok() {
                     let load = |k: usize| sl.contact(k).reports().iter().map(|s| s.load).sum::<f64>();
-                    println!("    step {i}: it {} line {} reg {} nd {} corr {:.1e} N_out {:.0} N_in {:.0} facets {}", st.iterations, st.line_evals, st.regularized, st.non_descent, st.last_correction, load(0), load(1), sl.world.snow.memory.facet_count());
+                    println!("    step {i}: it {} line {} reg {} nd {} corr {:.1e} N_out {:.0} N_in {:.0} kinks {}", st.iterations, st.line_evals, st.regularized, st.non_descent, st.last_correction, load(0), load(1), sl.world.snow.memory.kink_count());
                 }
             }
             Err(e) => {

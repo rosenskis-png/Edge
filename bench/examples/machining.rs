@@ -211,7 +211,7 @@ fn run_mu(pack: &Snowpack, cell: f64, theta: f64, n_total: f64, mu: f64) -> (f64
         let st = &c.stations()[k];
         let (p, r) = st.pose(&s[m.bodies[st.node]], &s[m.bodies[st.node + 1]]);
         let edge = c.sections()[k].verts.iter().map(|v| p + r.mul_vec(Vec3::new(0.0, v[0], v[1]))).min_by(|a, b| a.z.total_cmp(&b.z)).unwrap();
-        println!("    profile (cell {:.4} mm, depth {:.3} mm, facets {}): y − y_edge [mm], δ_p [mm]", cell * 1e3, e * 1e3, snow.memory.facet_count());
+        println!("    profile (cell {:.4} mm, depth {:.3} mm, kinks {}): y − y_edge [mm], δ_p [mm]", cell * 1e3, e * 1e3, snow.memory.kink_count());
         for i in -20..=20 {
             let dy = i as f64 * 0.1e-3;
             print!(" {:+.1}:{:.3}", dy * 1e3, snow.memory.at(p.x, edge.y + dy) * 1e3);
