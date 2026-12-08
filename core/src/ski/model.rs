@@ -94,12 +94,21 @@ impl Station {
     /// base normal pointing out of the topsheet). `a`, `b` are the states of
     /// nodes `node` and `node + 1`.
     pub fn pose<T: Real>(&self, a: &BodyState<T>, b: &BodyState<T>) -> (Vec3<T>, Mat3<T>) {
+        self.pose_rel(a, b, Self::rel_log(a, b))
+    }
+    /// The nodes' relative rotation log(R_aᵀ R_b), which every station of
+    /// an element shares.
+    pub fn rel_log<T: Real>(a: &BodyState<T>, b: &BodyState<T>) -> Vec3<T> {
+        a.r.transpose().mul(&b.r).log_rot()
+    }
+    /// [`Station::pose`] given the element's [`Station::rel_log`].
+    pub fn pose_rel<T: Real>(&self, a: &BodyState<T>, b: &BodyState<T>, rel: Vec3<T>) -> (Vec3<T>, Mat3<T>) {
         let pa = a.point(self.la);
         let pb = b.point(self.lb);
         let ta = a.r.col(0) * T::cst(self.arc);
         let tb = b.r.col(0) * T::cst(self.arc);
         let ph = hermite(pa, ta, pb, tb, self.w);
-        let rw = a.r.mul(&exp_rot(a.r.transpose().mul(&b.r).log_rot() * T::cst(self.w)));
+        let rw = a.r.mul(&exp_rot(rel * T::cst(self.w)));
         let p = ph + rw.mul_vec(Vec3::cst(self.c_off));
         let r = rw.mul(&Mat3::cst(&self.c_rot));
         (p, r)

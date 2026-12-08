@@ -665,14 +665,37 @@ fn root(g: impl Fn(f64) -> f64, mut a: f64, mut b: f64, mut ga: f64, mut gb: f64
 /// Jacobian of the station map at the current configuration: rows are the
 /// station point velocity and angular velocity, columns (v_a, ω_a, v_b, ω_b).
 pub(crate) fn station_jacobian(st: &Station, a: &BodyState<f64>, b: &BodyState<f64>) -> [[f64; 12]; 6] {
-    let var = |k: usize| Dual::<12>::var(0.0, k);
-    let seed = |s: &BodyState<f64>, o: usize| BodyState::<Dual<12>> {
-        x: Vec3::cst(s.x) + Vec3::new(var(o), var(o + 1), var(o + 2)),
-        r: perturb_rot(&s.r, Vec3::new(var(o + 3), var(o + 4), var(o + 5))),
-        v: Vec3::cst(s.v),
-        w: Vec3::cst(s.w),
-    };
-    let (p, r) = st.pose(&seed(a, 0), &seed(b, 6));
+    station_jacobian_with(st, &JacobianSeeds::new(a, b))
+}
+
+/// The nodes' states seeded with their 12 coordinates (positions, then
+/// world-frame rotation increments, a before b), and their relative
+/// rotation's log over them: what the Jacobians of all stations of an
+/// element share.
+pub(crate) struct JacobianSeeds {
+    a: BodyState<Dual<12>>,
+    b: BodyState<Dual<12>>,
+    rel: Vec3<Dual<12>>,
+}
+
+impl JacobianSeeds {
+    pub(crate) fn new(a: &BodyState<f64>, b: &BodyState<f64>) -> Self {
+        let var = |k: usize| Dual::<12>::var(0.0, k);
+        let seed = |s: &BodyState<f64>, o: usize| BodyState::<Dual<12>> {
+            x: Vec3::cst(s.x) + Vec3::new(var(o), var(o + 1), var(o + 2)),
+            r: perturb_rot(&s.r, Vec3::new(var(o + 3), var(o + 4), var(o + 5))),
+            v: Vec3::cst(s.v),
+            w: Vec3::cst(s.w),
+        };
+        let (a, b) = (seed(a, 0), seed(b, 6));
+        let rel = Station::rel_log(&a, &b);
+        Self { a, b, rel }
+    }
+}
+
+/// [`station_jacobian`] from an element's [`JacobianSeeds`].
+pub(crate) fn station_jacobian_with(st: &Station, seeds: &JacobianSeeds) -> [[f64; 12]; 6] {
+    let (p, r) = st.pose_rel(&seeds.a, &seeds.b, seeds.rel);
     let rv = r.val();
     let mut j = [[0.0; 12]; 6];
     for k in 0..12 {
