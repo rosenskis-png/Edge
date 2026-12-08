@@ -4,7 +4,7 @@
 //! depend on the time step; with memory frozen within the step it loses hold
 //! as the step grows (0003, 2026-12-07 b). Also reports Newton effort.
 //!
-//! Usage: skid [v_side m/s] [edge deg]
+//! Usage: skid [v_side m/s] [edge deg]   (env SWEEP, H, MU_CRUSH, TRACE, SETTLE)
 use edge_bench::rig::{Rig, RigSpec};
 use edge_core::math::Vec3;
 use edge_core::ski::ContactSettings;
@@ -32,8 +32,11 @@ fn main() {
             spec.h = h;
             spec.contact = ContactSettings { step_sweep: sweep, ..ContactSettings::default() };
             let mut rig = Rig::build(&spec);
-            // Settle under gravity for 0.15 s.
-            let settle = (0.15 / h) as usize;
+            // Settle under gravity (SETTLE s, default 0.6). After 0.15 s, the
+            // old default, the rig still rang (F_z 2.7× its weight at the
+            // kick), and the result measured that transient (2026-12-08).
+            let settle_s = std::env::var("SETTLE").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.6);
+            let settle = (settle_s / h) as usize;
             for i in 0..settle {
                 if let Err(e) = rig.world.step() {
                     panic!("settle step {i} of {settle}: {e:?}");

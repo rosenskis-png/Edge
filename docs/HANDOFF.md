@@ -99,7 +99,13 @@ Read first:
   - GS sledge, first 400 run steps (μ_k 0.107, one thread): no retries with `SWEEP=0`. With the sweep, 66 retried steps (64 without the fixed bridges, so they are not the cause). The halo memory, same window: 20 retried, but 10.4 Newton iterations per step against 7.7 now and 2.6× the wall time per step.
   - Why it jumps (analysis, 2026-12-08): the step's potential is continuous across the switch (at the degeneracy the bridge plane is the face's own plastic floor F* = plastic_after(δ), and ψ(δ, F*) + W_D = ψ(δ, δ_p,old)), but the force is not its gradient there. The face force takes ∇ of the bridge plane as if it were fixed in the world while the plane moves with the vertex, so at the degeneracy the bridge still pushes sideways by ≈ p_v·∇F*, and the flux at the vertex vanishes with it.
   - Fix direction (a decision, 0003 c): a variational strip. Per column Π = D(δ_p,old → F) + E(δ, F) with F = max(F*, bridge floor); since ∂Π/∂F = 0 at F = F* (plastic consistency), Π is C¹ across the switch whatever the hull does. It brings back the strip-depth terms 0003 c dropped to keep a straight cut at exactly tan Ψ, so that check must be redone with them.
-- **Skid rig settle fails** at step 64 of 150 (`skid`, last correction 1.1·10⁻⁷, just above tolerance), with the halo memory too: pre-existing, not yet bisected.
+- **Skid rig** (2026-12-08): its settle failure (step 64) bisected to the fixed bridges of 40f6ea3, now removed (they also changed no GS retry count). The old 0.15 s settle kicked a rig still ringing (F_z 2.7× weight), so the bench measured a transient; the default is now 0.6 s. Settled, the halo and edge memories agree (11.16 vs 11.27 m/s² at 1 ms); the halo memory gives 11.16 / 11.52 / 12.68 m/s² at h = 1 / 0.5 / 0.25 ms, an impact transient not converged in h (pre-existing).
+- **Carving gates re-run (2026-12-08, edge memory, T = 2 s):**
+  - Speed limit table: matches 0008 to within 0.4 m.
+  - Static hold: no creep (1.138 mm at −170 N, 2.018 mm at −250 N).
+  - Halving: 27.2 / 27.0 / 27.0 m (h 2 / 1 ms, cell 1 mm).
+  - Howe: 25° 30.2 m, 35° 26.6 m (in band). 15° 40.0 m (wide).
+  - 45° and 55° diverge in yaw after ~1 s (slip to −30° and −60°) at 2 mm cells; at 1 mm cells 45° holds (slip −0.53°, R 21 m). Not the kink cap (16 and 32 also diverge), not the fixed bridges. Not yet known whether the halo memory also diverged after 0008's averaging window.
 - **Large worlds:** the Newton tolerance floor is 64 ulps of position per step, so it grows with distance from the origin (10⁻⁹ m/s at 1 km). Positions must be kept local (origin rebasing or per-region frames) before the terrain milestone.
 - **Energy accounting:** the rig's energy total omits the friction bristle's stored energy, so with friction it can rise by ~10⁻⁵ J in a step. Frictionless it never rises.
 - **`World::solve_static` has no friction** (the bristle advances with the step's velocity). Static checks run dynamically.

@@ -389,12 +389,6 @@ struct Bridge {
     /// end passes through the vertex and bounds its faces' pieces).
     beta_fixed: f64,
     beta_moving: f64,
-    /// Whether the edge joins the last commit's section to the current one
-    /// (a vertex sweeping its strip). Otherwise both ends are the last
-    /// commit's: part of where the section was, kept as a floor so that
-    /// the swept underside stays one continuous field when a current vertex
-    /// leaves the hull ("moving" then names the end with the higher u).
-    moving: bool,
 }
 
 impl Bridge {
@@ -403,16 +397,12 @@ impl Bridge {
         let s = (self.u_moving - self.u_fixed).signum();
         s * (u - self.beta_fixed * dw - self.u_fixed) > 0.0 && s * (u - self.beta_moving * dw - self.u_moving) < 0.0
     }
-    /// The band's fixed ends as lines in (x, y), given the sweep's (a, b)
-    /// (u = a·x + b·y, w = b·x − a·y) and w0: one, or both for an edge of
-    /// the last commit's section.
-    fn fixed_lines(&self, a: f64, b: f64, w0: f64) -> impl Iterator<Item = GridLine> {
-        let line = move |u: f64, k: f64| {
-            let nrm = (1.0 + k * k).sqrt();
-            GridLine { a: (a - k * b) / nrm, b: (b + k * a) / nrm, level: (u - k * w0) / nrm }
-        };
-        let other = (!self.moving).then(|| line(self.u_moving, self.beta_moving));
-        std::iter::once(line(self.u_fixed, self.beta_fixed)).chain(other)
+    /// The band's fixed end as a line in (x, y), given the sweep's (a, b)
+    /// (u = a·x + b·y, w = b·x − a·y) and w0.
+    fn fixed_line(&self, a: f64, b: f64, w0: f64) -> GridLine {
+        let k = self.beta_fixed;
+        let nrm = (1.0 + k * k).sqrt();
+        GridLine { a: (a - k * b) / nrm, b: (b + k * a) / nrm, level: (self.u_fixed - k * w0) / nrm }
     }
 }
 
@@ -431,9 +421,6 @@ struct Sweep {
     de: f64,
     /// Station position at the last commit.
     q0: Vec3,
-    /// Blend weight of the edges of the last commit's section: that of the
-    /// station's own travel across the ski (see [`sweep_weight`]).
-    still_w: f64,
 }
 
 /// [`Frame`] over any [`Real`], from the station pose.
@@ -481,10 +468,6 @@ impl Sweep {
         self.bridges
             .iter()
             .map(|br| {
-                if !br.moving {
-                    // Where the section was: fixed in the world.
-                    return (br.plane.map(T::cst), T::cst(self.still_w));
-                }
                 let (qf, qm) = self.ends(&fr, br, p, r, fl, vert);
                 let (uf, um) = (fr.across(qf), fr.across(qm));
                 // The plane through q_f rising sl per unit u and containing
@@ -583,11 +566,10 @@ impl View<'_> {
             (t.is_finite() && t > lo.max(1e-12) && t < hi.min(1.0 - 1e-12)).then_some(t)
         };
         for br in &self.sw.bridges {
-            for line in br.fixed_lines(self.sw.a, self.sw.b, self.sw.w0) {
-                if let Some(t) = inside(&line, 0.0, 1.0) {
-                    // The band's fixed end: δ_p may jump there.
-                    extra.push(Breakpoint { t, line: Some(line), jump: true });
-                }
+            let line = br.fixed_line(self.sw.a, self.sw.b, self.sw.w0);
+            if let Some(t) = inside(&line, 0.0, 1.0) {
+                // The band's fixed end: δ_p may jump there.
+                extra.push(Breakpoint { t, line: Some(line), jump: true });
             }
         }
         for w in out.windows(2) {
@@ -923,8 +905,12 @@ impl SkiContact {
         let mut bridges = Vec::new();
         for e in hull.windows(2) {
             let du = e[1].0 - e[0].0;
-            // An edge of the current section is the faces themselves.
-            if (e[0].3 == 0 && e[1].3 == 0) || du < 1e-12 {
+            // Only edges joining the last commit's section to the current
+            // one: an edge of the current section is the faces themselves,
+            // and one of the last commit's is in memory (its imprint). Such
+            // edges were once kept as fixed bridges (40f6ea3); they made
+            // the skid rig's settle fail and changed no retry count (0009).
+            if e[0].3 == e[1].3 || du < 1e-12 {
                 continue;
             }
             let dl = (terrain.height(e[0].2.x, e[0].2.y) - e[0].2.z).max(terrain.height(e[1].2.x, e[1].2.y) - e[1].2.z);
@@ -936,15 +922,14 @@ impl SkiContact {
             let z = fr.plane_t(e[0].2, (e[1].1 - e[0].1) / du, (outline(r, fl[e[0].4]) + outline(r, fl[e[1].4])) * 0.5);
             let plane = [scale * (h0 - tx * p.x - ty * p.y - z[0] - de), scale * (tx - z[1]), scale * (ty - z[2])];
             // Tag 1 is the last commit (fixed), tag 0 the current pose.
-            let (f, m) = if e[0].3 == 1 && e[1].3 == 0 { (e[0], e[1]) } else if e[0].3 == 0 { (e[1], e[0]) } else { (e[0], e[1]) };
+            let (f, m) = if e[0].3 == 1 { (e[0], e[1]) } else { (e[1], e[0]) };
             let beta = |v: usize| {
                 let t = outline(r, fl[v]);
                 fr.across(t) / fr.along(t)
             };
-            bridges.push(Bridge { plane, u_fixed: f.0, u_moving: m.0, vertex_fixed: f.4, scale, vertex: m.4, beta_fixed: beta(f.4), beta_moving: beta(m.4), moving: e[0].3 != e[1].3 });
+            bridges.push(Bridge { plane, u_fixed: f.0, u_moving: m.0, vertex_fixed: f.4, scale, vertex: m.4, beta_fixed: beta(f.4), beta_moving: beta(m.4) });
         }
-        let still_w = sweep_weight(fr.across(d));
-        Sweep { bridges, a: -fr.xa.y / fr.al, b: fr.xa.x / fr.al, w0: fr.w0, still_w, hc: h0 - tx * p.x - ty * p.y, tx, ty, de, q0 }
+        Sweep { bridges, a: -fr.xa.y / fr.al, b: fr.xa.x / fr.al, w0: fr.w0, hc: h0 - tx * p.x - ty * p.y, tx, ty, de, q0 }
     }
 
     /// Contact forces of station `k` given its nodes' states, its plan and
@@ -1060,7 +1045,7 @@ impl SkiContact {
         // deeper along a straight-line path. A real cut at constant depth
         // has no such support, and without them the straight cut gives
         // F_c = tan Ψ·N, F_z = N exactly at any step, so they are left out.
-        for br in sw.bridges.iter().filter(|br| br.moving) {
+        for br in &sw.bridges {
             let (qf, qm) = sw.ends(&fr, br, p, &r, fl, vert);
             let du = fr.across(qm) - fr.across(qf);
             let sg = sweep_weight(du) * du.val().signum();
