@@ -4,7 +4,7 @@ Read first:
 - `docs/references.md` lists every source, what we take from it and where.
 - `docs/provenance.md` gives the status of each mechanism: measured, physics or assumption.
 - `docs/constants.md` lists the values.
-- Decision 0003 (results b–e) covers the latest contact work; (e) is the continuous memory field.
+- Decision 0003 (results b–e) covers the latest contact work; (e) is the continuous memory field. 0007 is the sledge gate.
 - Branch `claude/confident-carson-fyu2wi` is abandoned: never merge it.
 
 ## Built and verified
@@ -37,7 +37,11 @@ Read first:
 - **Flowing layer (0004).** See below.
 
 ## Next, in order
-1. **System gate: the Mössner 2014 sledge turn.** Track error with memory 0.14 m (carver), 0.44 m (GS). Needs game presets switched to the Federolf states and a sledge rig.
+1. **Sledge gate (0007): built, not passed.**
+   - Carves on soft snow at low speed: CA radius 10.8–12.1 m against 10.5 m measured.
+   - On hard snow, and on soft snow above ~6 m/s, the skis yaw at half their carving rate: GS path ~45 m on a 23 m edge arc. CA Δ = 14.9 m against their 0.70 m at the same snow.
+   - Diagnosis: no restoring yaw moment, and the forebody carries no sideways force. Ruled out: stiffness, binding, camber, μ_c, step sweep.
+   - Next: a single-ski cornering bench (force and yaw moment against slip angle), then decide wall shear as a snow property (0006 P6.5).
 2. **Open contact items (0003 d, b):**
    - steep faces at small attack angle cut 27–39 % lighter in Tada's data (the model is invariant);
    - hard snow at 60° is short of tan Ψ: Theile's rate-dependent reload, which needs the virgin curve indexed by plastic sinkage;

@@ -7,8 +7,9 @@
 //!
 //! The snow is a linear column at their measured hardness H (Table 1)
 //! through our contact law (column work, facet memory, crushing friction):
-//! nothing is fitted. Their reported Δ for comparison (best-fit H, S, μ(v)):
-//! hypoplastic 0.44 m (GS), 0.14 m (CA); elastic 0.60 m, 7.5 m.
+//! nothing is fitted. Their Δ at the Table 1 means: hypoplastic 0.85 m (GS),
+//! 0.70 m (CA); elastic 2.32 m, 10.47 m. With H, S fitted: 0.44, 0.14; 0.60,
+//! 7.5 m. Their μ(v) is fitted to light-barrier times in every case.
 //!
 //! Usage: sledge_turn gs|ca
 //! Env: H (ms, default 1), HV (N/mm³, overrides Table 1), MU_K (bristle
@@ -104,7 +105,10 @@ struct Run {
     s_track: f64,
     t_run: f64,
     track: &'static [(f64, f64)],
+    /// Their Δ (m) with the best-fit snow (hypoplastic, elastic), and with
+    /// the Table 1 means, the fair comparison for this unfitted run.
     delta_paper: (f64, f64),
+    delta_mean: (f64, f64),
 }
 
 /// EI, GJ (N·m²) from spring constants: C = EI/L_seg with L_seg = L/19.
@@ -146,6 +150,7 @@ fn run(name: &str) -> Run {
                 t_run: 10.0,
                 track: &GS_TRACK,
                 delta_paper: (0.44, 0.60),
+                delta_mean: (0.85, 2.32),
             }
         }
         "ca" => {
@@ -172,6 +177,7 @@ fn run(name: &str) -> Run {
                 t_run: 9.5,
                 track: &CA_TRACK,
                 delta_paper: (0.14, 7.5),
+                delta_mean: (0.70, 10.47),
             }
         }
         _ => panic!("run: gs or ca"),
@@ -389,7 +395,7 @@ fn main() {
     let dev: Vec<f64> = r.track.iter().map(|&p| dist_to_path(p, &path)).collect();
     let delta = dev.iter().cloned().fold(0.0, f64::max);
     println!("  deviations per track point (m): {}", dev.iter().map(|d| format!("{d:.2}")).collect::<Vec<_>>().join(" "));
-    println!("  Δ = {delta:.2} m (theirs: hypoplastic {:.2}, elastic {:.2})", r.delta_paper.0, r.delta_paper.1);
+    println!("  Δ = {delta:.2} m (theirs at the Table 1 means: hypoplastic {:.2}, elastic {:.2}; best fit {:.2}, {:.2})", r.delta_mean.0, r.delta_mean.1, r.delta_paper.0, r.delta_paper.1);
     match t_arc {
         Some(t) => println!("  time to cover {:.1} m: {t:.2} s (measured {:.1} s, {:+.0}%)", r.s_track, r.t_run, (t / r.t_run - 1.0) * 100.0),
         None => println!("  covered {arc:.1} m of {:.1} m in {:.2} s", r.s_track, times.last().unwrap()),

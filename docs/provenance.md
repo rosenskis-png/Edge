@@ -17,6 +17,7 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 | Mechanism | Status | Basis / note |
 |---|---|---|
 | Ski as discrete Cosserat rod; joint compliance integrated from the section | physics, verified | Beam theory; matches analytic bending and twist (`bench/tests/structure.rs`), structural error ≤ 0.25 % |
+| Sledge fixture (0007): binding pitch free at toe and heel, heel free along the ski; stance 0.45 m, centre of mass 0.40 m up and midway | pitch and heel from the paper's model; stance and centre of mass are assumptions | Mössner et al. 2014 joins boot sole and binding with spherical joints. Clamping the pitch locks the ski straight under the boot (a 0.6 m gap on GS snow). The path is sensitive to the centre of mass's lateral position. |
 | Section properties from construction: EI = E·w·t³/12, GJ (Roark thin rectangle) | physics | constants.md |
 | Laminate moduli `e_flex`, `g_torsion`, core, density | estimate | Chosen so EI, torsion frequency and mass land in published ranges; a sourced distribution is wanted |
 | Structural damping, stiffness-proportional per family (β = η/ω₁) | assumption | Real laminate damping is closer to hysteretic; over-damps high modes. Loss factor η is an estimate |

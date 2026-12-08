@@ -45,7 +45,7 @@ This is the single list of sources. The detail lives where each source is used: 
 | Lieu D.K., Mote C.D. (1984). Ice machining at negative rake | C | **data, ctx.** Ice cutting; edge bite below grain scale. | 0003 gate (via Komissarov); 0006 P3 |
 | Brown R.L., Outwater J.O. (1989). Negative-rake snow pushing. ASTM STP 1022:329–336 | C | **ctx.** Lead for the face-failure mechanism. | 0006 P4 |
 | Mössner M. et al. (2004) | C | **data.** Sideways onset S·ε, independent of edge angle. | provenance |
-| Mössner M. et al. (2014). Carved-turn sledge experiments and simulation | R | **data + system gate.** S = 0.06–0.15 N/mm² from sledge fits. Unload branch 10–100× the load branch. Whole-turn tracks (13° slope, 35° edging, GS and carver): error 0.14 m with memory vs 7.5 m elastic. | Planned system gate; 0006 P6 item 5; provenance |
+| Mössner M. et al. (2014). Carved-turn sledge experiments and simulation | R | **data + system gate.** GS and carver sledge tracks on a 13° slope at 35° edging. Δ at Table 1 mean snow: hypoplastic 0.85 / 0.70 m, elastic 2.32 / 10.47 m; fitted: 0.44 / 0.14 m, 0.60 / 7.5 m; μ(v) fitted to light-barrier times (0.08–0.12). Ski chain of 19 segments, C = EI/0.1 m. Spherical boot-sole joints (pitch free). 1D hypoplastic memory with reload ≈ 10–12×H. Wall shear S·ε per length. S = 0.06–0.15 N/mm². | `sledge_turn`, `bench/src/sledge.rs`; 0007; 0006 P6 item 5; provenance |
 
 ## Friction (ski base on snow)
 | Source | Access | What we take | Where |

@@ -1,0 +1,66 @@
+# 0007 — System gate: the Mössner 2014 sledge turn
+
+**Status:** gate built, not passed. Carves on soft snow at low speed; on hard snow, and on soft snow at speed, the skis yaw at about half their carving rate.
+
+## The test
+Mössner et al. (2014) ran a rigid sledge on two skis, both edged 35°, on a 13° planar slope (Stuben, Mössner et al. 2001). It starts in a traverse and turns on its own, so the turn belongs to the skis and the snow alone. A theodolite surveyed the track of the loaded outer ski. Two runs:
+- **GS:** giant-slalom skis, hard snow, H = 0.670 ± 0.075 N/mm³, track 66.9 m in 10.0 s.
+- **CA:** carver skis, soft snow, H = 0.120 ± 0.046 N/mm³, track 41.7 m in 9.5 s.
+
+The paper gives everything a forward simulation needs except the sledge's stance width, centre-of-mass height and lateral position, and frame inertia. Those are assumptions here (stance 0.45 m, centre of mass 0.40 m up, midway between the skis).
+
+The measure is Δ, the largest distance from a track point to the simulated path of the outer ski's mount point. Their results:
+
+| | GS hypoplastic | GS elastic | CA hypoplastic | CA elastic |
+|---|---|---|---|---|
+| Table 1 mean H, S | 0.85 m | 2.32 m | 0.70 m | 10.47 m |
+| H, S fitted within ±1 SD | 0.44 m | 0.60 m | 0.14 m | 7.5 m |
+
+In every case their μ(v) is fitted to light-barrier times: 0.096–0.118 (GS) and 0.080–0.096 (CA). That covers all along-track dissipation, compaction included. Our run is unfitted, so the fair comparison is the Table 1 row.
+
+Bench: `cargo run --release -p edge-bench --example sledge_turn gs|ca`, h = 2 ms. A run takes 1–2 h. Diagnostics:
+- `PROFILE`: station loads and sinkage, the edge line's radius in the snow, sideways velocity and force.
+- `YAWLOG`: yaw rate against the carving rate, and the snow's sideways force and moment for forebody and afterbody.
+- `STEPLOG`, `RETRY_LOG`.
+
+## Inputs checked
+- **Stiffness.** Their spring constants are per joint of a 19-segment chain with joints 0.1 m apart, so EI = C·0.1 m. The GS peak is 740 N·m², plausible for a 19 mm race ski. Our conversion, C·L/19, is within 4 % for GS and 13 % low for CA. That gap is negligible next to the effects below.
+- **Binding.** In their model the boot sole joins the binding through spherical joints, with the toe bracketed and the heel on a slide. Our rig binding clamped the pitch at toe and heel, which locks the ski straight under the boot. Under 430 N that left a 0.6 m gap at the GS centre, and full edge contact would need ~700 N. `SledgeSpec::pitch_kr = 0` frees the pitch as theirs does: settled, the GS edge line in the snow then has a 27.4 m radius, the pure carve being 27.1 m.
+
+## Results (μ_k 0.04, μ_c 0.15, Table 1 mean H)
+- **CA, clamped:** Δ = 17.3 m. Track time 7.14 s.
+- **CA, pitch free:** Δ = 14.9 m. Track time 6.97 s (−27 %, so too little friction).
+  - The first 13 m follow the track within 0.4 m, at radius 10.8–12.1 m against 10.5 m measured (clamped: 13.4–13.9 m).
+  - Past the fall line (v > 6 m/s, outer ski 600–700 N) the radius opens to ~58 m. The measured track keeps turning at ~10 m.
+- **GS, both bindings:** radius 40–47 m from the start, against ~25 m measured and 27 m pure carve. Freeing the pitch does not change it.
+
+## Diagnosis: a yaw deficit on hard snow
+Moving GS skis are bent to an edge radius of 23 m in the snow, yet the sledge's path radius is ~45 m. Mean over 0.25–0.5 s:
+- yaw rate 0.074 rad/s, against 0.146 rad/s for v/R_e;
+- slip at the mount a steady 0.4°;
+- net snow yaw moment ≈ 0 (−2.5 and +1.8 N·m on the two skis);
+- snow's sideways force 89 N outward, which balances gravity's pull toward the fall line.
+
+So this is an equilibrium, not a transient: the snow produces no restoring moment for a yaw rate half the carve's.
+
+The forebody carries almost no sideways force, ±2 N per station on 114 N of load. The sideways force sits in the afterbody behind the boot, as a couple: inward at 0.1–0.45 m, outward at 0.49–0.73 m. The more load a ski takes, the wider the path. With the centre of mass over the outer ski (830 N on it) the radius reaches ~100 m.
+
+**Ruled out:**
+- stiffness conversion, binding pitch, camber (the ski reaches the carve shape);
+- centre-of-mass position (it makes the path wider, not tighter);
+- crushing friction (μ_c = 0: same yaw rate);
+- the step sweep (`SWEEP=0`: same).
+
+**Left: the base contact law.** In a vertical-column world a station cutting fresh snow offers no resistance to a small slip angle, because its swept cross-section does not change. Sideways stiffness comes only from stations that follow a groove cut ahead of them. On hard snow the forebody penetrates ~1 mm under light load, and the loaded afterbody cuts below the forebody's groove. So the front of the ski steers weakly and the back cannot hold the line alone.
+
+Mössner's model is different. It has an explicit wall-shear force S·ε per length on every subsegment moving into its wall, and its "hypoplastic" memory is one-dimensional: a follower is in reload whenever its edge is shallower than the deepest point ahead, wherever it sits sideways.
+
+The data side of this is already open in [0006](0006-one-snow.md) P6, item 5. The sideways onset is wall shear τ·e (S_f ≈ 0.13 MPa), a property separate from crush onset, whereas vertical columns give H·e². The gate is now system-level evidence for that item: shear is what holds a carve on hard snow.
+
+## Next
+1. **Cornering bench, before any model change.** One ski on a carriage at a prescribed radius, speed, load and slip angle, on GS snow. It measures sideways force and yaw moment against slip: the ski's cornering characteristic.
+   - It takes minutes, where the sledge takes hours.
+   - It separates the contact law from the sledge.
+   - Compare against Mössner's model, with and without its S·ε term.
+2. **Then decide the wall-shear property (0006 P6.5).** This is a snow-model decision, not a sledge fix.
+3. **Friction for the time comparison.** Their μ(v) lumps all along-track dissipation. Ours is μ_k plus what the contact dissipates, so compare times only once the path holds.
