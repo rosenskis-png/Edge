@@ -67,6 +67,19 @@ Single-threaded at 0.5 mm the step costs ~4.4 ms:
 | setup | 0.4 | 9 % |
 | commit | 0.15 | 3 % |
 
+**In a skid** the cost was the sweep: every swept column was found, stored and written (2026-12-08). Single-threaded, at 0.5–0.7 s into the 40 m/s skid bench (55–66 m/s, slip −50 to −64°), 153 ms per step: the scan 119 ms (646 000 swept columns per step), the commit's writes 18, the force 16. Of the swept columns, 1.4 % lie under the ski at the end of the step, and 95 % of those carry no pressure (swept deeper than the face lies now). Three changes, results bit-identical:
+1. **Sweep edges.** Only lines along the ski on the silhouette against the motion (`SWEEP_EDGES=sil-lines`, the default; Results).
+2. **Swept strips as patches.** Candidates are scanned only where the faces lie below the surface at the guess (plus a ring spacing and `SWEEP_MARGIN`). A patch reaching beyond is recorded on the snow's tiles as the patch itself and written into its columns only when a ski's wetted band is about to cover them; a read before then evaluates the patch at the column (`Columns::sweep`, `settle`, `Reader`). A skid's strip, ≈ v·h wide per step, is usually forgotten unread.
+3. **Zero-pressure swept columns** are settled in the f64 pass, without dual numbers.
+
+| (ms per 2 ms step) | before | after |
+|---|---|---|
+| 40 m/s skid bench, T = 0.6 s, 4 threads | 21.7 | 11.0 |
+| the developed skid above, 1 thread: scan / writes / force | 119 / 18 / 16 | 11 / 4 / 16 |
+| 8 m/s carve, 4 threads | 2.2 | 2.4 |
+
+The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the force is now the largest part, and every one of its 29 000 contact columns per step is in fresh snow (in the 8 m/s carve, 2 %: the ski re-presses its own last imprint).
+
 ## Rules and priors changed (under the user's 2026-12-08 grant)
 - **Newton tolerance as a physical quantity.** Benches run with `TOL=1e-4` on the velocity correction and the residual instead of 10⁻¹². Results agree with the strict tolerance at ~4× lower cost. The world default is unchanged.
 - **The column cell is a resolution parameter.** Results must converge as it is halved. It is bounded below by the grain scale.
@@ -121,12 +134,39 @@ Single-threaded at 0.5 mm the step costs ~4.4 ms:
 **High speed** (35°, F as above, 0.5 mm cells, T = 1 s). The step sweep used to be skipped for any vertex that moved more than 5 cm in a step (`MAX_SWEEP`), so above 25 m/s at h = 2 ms it switched off silently. With that cap, 30 and 40 m/s spun the ski the wrong way (R_path −279 and −628 m) and the 2 s memory held 11 000 and 24 000 tiles. The cap is gone from the column contact (a teleport calls `reset_history`):
 - 40 m/s, h = 2 / 1 / 0.5 ms: R_path 36.1 / 36.9 / 37.6 m, slip −62.8 / −62.2 / −61.6°. It converges in h as at 8 m/s.
 - 20, 30, 40 m/s are far past the carving limit at 35° (13.6 m/s), so the free-yaw ski skids sideways (slip −39 to −63°).
-- **Cost explodes in a skid:** 105 ms per step at 40 m/s single-threaded, against 4.4 at 8 m/s, and 84 % of it is the sweep scan. Every lower vertex line sweeps a patch as wide as the sideways travel, and the 9 vertices of the rounded edge corner sweep nearly the same patch.
+- The bench does not hold the speed in a skid: as the slip grows the push gains a forward component, and 40 m/s becomes 51 m/s at 0.6 s and 78 m/s at 0.9 s (45 → 78 m/s likewise).
+- The cost in a skid, and what removed most of it: Cost structure.
+
+**Howe with a push the edge can hold** (`DEMAND=k`: F = m·(v²/r₀ − k·g·tan θ), r₀ the settled edge-line radius, so the lateral demand is k·tan θ; V = 8, h = 2 ms, 0.5 mm cells):
+
+| θ | Howe R_sc·cos θ | R_path, k = 0.5 | R_e | ω/(v/R_e) |
+|---|---|---|---|---|
+| 15° | 31.9 m | 25.6 m | 25.5 m | 1.00 |
+| 25° | 29.9 m | 24.2 m | 24.2 m | 1.00 |
+| 35° | 27.1 m | 22.2 m | 22.2 m | 1.00 |
+| 45° | 23.4 m | 19.8 m | 19.7 m | 1.00 |
+| 55° | 19.0 m | 17.4 m | 16.6 m | 0.96 |
+
+- Every angle carves at k = 0.5. At k = 0.8 it carves to 35° (0.96); 45° gives 0.87 and 55° fails (0.54, R_path 28.8 m against R_e 15.6 m). The low-angle spin-out was the old push.
+- The edge line bends 8–20 % tighter than Howe at 8 m/s (most at low θ). At 40 m/s, 35° gives 27.0 m against Howe's 27.1. The station contact was close to Howe at 35°. Open.
+
+**Sweep edges** (`SWEEP_EDGES`; 35°, 0.5 mm cells), R_path at h = 2 / 0.5 ms, and ms per step (4 threads, T = 0.4):
+
+| | `lines` | `all` (reference) | `sil` | `sil-lines` |
+|---|---|---|---|---|
+| 8 m/s carve, k = 0.5 | 22.2 | 22.2 | 22.2 | 22.2 |
+| 40 m/s carve, k = 0.5 | 27.0 / 27.0 | 26.9 / 26.9 | 27.0 / 27.0 | |
+| 40 m/s skid, F = −177 N | 36.1 / 37.6 | 36.5 / 37.8 | 37.6 / 37.8 | 35.4 / 38.1 |
+| cost, skid / carve | 35.2 / 2.5 | 74.7 / 7.5 | 18.3 / 3.7 | 16.6 / 2.6 |
+
+- The modes agree within the skid's spread in h, which the reference shows too: the choice is cost. `sil` pays in a carve for edges across the ski and quad diagonals, which join faces ≈ ring spacing / bending radius apart and cut ≈ 2 µm past the poses; `sil-lines` drops them.
+- After the patch inversion fix (2026-12-08: on sliver patches, a crease moving almost along itself, an unconverged Newton iterate could be accepted and mark columns up to 0.4 mm outside the patch), the skid gives 36.2 / 38.1 m (`sil-lines`) and 35.8 m at h = 2 ms (`all`); machining and the Jacobian check are unchanged.
 
 ## Open
-- **Howe gate demand.** Set the push so the lateral demand stays within the edge's hold (e.g. F = −m·(k·g·tan θ − v²/R) with k < 1) instead of F = −0.6·tan θ·m·g, which is infeasible below 30° and marginal at 35°. Report the locked-yaw torque next to Heinrich's joint moments.
+- **Columns bend tighter than Howe at 8 m/s** (8–20 %, Results), not at 40 m/s, and tighter than the station contact. Measured tracks should decide (the sledge gate, 0007, later).
+- **A skid bench at fixed speed.** The cornering bench's push accelerates a skidding ski (40 → 78 m/s in 1 s), so skid results mix speeds.
+- **Fresh snow in closed form.** In fresh snow on a planar slope the depth is linear over each triangle and the column law piecewise linear in depth, so a triangle's pressure moments have exact closed forms over its wetted polygon: the zero-cell limit, at a cost independent of the cell. All contact columns in a fast skid are fresh. Test: machining (fresh snow) converged at 0.5 mm, skid force cheaper, carve unchanged.
 - Per-face pieces for columns that straddle a crease (lattice noise at the edge).
-- **Sweep scan cost in skids.** For a convex section that translates, only the silhouette vertices (where the adjacent faces' normals change sign against the motion) trace the bottom of the swept volume; the rest of it is the start pose (in memory) and the end pose (plain columns). Scanning only those should cut the scan by the number of lower vertices (~13 → 1–2 per strip) without changing results.
 - **Edge sharpness:** the model's grip depends strongly on the steel edge radius (Results). Is the size of that dependence right? No data found yet on edge radius against grip or turn radius.
 - Re-run the remaining 0008 gates (speed limit, static hold, halving) with columns, then decide whether columns become the default.
 - The step-size trend at 35–45° (≈ 2 % per halving).

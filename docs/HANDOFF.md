@@ -10,16 +10,18 @@ Read first:
 
 ## Column contact (0010), state at 2026-12-08
 - **What it is.** The ski surface is rings of section vertices every 10 mm, ruled into triangles. The snow is a grid of 0.25 mm columns, each holding its own plastic depth δ_p, stored in 64×64 tiles that are forgotten once farther than the binding-to-ski-end reach from the hull of the skis' outlines (this step and the last). Work Π = c²Σψ(δ, δ_p); force and Jacobian are its exact derivatives.
-- **Cost** (35°, one ski, 4 threads, `TOL=1e-4`): 2.6 ms per 2 ms step at 0.5 mm cells, 4.0 at 0.25 mm. The station contact takes 60.6. Single-threaded breakdown in 0010.
+- **Sweep and memory.** Only lines along the ski on the silhouette against the motion sweep (`SWEEP_EDGES`, default `sil-lines`; `all` is the reference). Candidates are scanned only where the faces lie below the surface; a swept strip reaching beyond is kept on the snow as patches and written into columns only when a ski is about to stand on it (bit-identical to writing them all).
+- **Cost** (35°, one ski, 4 threads, `TOL=1e-4`): 2.4 ms per 2 ms step at 0.5 mm cells in the 8 m/s carve, 11 ms in the 40 m/s skid bench (was 21.7; the developed skid single-threaded 153 → ~31). The station contact takes 60.6. Breakdowns in 0010.
+- **Design speed 45 m/s** (fastest verified World Cup downhill peak, 44.97 m/s).
 - **Verified:** Jacobian (`coljac`); cell convergence at 35° (R_path 24.2 m at 0.5 / 0.25 / 0.125 mm); machining (`colmachining`, table in 0010); Howe at 35–55°.
 - **Open, in order:**
-  1. Howe gate demand: the push F = −0.6·tan θ·m·g asks more lateral grip than tan θ below 30°, which is why 15° and 25° spun out. With F = 0 the free-yaw ski carves at 15° and 25° (ω/(v/R_e) 1.00, slip < 0.1°). Redefine the push to stay within the edge's hold (0010 Open).
+  1. Howe: with a push the edge can hold (`DEMAND=k`, k = 0.5) every angle 15–55° carves (ω/(v/R_e) 0.96–1.00). The edge line bends 8–20 % tighter than Howe at 8 m/s, not at 40 m/s (0010 Open; measured tracks to decide, later).
   2. Lateral-force aliasing at section creases: per-face pieces for columns that straddle a crease (the crease filter was withdrawn).
      Edge radius checked (2026-12-08): R_path 23.2 / 24.2 / 34.8 m at 0.015 / 0.05 / 0.2 mm, identical at 0.5 and 0.25 mm cells. That is edge sharpness in the model, not sampling; whether its size is right is open (no data yet). Ring spacing 10 / 20 / 40 mm all give 24.2 m.
   3. R_path moves ~2 % per halving of h at 35–45°.
-  3b. Speed: the 5 cm sweep cap is gone (it switched the sweep off above 25 m/s); 40 m/s converges in h. A skid at 40 m/s costs ~100 ms per step, 84 % of it in the sweep scan: scan only silhouette vertex lines (0010 Open).
+  3b. Speed: the 5 cm sweep cap is gone; 40 m/s converges in h. In a fast skid the force pass is now the largest cost and all its columns are fresh: try fresh snow in closed form (0010 Open). The skid bench accelerates (40 → 78 m/s in 1 s): a fixed-speed skid bench is wanted.
   4. Re-run the remaining 0008 gates (static hold, speed limit, carve → skid) on columns.
-- **Benches:** `cornering gs` with `CONTACT=columns` (env CELL mm, RING mm, LOCK, PITCH_FREE, TOL), `colmachining`, `coljac`, `contactcmp` (env SLIP, KICK).
+- **Benches:** `cornering gs` with `CONTACT=columns` (env CELL mm, RING mm, LOCK, PITCH_FREE, TOL, DEMAND k, EDGE_R mm, SWEEP_EDGES), `colmachining`, `coljac`, `contactcmp` (env SLIP, KICK).
 - **Tests:** `cargo test --release` passes; clippy is clean (2026-12-08).
 
 ## Built and verified
