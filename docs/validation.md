@@ -1,0 +1,44 @@
+# Validation tiers (2026-12-08)
+
+The checks that keep the physics honest are slow: the reference settings (cells of 0.125 mm, steps of 0.5 ms, the `all` sweep) cost 10–30× the defaults. Most changes don't need them, so validation runs in two tiers, chosen by what a change is meant to do.
+
+| Tier | Command | Time | Run it |
+|---|---|---|---|
+| Quick | `cargo test --release --workspace` and `bench/golden.sh` | ~20 s plus the build (`threads`: ~45 s) | after every change |
+| Reference | `bench/reference.sh [out-dir]` | tens of minutes, in the background | after a physics change, and at milestones |
+
+## Quick: golden digests
+`bench/golden.sh` runs four short scenarios at fast settings (`edge_bench::golden`) and hashes them bit for bit: every step's Newton statistics, every body's final state, the contact reports, and the snow columns or memory over the track. It compares the result with `bench/golden.txt`.
+
+| Scenario | What it exercises |
+|---|---|
+| `rig-columns-300` | the identity rig (`wasm/identity.sh`): 300 steps on the column contact |
+| `rig-stations-300` | the same on the station contact |
+| `carve-8ms-35deg-0.2s` | the cornering bench: 0.3 s settle, then 0.2 s of carving at 8 m/s, 0.5 mm cells, h = 2 ms |
+| `skid-45ms-slip-30-0.1s` | the steady skid: 45 m/s, slip held at −30°, pitch free |
+
+Read the result by what the change was meant to do:
+- **Meant to leave the physics alone** (a speed-up, a refactor, threading): the digests must not change. If they don't, nothing slower is needed: bit-identical output can't move any gate. If they do, the change has a bug or adds nondeterminism.
+- **Changes the physics by design:** the digests change. Run the reference tier, record what it shows, then re-record with `bench/golden.sh bless`, in the same commit as the change.
+- **Touches threading or the parallel passes:** use `bench/golden.sh threads`, which also runs single-threaded; the two must match.
+- **Touches anything that could differ between platforms** (the `det` math, f64 operation order): also run `wasm/identity.sh 300`.
+
+**What a bit-identical pass can't cover:**
+- **Code the four scenarios don't run.** These are reference-only paths (`SWEEP_EDGES=all`, `CONTACT` variants, fine cells) and benches outside the cornering bench and the rig. To optimise one of those paths, compare the golden example's output under the same environment at the old and new commits.
+- **Rare branches that 0.2 s doesn't reach**, such as tile boundaries far from the start or deep Newton retries. The reference tier's longer runs reach them.
+
+## Reference: convergence and the gates
+The defaults are fast because they have converged: 0.5 mm cells against 0.25 and 0.125 mm, h = 2 ms against 1 and 0.5 ms, `sil-lines` against `all`, Newton tolerance 10⁻⁶ against 10⁻¹² (0008, 0010, constants). These are convergent, not bit-identical. A physics change can move them, so the reference tier reruns them.
+
+`bench/reference.sh` runs:
+- native/WASM identity over 1000 steps on both contacts;
+- the 8 m/s carve's cell and step ladders and the `all` sweep;
+- the 40 m/s carve;
+- the 0008 speed-limit points and static hold;
+- the steady skid's cell and step ladders and the `all` sweep;
+- machining with crushing friction against Tada;
+- the rig skid bench.
+
+Each run's output goes to `<out-dir>/<name>.txt`. `<out-dir>/report.txt` sets each run's summary lines beside the value recorded in the docs. Comparison is by eye against the recorded spread. A change in a converged quantity beyond that spread is a finding; record it in the decision it belongs to.
+
+Duration and the first full run: see the end of this file.

@@ -24,6 +24,7 @@ Read first:
   4. 0008 gates on columns (2026-12-08, 0008): speed limit and carve → skid emerge as on stations, saturating at 0.535 g = 0.76·tan θ (stations 0.83); static hold holds with no creep. Crushing friction against Tada (0010): μ_c adds +0.13 to +0.15 at every angle; the steep-angle shortfall is the frictionless machining deficit.
 - **Benches:** `cornering gs` (columns by default; env CELL mm, RING mm, LOCK, PITCH_FREE, TOL, DEMAND k, EDGE_R mm, SWEEP_EDGES; DRIVE=path holds the speed along the path, SLIP deg then holds the slip: a steady skid), `colmachining`, `coljac`, `contactcmp` (env SLIP, KICK).
 - **Tests:** `cargo test --release` passes; clippy is clean (2026-12-08).
+- **Validation tiers** (`docs/validation.md`): after every change `bench/golden.sh` (bit-identical digests of four short runs, ~20 s); after a physics change `bench/reference.sh` (convergence ladders and gates, background), then `bench/golden.sh bless`.
 
 ## Built and verified
 - **Core.**
