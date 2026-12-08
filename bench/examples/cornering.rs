@@ -7,12 +7,13 @@
 //! Usage: cornering gs|ca
 //! Env: F (side force toward the inside, N; default 0), V (m/s, 3), LOAD
 //! (kg, 43), HV (N/mm³, Table 1), EDGE (deg, 35), T (s after launch, 2),
-//! H (ms, 2), PITCH_KR (N·m/rad, 0), MU_K, MU_CRUSH, SWEEP.
+//! H (ms, 2), PITCH_KR (N·m/rad, 0), CELL (memory cell, mm; 2), MU_K,
+//! MU_CRUSH, SWEEP.
 use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::det;
 use edge_core::ski::{ContactSettings, Discretization};
-use edge_core::snow::Snowpack;
+use edge_core::snow::{Memory, Snowpack};
 
 /// Per report row: path radius, ω/(v/R_e), slip, R_e.
 type Row = (f64, f64, f64, f64);
@@ -45,6 +46,9 @@ fn main() {
         contact: ContactSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ..ContactSettings::default() },
     };
     let mut c = Corner::build(&spec);
+    if let Some(cell) = env("CELL") {
+        c.world.snow.memory = Memory::new(cell * 1e-3);
+    }
     println!("cornering {which}: H {hv} N/mm³, load {load} kg, edge {edge}°, v {speed} m/s, side force {f_side:+} N, h {} ms", h * 1e3);
     let wall = std::time::Instant::now();
     for i in 0..(0.3 / h).round() as usize {
