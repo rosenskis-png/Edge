@@ -89,9 +89,11 @@ Two diagnostics:
 |---|---|---|---|---|
 | GS, F = 0 | 27.3 m | 27.0 m | 0.97 | −0.11° |
 | GS, F = −150 N, pitch free | 25.7 m | 24.7 m | 1.00 | −0.11° |
+| GS, F = −280 N, pitch free | 25.3 m | 23.2 m | 0.92 | −0.42° |
+| GS, F = +100 N | 28.7 m | 28.0 m | 0.98 | −0.03° |
 | CA, F = −150 N, pitch free | 11.3 m | 9.9 m | 0.88 | −0.76° |
 
-The GS ski now carves on hard snow. The CA ski on soft snow under 150 N of side force carves with some skid.
+The GS ski now carves on hard snow from F = −280 N, where the snow holds 0.57·N near the base normal, to F = +100 N, where the edge is over-tilted for the load and the snow pushes outward through the side face. The CA ski on soft snow under 150 N of side force carves with some skid.
 
 ## Next
 *(Item 1 done, see above; item 2 reopened as a separate question, since the yaw deficit was not evidence for it.)*
