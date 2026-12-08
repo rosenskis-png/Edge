@@ -10,7 +10,7 @@ The station contact integrates the column work along the ski's faces against the
 
 ## Design
 **Columns.** The snow is a grid of vertical columns of side c (`COLUMN_CELL` 0.25 mm). Each holds one number, its plastic sinkage δ_p. Columns live in 64×64 tiles that exist only where something touched the snow.
-- A tile untouched for `FORGET_AFTER` = 2 s returns to undisturbed snow. The memory exists so that the same ski's tail and the other ski feel what passed moments earlier. Tracks from earlier runs are out of scope (user direction, 2026-12-08).
+- A tile is forgotten once it lies outside the convex hull, in plan, of the skis' outlines at this step and the previous one: for two skis about a ski length by the stance, the only snow either ski can reach without going back over its own track. The rule is in distance, not time, so the memory held does not grow with speed (at 8 m/s one ski holds 78 tiles; the 2 s rule it replaces held 413, and at 40 m/s it would have held about 2 000). The memory exists so that the same ski's tail and the other ski feel what passed moments earlier. Tracks from earlier runs are out of scope (user direction, 2026-12-08).
 
 **The ski's underside.** Cross-sections ("rings", 22 vertices) every `ring_spacing` = 10 mm along each rod element, from the same station map as the station contact. Consecutive rings are joined by flat triangles (each quad between rings is split in two). One force term per element.
 
@@ -70,7 +70,7 @@ Single-threaded at 0.5 mm the step costs ~4.4 ms:
 ## Rules and priors changed (under the user's 2026-12-08 grant)
 - **Newton tolerance as a physical quantity.** Benches run with `TOL=1e-4` on the velocity correction and the residual instead of 10⁻¹². Results agree with the strict tolerance at ~4× lower cost. The world default is unchanged.
 - **The column cell is a resolution parameter.** Results must converge as it is halved. It is bounded below by the grain scale.
-- **Memory is transient** (2 s).
+- **Memory is transient and local:** forgotten outside the hull of the skis' outlines (replaced a 2 s timer, 2026-12-08).
 - **Performance is a gate.** The contact must fit real time for two skis on the target desktop.
 
 ## Results
@@ -99,9 +99,26 @@ Single-threaded at 0.5 mm the step costs ~4.4 ms:
 - The step size moves R_path by about 0.5 m per halving at 35° and 45°. At 55°, h = 2 ms is outside the converged range (3.2 Newton iterations per step); 1 and 0.5 ms agree.
 - **15° and 25° are converged in both h and cell, so this is not discretization.** The ski barely sinks (0.69 mm at 15°). With yaw locked to a pure carve (`LOCK=1`), the snow comes within 0.4–1.8 N·m of supplying the carve's yaw torque, against ±25 N·m acting on each half of the ski. The free-yaw carriage is therefore nearly neutral in yaw at low edge angles, and a small fore/aft imbalance spins it (the forebody grips fresh snow, the tail rides the crushed groove). The station contact does not carve at 15° either: it drifts wide instead of spinning. Which way a model fails there depends on provisional terms (μ_c, no reload damping, a rigid carriage with no skier).
 
+**Edge radius and ring spacing** (35°, as above, h = 2 ms), R_path:
+
+| Edge radius | 0.5 mm cells | 0.25 mm cells |
+|---|---|---|
+| 0.015 mm (sharp) | 23.2 m | 23.2 m |
+| 0.05 mm (normal, the GS ski's) | 24.2 m | 24.2 m |
+| 0.2 mm (dull) | 34.8 m, ω/(v/R_e) 0.63 | 34.8 m |
+
+- The trend is smooth and identical at both cells, so it is edge sharpness in the model, not lattice sampling, although the corner is smaller than a cell. It enters through the continuous parts: the swept depth along the corner's vertex lines and the face normals at the tip. A one-facet chamfer instead of the 8-facet rounding (a blunter tip) gave 25.3 m, which fits the trend.
+- Ring spacing 10 / 20 / 40 mm: 24.2 / 24.2 / 24.2 m.
+
+**High speed** (35°, F as above, 0.5 mm cells, T = 1 s). The step sweep used to be skipped for any vertex that moved more than 5 cm in a step (`MAX_SWEEP`), so above 25 m/s at h = 2 ms it switched off silently. With that cap, 30 and 40 m/s spun the ski the wrong way (R_path −279 and −628 m) and the 2 s memory held 11 000 and 24 000 tiles. The cap is gone from the column contact (a teleport calls `reset_history`):
+- 40 m/s, h = 2 / 1 / 0.5 ms: R_path 36.1 / 36.9 / 37.6 m, slip −62.8 / −62.2 / −61.6°. It converges in h as at 8 m/s.
+- 20, 30, 40 m/s are far past the carving limit at 35° (13.6 m/s), so the free-yaw ski skids sideways (slip −39 to −63°).
+- **Cost explodes in a skid:** 105 ms per step at 40 m/s single-threaded, against 4.4 at 8 m/s, and 84 % of it is the sweep scan. Every lower vertex line sweeps a patch as wide as the sideways travel, and the 9 vertices of the rounded edge corner sweep nearly the same patch.
+
 ## Open
 - Low-angle yaw: measure the bench's yaw stiffness dM_z/dslip on the loaded carve, and decide whether a free-yaw carriage is the right gate below 30°. A skier supplies a few N·m of yaw torque without effort.
 - Per-face pieces for columns that straddle a crease (lattice noise at the edge).
-- **Sub-cell edge shape moves the carve.** Replacing each 8-facet rounded edge corner (r = 0.05 mm) by one chamfer, a change of ≈ 0.015 mm, moved R_path at 35° from 24.2 to 25.3 m and Newton iterations from 1.9 to 3.3 per step, at the same cost (2026-12-08). The cell tests held the corner fixed, so they cannot see this. Vary the tune radius (0.015 / 0.05 / 0.2 mm) at two cells: a smooth trend that converges in the cell is physics (edge sharpness), a jump means the edge tip needs per-face pieces.
+- **Sweep scan cost in skids.** For a convex section that translates, only the silhouette vertices (where the adjacent faces' normals change sign against the motion) trace the bottom of the swept volume; the rest of it is the start pose (in memory) and the end pose (plain columns). Scanning only those should cut the scan by the number of lower vertices (~13 → 1–2 per strip) without changing results.
+- **Edge sharpness:** the model's grip depends strongly on the steel edge radius (Results). Is the size of that dependence right? No data found yet on edge radius against grip or turn radius.
 - Re-run the remaining 0008 gates (speed limit, static hold, halving) with columns, then decide whether columns become the default.
 - The step-size trend at 35–45° (≈ 2 % per halving).

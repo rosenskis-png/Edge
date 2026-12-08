@@ -54,7 +54,7 @@
 //! Jacobian applied to the nodes' increments, and rings without contact
 //! get no T geometry.
 
-use super::contact::{Bristle, JacobianSeeds, MAX_SWEEP, StationReport, crush_weight, slope_gate, station_jacobian_with};
+use super::contact::{Bristle, JacobianSeeds, StationReport, crush_weight, slope_gate, station_jacobian_with};
 use super::model::{SkiModel, Station};
 use super::section::Section;
 use crate::body::{BodyId, BodyState, Wrench};
@@ -298,6 +298,8 @@ pub struct ColumnContact {
     start: Vec<Option<Vec<Vec3>>>,
     ring_last: Vec<Option<Vec3>>,
     pending: Vec<(i64, i64, f64)>,
+    /// Plan outline at the last commit: each ring's two widest points.
+    outline: Vec<[f64; 2]>,
     /// Per element: the step's sweep candidates (set in `begin_step`).
     sweeps: Vec<Sweep>,
     /// Per element: its last f64 pass, reused by later evaluations at the
@@ -441,6 +443,7 @@ impl ColumnContact {
             start: vec![None; nr],
             ring_last: vec![None; nr],
             pending: Vec::new(),
+            outline: Vec::new(),
             sweeps: vec![Sweep::default(); ne],
             passes: (0..ne).map(|_| Mutex::new(Pass::default())).collect(),
             t: 0.0,
@@ -551,9 +554,6 @@ impl ColumnContact {
                     continue;
                 }
                 let (a0, b0, a1, b1) = (s0[k], s1[k], vv[vi(j, k)], vv[vi(j + 1, k)]);
-                if (a1 - a0).norm() > MAX_SWEEP || (b1 - b0).norm() > MAX_SWEEP {
-                    continue;
-                }
                 let corners = [a0, b0, a1, b1];
                 if corners.iter().all(|q| z0(q.x, q.y) - q.z + slack * 1e-2 <= pack.elastic_limit()) {
                     continue;
@@ -634,7 +634,7 @@ impl ColumnContact {
         // Depth of each vertex below the undisturbed surface.
         let dz: Vec<f64> = vv.iter().map(|q| z0(q.x, q.y) - q.z).collect();
         // Crushing friction: travel since the last commit.
-        let travel = |r: usize| -> Option<Vec3> { self.ring_last[first_ring + r].filter(|q0| (pv[r] - *q0).norm() <= MAX_SWEEP).map(|q0| pv[r] - q0) };
+        let travel = |r: usize| -> Option<Vec3> { self.ring_last[first_ring + r].map(|q0| pv[r] - q0) };
         for j in 0..nr - 1 {
             let tr_v = match (travel(j), travel(j + 1)) {
                 (Some(x), Some(y)) => Some((x + y) * 0.5),
@@ -1310,15 +1310,29 @@ impl ForceSystem for ColumnContact {
                 self.ring_last[ri] = Some(p);
             }
         }
+        self.outline.clear();
+        for ri in 0..self.rings.len() {
+            let Some(vs) = &self.start[ri] else { continue };
+            // Across the ski in plan: perpendicular to the ring-to-ring chord.
+            let (p0, p1) = (self.ring_last[ri.saturating_sub(1)], self.ring_last[(ri + 1).min(self.rings.len() - 1)]);
+            let (Some(p0), Some(p1)) = (p0, p1) else { continue };
+            let (ax, ay) = (p1.x - p0.x, p1.y - p0.y);
+            let key = |q: &Vec3| q.y * ax - q.x * ay;
+            let lo = vs.iter().fold(vs[0], |m, q| if key(q) < key(&m) { *q } else { m });
+            let hi = vs.iter().fold(vs[0], |m, q| if key(q) > key(&m) { *q } else { m });
+            self.outline.push([lo.x, lo.y]);
+            self.outline.push([hi.x, hi.y]);
+        }
         self.pending = raises;
         self.last_columns = columns;
         self.t = ctx.t;
     }
     fn imprint(&self, _states: &[BodyState<f64>], snow: &mut Snow) {
         for &(i, j, v) in &self.pending {
-            snow.columns.raise(i, j, v, self.t);
+            snow.columns.raise(i, j, v);
         }
-        snow.columns.forget(self.t);
+        snow.columns.keep(self.t, &self.outline);
+        snow.columns.forget();
     }
     crate::forward_terms!();
 }

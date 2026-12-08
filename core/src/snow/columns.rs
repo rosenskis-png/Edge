@@ -8,9 +8,14 @@
 //! centres: no interpolation, no sub-cell geometry.
 //!
 //! The field is transient. It exists so that what one ski left is felt by
-//! the same ski's tail and by the other ski moments later; tiles no ski has
-//! touched for `forget_after` seconds return to undisturbed snow. Long-term
-//! tracks are not modelled.
+//! the same ski's tail and by the other ski. Each step every body in
+//! contact registers its plan outline ([`Columns::keep`]); a tile outside
+//! the convex hull of this step's and the previous step's outlines returns
+//! to undisturbed snow ([`Columns::forget`]). For two skis the hull is about
+//! a ski length by the stance: the only snow either ski can reach without
+//! going back over its own track. The rule is in distance, not time, so
+//! the memory held does not grow with speed. Long-term tracks are not
+//! modelled (they belong to the terrain, at a coarser scale).
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -19,9 +24,6 @@ use std::hash::{BuildHasherDefault, Hasher};
 /// resolution parameter (results must converge as it is halved), bounded
 /// below by the grain size, where the column law stops being a continuum.
 pub const COLUMN_CELL: f64 = 0.25e-3;
-/// Seconds after the last touch before a tile is forgotten.
-pub const FORGET_AFTER: f64 = 2.0;
-
 const TILE: i64 = 64;
 
 #[derive(Default)]
@@ -49,14 +51,16 @@ type TileMap = FixedMap<(i64, i64), Tile>;
 #[derive(Clone, Debug)]
 struct Tile {
     dp: Vec<f64>,
-    touched: f64,
 }
 
 #[derive(Clone, Debug)]
 pub struct Columns {
     cell: f64,
-    pub forget_after: f64,
     tiles: TileMap,
+    /// This step's outline hull vertices (step time, points).
+    kept: (f64, Vec<[f64; 2]>),
+    /// The previous step's.
+    prev: Vec<[f64; 2]>,
 }
 
 fn split(i: i64) -> (i64, usize) {
@@ -65,7 +69,7 @@ fn split(i: i64) -> (i64, usize) {
 
 impl Columns {
     pub fn new(cell: f64) -> Self {
-        Self { cell, forget_after: FORGET_AFTER, tiles: TileMap::default() }
+        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new()), prev: Vec::new() }
     }
     pub fn cell(&self) -> f64 {
         self.cell
@@ -100,23 +104,42 @@ impl Columns {
     pub fn reader(&self) -> Reader<'_> {
         Reader { cols: self, key: (i64::MIN, i64::MIN), tile: None }
     }
-    /// δ_p(i, j) ← max(δ_p, v), at time `t`.
-    pub fn raise(&mut self, i: i64, j: i64, v: f64, t: f64) {
+    /// δ_p(i, j) ← max(δ_p, v).
+    pub fn raise(&mut self, i: i64, j: i64, v: f64) {
         if v <= 0.0 {
             return;
         }
         let ((ti, ii), (tj, jj)) = (split(i), split(j));
-        let tile = self.tiles.entry((ti, tj)).or_insert_with(|| Tile { dp: vec![0.0; (TILE * TILE) as usize], touched: t });
+        let tile = self.tiles.entry((ti, tj)).or_insert_with(|| Tile { dp: vec![0.0; (TILE * TILE) as usize] });
         let c = &mut tile.dp[jj * TILE as usize + ii];
         if v > *c {
             *c = v;
         }
-        tile.touched = tile.touched.max(t);
     }
-    /// Forget tiles untouched since `t − forget_after`.
-    pub fn forget(&mut self, t: f64) {
-        let keep = t - self.forget_after;
-        self.tiles.retain(|_, tile| tile.touched >= keep);
+    /// Register a body's plan outline (any points; their hull is kept) for
+    /// the step ending at `t`. The first call at a new `t` moves the
+    /// outlines held so far to the previous step's.
+    pub fn keep(&mut self, t: f64, pts: &[[f64; 2]]) {
+        if self.kept.0 != t {
+            self.prev = hull(std::mem::take(&mut self.kept.1));
+            self.kept.0 = t;
+        }
+        self.kept.1.extend(hull(pts.to_vec()));
+    }
+    /// Forget every tile that lies wholly outside the convex hull of this
+    /// step's and the previous step's outlines. The previous step's covers
+    /// the travel within a step at any speed. Nothing is forgotten before
+    /// an outline is registered.
+    pub fn forget(&mut self) {
+        let h = hull(self.kept.1.iter().chain(&self.prev).copied().collect());
+        if h.is_empty() {
+            return;
+        }
+        let side = TILE as f64 * self.cell;
+        // A tile whose centre is within half its diagonal of the hull may
+        // overlap it; `outside` never exceeds the true distance.
+        let reach = 0.5 * std::f64::consts::SQRT_2 * side;
+        self.tiles.retain(|&(ti, tj), _| outside(&h, [(ti as f64 + 0.5) * side, (tj as f64 + 0.5) * side]) <= reach);
     }
 }
 
@@ -124,6 +147,52 @@ pub struct Reader<'a> {
     cols: &'a Columns,
     key: (i64, i64),
     tile: Option<&'a Tile>,
+}
+
+/// Convex hull, counter-clockwise, without collinear points (Andrew's
+/// monotone chain).
+fn hull(mut p: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    p.dedup();
+    if p.len() < 3 {
+        return p;
+    }
+    let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut h: Vec<[f64; 2]> = Vec::with_capacity(2 * p.len());
+    for pass in 0..2 {
+        let start = h.len();
+        for k in 0..p.len() {
+            let q = if pass == 0 { p[k] } else { p[p.len() - 1 - k] };
+            while h.len() >= start + 2 && cross(h[h.len() - 2], h[h.len() - 1], q) <= 0.0 {
+                h.pop();
+            }
+            h.push(q);
+        }
+        h.pop();
+    }
+    h
+}
+
+/// How far `q` lies outside the convex hull `h` (≤ 0 inside). For three or
+/// more vertices, the largest signed distance past an edge line, which
+/// never exceeds the true distance.
+fn outside(h: &[[f64; 2]], q: [f64; 2]) -> f64 {
+    let seg = |a: [f64; 2], b: [f64; 2]| {
+        let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = ex * ex + ey * ey;
+        let t = if l2 > 0.0 { (((q[0] - a[0]) * ex + (q[1] - a[1]) * ey) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        let (dx, dy) = (q[0] - a[0] - t * ex, q[1] - a[1] - t * ey);
+        (dx * dx + dy * dy).sqrt()
+    };
+    match h.len() {
+        1 => seg(h[0], h[0]),
+        2 => seg(h[0], h[1]),
+        n => (0..n).fold(f64::NEG_INFINITY, |m, k| {
+            let (a, b) = (h[k], h[(k + 1) % n]);
+            let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+            m.max(((q[0] - a[0]) * ey - (q[1] - a[1]) * ex) / (ex * ex + ey * ey).sqrt())
+        }),
+    }
 }
 
 impl Reader<'_> {
@@ -142,20 +211,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn raise_takes_the_max_and_tiles_expire() {
+    fn raise_takes_the_max_and_tiles_outside_the_outlines_are_forgotten() {
         let mut c = Columns::new(1e-3);
-        c.raise(-1, 70, 2e-3, 0.0);
-        c.raise(-1, 70, 1e-3, 0.5);
+        c.raise(-1, 70, 2e-3);
+        c.raise(-1, 70, 1e-3);
         assert_eq!(c.get(-1, 70), 2e-3);
         assert_eq!(c.reader().get(-1, 70), 2e-3);
         assert_eq!(c.get(0, 70), 0.0);
-        c.raise(500, 0, 1e-3, 1.5);
-        // A press that raises nothing still counts as a touch (t = 0.5).
-        c.forget(2.4);
-        assert_eq!(c.get(-1, 70), 2e-3, "touched 1.9 s ago");
-        c.forget(2.6);
-        assert_eq!(c.get(-1, 70), 0.0, "forgotten 2 s after the last touch");
-        assert_eq!(c.get(500, 0), 1e-3);
+        c.raise(500, 0, 1e-3);
+        c.forget();
+        assert_eq!(c.get(500, 0), 1e-3, "nothing forgotten before an outline is registered");
+        // A body over column (−1, 70); tile (7, 0) is 0.45 m away.
+        let here = [[-0.01, 0.06], [0.01, 0.06], [0.0, 0.08], [0.0, 0.07]];
+        c.keep(0.0, &here);
+        c.forget();
+        assert_eq!(c.get(-1, 70), 2e-3, "under the outline");
+        assert_eq!(c.get(500, 0), 0.0, "outside the hull");
+        // The body moves on: the previous step's outline still holds it.
+        let there = [[1.0, 1.0], [1.01, 1.0], [1.0, 1.01]];
+        c.keep(0.001, &there);
+        c.forget();
+        assert_eq!(c.get(-1, 70), 2e-3, "inside the previous step's outline");
+        c.keep(0.002, &there);
+        c.forget();
+        assert_eq!(c.get(-1, 70), 0.0, "left behind");
+        // Two bodies: the snow between them is kept.
+        c.raise(0, 0, 1e-3);
+        c.keep(0.003, &[[-0.3, -0.01], [-0.3, 0.01]]);
+        c.keep(0.003, &[[0.3, -0.01], [0.3, 0.01]]);
+        c.forget();
+        assert_eq!(c.get(0, 0), 1e-3, "between two outlines");
+        assert_eq!(hull(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5], [0.5, 0.0]]).len(), 4);
         let (a, b) = c.range(0.0, 2.0e-3);
         assert_eq!((a, b), (0, 1));
     }

@@ -17,7 +17,7 @@
 //! with V=0 this is the static-hold test (no speed damper along the heading).
 //! CONTACT=columns: the column contact (0010); then CELL is the column cell
 //! (mm), RING the ring spacing (mm), FILTER the crease filter. TOL: Newton
-//! tolerance (m/s and N·s).
+//! tolerance (m/s and N·s). EDGE_R: steel edge corner radius (mm; 0.05).
 use edge_bench::corner::{Corner, CornerSpec, Drive};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
@@ -44,8 +44,12 @@ fn main() {
     }
     let (f_side, speed, load, edge) = (env("F").unwrap_or(0.0), env("V").unwrap_or(3.0), env("LOAD").unwrap_or(43.0), env("EDGE").unwrap_or(35.0));
     let h = env("H").unwrap_or(2.0) * 1e-3;
+    let mut ski = mossner_ski(&which);
+    if let Some(r) = env("EDGE_R") {
+        ski.edge.radius = r * 1e-3;
+    }
     let spec = CornerSpec {
-        ski: mossner_ski(&which),
+        ski,
         pack,
         load,
         edge_angle: -edge.to_radians(),

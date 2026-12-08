@@ -9,14 +9,15 @@ Read first:
 - Branch `claude/confident-carson-fyu2wi` is abandoned: never merge it.
 
 ## Column contact (0010), state at 2026-12-08
-- **What it is.** The ski surface is rings of section vertices every 10 mm, ruled into triangles. The snow is a grid of 0.25 mm columns, each holding its own plastic depth δ_p, stored in 64×64 tiles that are forgotten 2 s after the last touch. Work Π = c²Σψ(δ, δ_p); force and Jacobian are its exact derivatives.
+- **What it is.** The ski surface is rings of section vertices every 10 mm, ruled into triangles. The snow is a grid of 0.25 mm columns, each holding its own plastic depth δ_p, stored in 64×64 tiles that are forgotten once outside the hull of the skis' outlines (this step and the last). Work Π = c²Σψ(δ, δ_p); force and Jacobian are its exact derivatives.
 - **Cost** (35°, one ski, 4 threads, `TOL=1e-4`): 2.6 ms per 2 ms step at 0.5 mm cells, 4.0 at 0.25 mm. The station contact takes 60.6. Single-threaded breakdown in 0010.
 - **Verified:** Jacobian (`coljac`); cell convergence at 35° (R_path 24.2 m at 0.5 / 0.25 / 0.125 mm); machining (`colmachining`, table in 0010); Howe at 35–55°.
 - **Open, in order:**
   1. Low edge angles (15°, 25°) spin out on the free-yaw carriage. Converged in h and cell, so not discretization: the yaw stiffness is near neutral. Measure the yaw stiffness on the loaded carve, then decide whether a free-yaw carriage is the right gate below 30° (a skier's legs resist yaw).
   2. Lateral-force aliasing at section creases: per-face pieces for columns that straddle a crease (the crease filter was withdrawn).
-     Related: a 0.015 mm change to the edge corner's shape (8 facets → 1 chamfer) moved R_path at 35° from 24.2 to 25.3 m. Vary the tune radius at two cells to tell edge-sharpness physics from sampling (0010 Open).
+     Edge radius checked (2026-12-08): R_path 23.2 / 24.2 / 34.8 m at 0.015 / 0.05 / 0.2 mm, identical at 0.5 and 0.25 mm cells. That is edge sharpness in the model, not sampling; whether its size is right is open (no data yet). Ring spacing 10 / 20 / 40 mm all give 24.2 m.
   3. R_path moves ~2 % per halving of h at 35–45°.
+  3b. Speed: the 5 cm sweep cap is gone (it switched the sweep off above 25 m/s); 40 m/s converges in h. A skid at 40 m/s costs ~100 ms per step, 84 % of it in the sweep scan: scan only silhouette vertex lines (0010 Open).
   4. Re-run the remaining 0008 gates (static hold, speed limit, carve → skid) on columns.
 - **Benches:** `cornering gs` with `CONTACT=columns` (env CELL mm, RING mm, LOCK, PITCH_FREE, TOL), `colmachining`, `coljac`, `contactcmp` (env SLIP, KICK).
 - **Tests:** `cargo test --release` passes; clippy is clean (2026-12-08).
