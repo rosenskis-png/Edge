@@ -20,6 +20,14 @@
 //! and a ski can slide back as far. The rule is in distance, not time, so
 //! the memory held does not grow with speed. Long-term tracks are not
 //! modelled (they belong to the terrain, at a coarser scale).
+//!
+//! Snow a ski swept through within a step is recorded as the swept patch
+//! itself ([`Columns::sweep`]), not column by column. A tile's patches are
+//! written into its columns only when a body is about to stand over it
+//! ([`Columns::settle`]); until then a read evaluates them at the column
+//! ([`Reader`]), so the values are the same either way. A fast skid
+//! leaves a strip ≈ v·h wide per step that nothing reads again before it
+//! is forgotten, and its columns are never computed.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -52,9 +60,39 @@ impl Hasher for TileHasher {
 pub type FixedMap<K, V> = HashMap<K, V, BuildHasherDefault<TileHasher>>;
 type TileMap = FixedMap<(i64, i64), Tile>;
 
-#[derive(Clone, Debug)]
+/// A patch swept by a ski crease within a step: the bilinear surface
+/// between the crease's ends at the step's start (a₀, b₀) and end (a₁, b₁),
+/// as [a₀, b₀, a₁, b₁] in world coordinates (σ from a to b, τ from start
+/// to end).
+pub type Patch = [[f64; 3]; 4];
+
+/// The plastic sinkage a column keeps under a patch, from the column's
+/// centre (x, y) and the patch's height z there.
+pub type PatchMemory<'a> = &'a dyn Fn(f64, f64, f64) -> f64;
+
+#[derive(Clone, Debug, Default)]
 struct Tile {
+    /// δ_p per column; empty while every column is undisturbed.
     dp: Vec<f64>,
+    /// Patches over the tile not yet written into `dp`.
+    swept: Vec<Patch>,
+}
+
+impl Tile {
+    fn at(&self, k: usize) -> f64 {
+        if self.dp.is_empty() { 0.0 } else { self.dp[k] }
+    }
+    fn raise(&mut self, k: usize, v: f64) {
+        if v <= 0.0 {
+            return;
+        }
+        if self.dp.is_empty() {
+            self.dp = vec![0.0; (TILE * TILE) as usize];
+        }
+        if v > self.dp[k] {
+            self.dp[k] = v;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -84,9 +122,14 @@ impl Columns {
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
     }
-    /// Columns that hold a plastic sinkage.
+    /// Columns that hold a plastic sinkage (patches not yet written
+    /// excluded).
     pub fn disturbed(&self) -> usize {
         self.tiles.values().map(|t| t.dp.iter().filter(|&&v| v > 0.0).count()).sum()
+    }
+    /// Patches recorded and not yet written (one per tile they overlap).
+    pub fn unsettled(&self) -> usize {
+        self.tiles.values().map(|t| t.swept.len()).sum()
     }
     /// Centre of column (i, j).
     pub fn centre(&self, i: i64, j: i64) -> (f64, f64) {
@@ -94,19 +137,22 @@ impl Columns {
     }
     /// Column index range whose centres lie in [lo, hi] (may be empty).
     pub fn range(&self, lo: f64, hi: f64) -> (i64, i64) {
-        // ⌈·⌉, ⌊·⌋ by truncation (no libm call without SSE4.1); exact
-        // below 2⁵³, saturating beyond as `f64::ceil() as i64` does.
-        let (a, b) = (lo / self.cell - 0.5, hi / self.cell - 0.5);
-        let (ta, tb) = (a as i64, b as i64);
-        (if (ta as f64) < a { ta.saturating_add(1) } else { ta }, if (tb as f64) > b { tb.saturating_sub(1) } else { tb })
+        range(self.cell, lo, hi)
     }
+    /// The stored δ_p (patches not yet written excluded: read through a
+    /// [`Reader`] for those).
     pub fn get(&self, i: i64, j: i64) -> f64 {
         let ((ti, ii), (tj, jj)) = (split(i), split(j));
-        self.tiles.get(&(ti, tj)).map_or(0.0, |t| t.dp[jj * TILE as usize + ii])
+        self.tiles.get(&(ti, tj)).map_or(0.0, |t| t.at(jj * TILE as usize + ii))
     }
     /// A reader that caches the last tile (lookups along a row stay in it).
+    /// Without `mem` it ignores patches not yet written.
     pub fn reader(&self) -> Reader<'_> {
-        Reader { cols: self, key: (i64::MIN, i64::MIN), tile: None }
+        Reader { cols: self, key: (i64::MIN, i64::MIN), tile: None, mem: None }
+    }
+    /// A reader that includes patches not yet written, through `mem`.
+    pub fn reader_with<'a>(&'a self, mem: PatchMemory<'a>) -> Reader<'a> {
+        Reader { mem: Some(mem), ..self.reader() }
     }
     /// δ_p(i, j) ← max(δ_p, v).
     pub fn raise(&mut self, i: i64, j: i64, v: f64) {
@@ -114,10 +160,63 @@ impl Columns {
             return;
         }
         let ((ti, ii), (tj, jj)) = (split(i), split(j));
-        let tile = self.tiles.entry((ti, tj)).or_insert_with(|| Tile { dp: vec![0.0; (TILE * TILE) as usize] });
-        let c = &mut tile.dp[jj * TILE as usize + ii];
-        if v > *c {
-            *c = v;
+        self.tiles.entry((ti, tj)).or_default().raise(jj * TILE as usize + ii, v);
+    }
+    /// Record a patch swept this step on every tile its plan bounds reach.
+    pub fn sweep(&mut self, p: Patch) {
+        let lo = |a: usize| p.iter().fold(f64::INFINITY, |m, q| m.min(q[a]));
+        let hi = |a: usize| p.iter().fold(f64::NEG_INFINITY, |m, q| m.max(q[a]));
+        let ((i0, i1), (j0, j1)) = (self.range(lo(0), hi(0)), self.range(lo(1), hi(1)));
+        if i0 > i1 || j0 > j1 {
+            return;
+        }
+        for tj in split(j0).0..=split(j1).0 {
+            for ti in split(i0).0..=split(i1).0 {
+                self.tiles.entry((ti, tj)).or_default().swept.push(p);
+            }
+        }
+    }
+    /// Write the recorded patches into the columns of every tile within
+    /// `margin` of the convex hull of any of `regions` (where bodies will
+    /// stand next).
+    pub fn settle(&mut self, regions: &[Vec<[f64; 2]>], margin: f64, mem: PatchMemory) {
+        if self.tiles.values().all(|t| t.swept.is_empty()) {
+            return;
+        }
+        let (cell, side) = (self.cell, TILE as f64 * self.cell);
+        let reach = 0.5 * std::f64::consts::SQRT_2 * side + margin;
+        // Each region's hull and its bounds grown by the reach.
+        let hs: Vec<(Vec<[f64; 2]>, [f64; 4])> = regions
+            .iter()
+            .map(|r| hull(r.clone()))
+            .filter(|h| !h.is_empty())
+            .map(|h| {
+                let b = h.iter().fold([f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], |b, q| [b[0].min(q[0]), b[1].max(q[0]), b[2].min(q[1]), b[3].max(q[1])]);
+                (h, [b[0] - reach, b[1] + reach, b[2] - reach, b[3] + reach])
+            })
+            .collect();
+        for (&(ti, tj), tile) in self.tiles.iter_mut() {
+            if tile.swept.is_empty() {
+                continue;
+            }
+            let c = [(ti as f64 + 0.5) * side, (tj as f64 + 0.5) * side];
+            if !hs.iter().any(|(h, b)| c[0] >= b[0] && c[0] <= b[1] && c[1] >= b[2] && c[1] <= b[3] && outside(h, c) <= reach) {
+                continue;
+            }
+            // Over the patch's bounds, by the reader's own test (`patch_at`),
+            // so that a column reads the same before and after.
+            for p in std::mem::take(&mut tile.swept) {
+                let lo = |a: usize| p.iter().fold(f64::INFINITY, |m, q| m.min(q[a]));
+                let hi = |a: usize| p.iter().fold(f64::NEG_INFINITY, |m, q| m.max(q[a]));
+                let ((i0, i1), (j0, j1)) = (range(cell, lo(0), hi(0)), range(cell, lo(1), hi(1)));
+                for j in j0.max(tj * TILE)..=j1.min(tj * TILE + TILE - 1) {
+                    for i in i0.max(ti * TILE)..=i1.min(ti * TILE + TILE - 1) {
+                        if let Some(v) = patch_at(&p, (i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell, mem) {
+                            tile.raise(split(j).1 * TILE as usize + split(i).1, v);
+                        }
+                    }
+                }
+            }
         }
     }
     /// Register a body's plan outline (any points; their hull is kept) and
@@ -152,11 +251,112 @@ pub struct Reader<'a> {
     cols: &'a Columns,
     key: (i64, i64),
     tile: Option<&'a Tile>,
+    mem: Option<PatchMemory<'a>>,
+}
+
+/// Column index range whose centres lie in [lo, hi] (may be empty).
+fn range(cell: f64, lo: f64, hi: f64) -> (i64, i64) {
+    // ⌈·⌉, ⌊·⌋ by truncation (no libm call without SSE4.1); exact
+    // below 2⁵³, saturating beyond as `f64::ceil() as i64` does.
+    let (a, b) = (lo / cell - 0.5, hi / cell - 0.5);
+    let (ta, tb) = (a as i64, b as i64);
+    (if (ta as f64) < a { ta.saturating_add(1) } else { ta }, if (tb as f64) > b { tb.saturating_sub(1) } else { tb })
+}
+
+/// The columns whose centres lie in the convex hull of `pts`, scanned in
+/// lines across the hull's shorter extent, within `clamp` (i₀, i₁, j₀, j₁)
+/// if given.
+pub fn hull_cells(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, mut f: impl FnMut(i64, i64)) {
+    let lo = |a: usize| pts.iter().fold(f64::INFINITY, |m, p| m.min(p[a]));
+    let hi = |a: usize| pts.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p[a]));
+    let o = if hi(0) - lo(0) <= hi(1) - lo(1) { 0 } else { 1 };
+    let w_ = 1 - o;
+    let cl = clamp.unwrap_or([i64::MIN, i64::MAX, i64::MIN, i64::MAX]);
+    let (lmin, lmax, smin, smax) = if o == 0 { (cl[0], cl[1], cl[2], cl[3]) } else { (cl[2], cl[3], cl[0], cl[1]) };
+    let (r0, r1) = range(cell, lo(o), hi(o));
+    for line in r0.max(lmin)..=r1.min(lmax) {
+        let w = (line as f64 + 0.5) * cell;
+        let (mut vlo, mut vhi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for p in 0..pts.len() {
+            for q in p + 1..pts.len() {
+                let (a, b) = (pts[p], pts[q]);
+                let (da, db) = (a[o] - w, b[o] - w);
+                if da * db > 0.0 {
+                    continue;
+                }
+                if da == db {
+                    vlo = vlo.min(a[w_].min(b[w_]));
+                    vhi = vhi.max(a[w_].max(b[w_]));
+                } else {
+                    let v = a[w_] + (b[w_] - a[w_]) * da / (da - db);
+                    vlo = vlo.min(v);
+                    vhi = vhi.max(v);
+                }
+            }
+        }
+        if vlo > vhi {
+            continue;
+        }
+        let (s0, s1) = range(cell, vlo, vhi);
+        for s in s0.max(smin)..=s1.min(smax) {
+            if o == 0 { f(line, s) } else { f(s, line) }
+        }
+    }
+}
+
+/// What patch `p` leaves in the column centred at (x, y), if it lies under
+/// it.
+pub fn patch_at(p: &Patch, x: f64, y: f64, mem: PatchMemory) -> Option<f64> {
+    let (xlo, xhi) = (p.iter().fold(f64::INFINITY, |m, q| m.min(q[0])), p.iter().fold(f64::NEG_INFINITY, |m, q| m.max(q[0])));
+    let (ylo, yhi) = (p.iter().fold(f64::INFINITY, |m, q| m.min(q[1])), p.iter().fold(f64::NEG_INFINITY, |m, q| m.max(q[1])));
+    if x < xlo || x > xhi || y < ylo || y > yhi {
+        return None;
+    }
+    let pl = |q: [f64; 3]| [q[0], q[1]];
+    let (s, t) = invert_bilinear(pl(p[0]), pl(p[1]), pl(p[2]), pl(p[3]), x, y)?;
+    let z = (1.0 - s) * (1.0 - t) * p[0][2] + s * (1.0 - t) * p[1][2] + (1.0 - s) * t * p[2][2] + s * t * p[3][2];
+    Some(mem(x, y, z))
+}
+
+/// Invert the bilinear plan map of a patch with corners (σ, τ) = (0,0) a,
+/// (1,0) b, (0,1) c, (1,1) d at plan point (x, y), by Newton from the
+/// centre. `None` unless it converges, to the point, inside the unit
+/// square (on a sliver patch, a crease moving nearly along itself, an
+/// unconverged iterate can land inside the square far from the point).
+pub fn invert_bilinear(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], x: f64, y: f64) -> Option<(f64, f64)> {
+    let map = |s: f64, t: f64| {
+        (
+            (1.0 - s) * (1.0 - t) * a[0] + s * (1.0 - t) * b[0] + (1.0 - s) * t * c[0] + s * t * d[0] - x,
+            (1.0 - s) * (1.0 - t) * a[1] + s * (1.0 - t) * b[1] + (1.0 - s) * t * c[1] + s * t * d[1] - y,
+        )
+    };
+    let (mut s, mut t) = (0.5, 0.5);
+    for _ in 0..20 {
+        let (px, py) = map(s, t);
+        let (sx, sy) = ((1.0 - t) * (b[0] - a[0]) + t * (d[0] - c[0]), (1.0 - t) * (b[1] - a[1]) + t * (d[1] - c[1]));
+        let (tx, ty) = ((1.0 - s) * (c[0] - a[0]) + s * (d[0] - b[0]), (1.0 - s) * (c[1] - a[1]) + s * (d[1] - b[1]));
+        let det = sx * ty - sy * tx;
+        if det.abs() < 1e-30 {
+            return None;
+        }
+        let ds = (px * ty - py * tx) / det;
+        let dt = (sx * py - sy * px) / det;
+        s -= ds;
+        t -= dt;
+        if ds.abs() < 1e-13 && dt.abs() < 1e-13 {
+            break;
+        }
+    }
+    let eps = 1e-12;
+    let (rx, ry) = map(s, t);
+    // To the point within 10⁻¹⁰ m (coordinates' roundoff is ≈ 10⁻¹⁶ m).
+    let on = rx * rx + ry * ry <= 1e-20;
+    (on && s >= -eps && s <= 1.0 + eps && t >= -eps && t <= 1.0 + eps).then_some((s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)))
 }
 
 /// Convex hull, counter-clockwise, without collinear points (Andrew's
 /// monotone chain).
-fn hull(mut p: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+pub fn hull(mut p: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     p.dedup();
     if p.len() < 3 {
@@ -207,7 +407,17 @@ impl Reader<'_> {
             self.key = (ti, tj);
             self.tile = self.cols.tiles.get(&(ti, tj));
         }
-        self.tile.map_or(0.0, |t| t.dp[jj * TILE as usize + ii])
+        let Some(t) = self.tile else { return 0.0 };
+        let mut v = t.at(jj * TILE as usize + ii);
+        if let (false, Some(mem)) = (t.swept.is_empty(), self.mem) {
+            let (x, y) = self.cols.centre(i, j);
+            for p in &t.swept {
+                if let Some(w) = patch_at(p, x, y, mem) {
+                    v = v.max(w);
+                }
+            }
+        }
+        v
     }
 }
 
@@ -251,5 +461,30 @@ mod tests {
         assert_eq!(hull(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5], [0.5, 0.0]]).len(), 4);
         let (a, b) = c.range(0.0, 2.0e-3);
         assert_eq!((a, b), (0, 1));
+    }
+
+    #[test]
+    fn a_swept_patch_reads_the_same_before_and_after_it_is_written() {
+        let mut c = Columns::new(1e-3);
+        // A skewed patch sinking from 2 to 3 mm below z = 0, crossing a
+        // tile boundary (x = 64 mm).
+        let p: Patch = [[60e-3, 0.0, -2e-3], [64e-3, 1e-3, -2e-3], [61e-3, 10e-3, -3e-3], [66e-3, 11e-3, -3e-3]];
+        c.sweep(p);
+        let mem = |_x: f64, _y: f64, z: f64| -z;
+        let cells: Vec<(i64, i64)> = (58..68).flat_map(|i| (-2..14).map(move |j| (i, j))).collect();
+        let read = |c: &Columns| -> Vec<f64> {
+            let mut r = c.reader_with(&mem);
+            cells.iter().map(|&(i, j)| r.get(i, j)).collect()
+        };
+        let before = read(&c);
+        assert!(before.iter().filter(|&&v| v > 0.0).count() > 20, "the patch covers columns");
+        assert!(cells.iter().all(|&(i, j)| c.get(i, j) == 0.0), "nothing written yet");
+        // A region far away writes nothing.
+        c.settle(&[vec![[1.0, 1.0], [1.1, 1.0], [1.0, 1.1]]], 0.0, &mem);
+        assert_eq!(c.unsettled(), 2);
+        c.settle(&[vec![[60e-3, 0.0], [66e-3, 0.0], [66e-3, 11e-3]]], 0.0, &mem);
+        assert_eq!(c.unsettled(), 0);
+        assert_eq!(read(&c), before);
+        assert!(cells.iter().zip(&before).all(|(&(i, j), &v)| c.get(i, j) == v), "written as read");
     }
 }

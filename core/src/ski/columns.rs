@@ -41,6 +41,15 @@
 //! itself is evaluated at the current pose. Re-finding them at every
 //! evaluation made the force jump between Newton iterates.
 //!
+//! Only edges along the ski on the silhouette against the motion are
+//! swept (`sweep_edges`). Candidates are needed only where the faces will
+//! lie below the surface at the end of the step; a patch reaching beyond
+//! that (a skid leaves a strip ≈ v·h wide behind the ski) is recorded in
+//! the snow as a patch and written into its columns only when a ski is
+//! about to stand over them ([`crate::snow::Columns::settle`]). A zero-
+//! pressure swept column (swept deeper than the face lies now, reloading
+//! from it leaves nothing) is settled in the f64 pass without dual numbers.
+//!
 //! **Friction.** One bristle per element at the centroid of face-normal
 //! pressure, as in [`super::contact`]; crushing friction μ_c per face.
 //!
@@ -61,7 +70,7 @@ use crate::body::{BodyId, BodyState, Wrench};
 use crate::math::{Dual, Real, Vec3};
 use crate::snow::{Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
-use crate::snow::columns::{Columns, FixedMap};
+use crate::snow::columns::{FixedMap, Patch, hull, hull_cells, invert_bilinear};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,6 +167,97 @@ enum SweepEdges {
 /// load leaves in hard snow (Theile et al. 2009).
 const SIL_TOL: f64 = 1e-6;
 
+/// Plan distance (m) the solver's iterates may stray from the step's
+/// initial guess, and the next step's pose from its prediction: sweep
+/// candidates are kept within it of the guess's outline, and swept patches
+/// are written within it of the predicted outline. Beyond it a patch is
+/// still read exactly (through [`crate::snow::columns::Reader`]); only a
+/// candidate missed changes a result.
+const SWEEP_MARGIN: f64 = 2e-3;
+
+/// The swept depth b at column (x, y) under candidate `cd`'s patch: from
+/// its crease's ends at the last commit (`start`, the element's rings) and
+/// now (`verts`, the element's vertices); `zg` the undisturbed surface.
+fn swept_depth<T: Real>(start: &[Option<Vec<Vec3>>], nv: usize, verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64, zg: f64) -> T {
+    let (s, t) = (cd.sigma, cd.tau);
+    let a0 = Vec3::<T>::cst(start[cd.ja].as_ref().expect("start")[cd.ka]);
+    let b0 = Vec3::<T>::cst(start[cd.jb].as_ref().expect("start")[cd.kb]);
+    let (a1, b1) = (verts[cd.ja * nv + cd.ka], verts[cd.jb * nv + cd.kb]);
+    let p = a0 * T::cst((1.0 - s) * (1.0 - t)) + b0 * T::cst(s * (1.0 - t)) + a1 * T::cst((1.0 - s) * t) + b1 * T::cst(s * t);
+    let ps_ = (b0 - a0) * T::cst(1.0 - t) + (b1 - a1) * T::cst(t);
+    let pt_ = (a1 - a0) * T::cst(1.0 - s) + (b1 - b0) * T::cst(s);
+    let nn = ps_.cross(pt_);
+    let dir = nn * (T::cst(1.0) / nn.z);
+    // Height over (x, y), first-order exact: back along the tangent
+    // plane from where the parameter point moved.
+    let z = p.z + dir.x * (p.x - x) + dir.y * (p.y - y);
+    T::cst(zg) - z
+}
+
+/// Plan points bounding where a pose's faces lie below the undisturbed
+/// surface, per element: the section vertices below it and the crossings
+/// of the section's edges, ring by ring (on a curved terrain, every
+/// vertex). The faces' columns read in contact lie within a face's extent
+/// of their hull.
+fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f64; 2]> {
+    let affine = matches!(terrain, crate::snow::Terrain::Slope { waves, .. } if waves.is_empty());
+    if !affine {
+        return vv.iter().map(|q| [q.x, q.y]).collect();
+    }
+    let dz: Vec<f64> = vv.iter().map(|q| terrain.height(q.x, q.y) - q.z).collect();
+    let mut out = Vec::new();
+    for r in 0..vv.len() / nv {
+        for k in 0..nv {
+            let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
+            if dz[a] >= 0.0 {
+                out.push([vv[a].x, vv[a].y]);
+            }
+            if (dz[a] >= 0.0) != (dz[b] >= 0.0) {
+                let f = dz[a] / (dz[a] - dz[b]);
+                out.push([vv[a].x + f * (vv[b].x - vv[a].x), vv[a].y + f * (vv[b].y - vv[a].y)]);
+            }
+        }
+    }
+    out
+}
+
+/// Signed distance of `q` inside the edge line a → b of a
+/// counter-clockwise polygon (negative outside).
+fn inside_edge(a: [f64; 2], b: [f64; 2], q: [f64; 2]) -> f64 {
+    let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+    let l = (ex * ex + ey * ey).sqrt();
+    if l == 0.0 { f64::INFINITY } else { (ex * (q[1] - a[1]) - ey * (q[0] - a[0])) / l }
+}
+
+/// Clip convex polygon `p` to the convex, counter-clockwise polygon `c`
+/// grown by `margin` (each edge moved out; Sutherland–Hodgman).
+fn clip_convex(mut p: Vec<[f64; 2]>, c: &[[f64; 2]], margin: f64) -> Vec<[f64; 2]> {
+    for k in 0..c.len() {
+        if p.is_empty() {
+            break;
+        }
+        let (a, b) = (c[k], c[(k + 1) % c.len()]);
+        if a == b {
+            continue;
+        }
+        let side = |q: [f64; 2]| inside_edge(a, b, q) + margin;
+        let mut out = Vec::with_capacity(p.len() + 2);
+        for m in 0..p.len() {
+            let (q, r) = (p[m], p[(m + 1) % p.len()]);
+            let (sq, sr) = (side(q), side(r));
+            if sq >= 0.0 {
+                out.push(q);
+            }
+            if (sq >= 0.0) != (sr >= 0.0) {
+                let f = sq / (sq - sr);
+                out.push([q[0] + f * (r[0] - q[0]), q[1] + f * (r[1] - q[1])]);
+            }
+        }
+        p = out;
+    }
+    p
+}
+
 /// A mesh edge for the sweep: its two (ring, vertex) ends and its adjacent
 /// triangles as (quad index, triangle 0 or 1).
 type SweptEdge = ((usize, usize), (usize, usize), [Option<(usize, usize)>; 2]);
@@ -214,44 +314,6 @@ fn pressure_slope(pack: &Snowpack, delta: f64, dp: f64) -> (f64, f64) {
     (p.v, p.d[0])
 }
 
-/// The columns whose centres lie in the convex hull of `pts`, scanned in
-/// lines across the hull's shorter extent.
-fn hull_cells(pts: &[[f64; 2]; 4], cols: &Columns, mut f: impl FnMut(i64, i64)) {
-    let lo = |a: usize| pts.iter().fold(f64::INFINITY, |m, p| m.min(p[a]));
-    let hi = |a: usize| pts.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p[a]));
-    let o = if hi(0) - lo(0) <= hi(1) - lo(1) { 0 } else { 1 };
-    let w_ = 1 - o;
-    let (r0, r1) = cols.range(lo(o), hi(o));
-    for line in r0..=r1 {
-        let w = (line as f64 + 0.5) * cols.cell();
-        let (mut vlo, mut vhi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for p in 0..4 {
-            for q in p + 1..4 {
-                let (a, b) = (pts[p], pts[q]);
-                let (da, db) = (a[o] - w, b[o] - w);
-                if da * db > 0.0 {
-                    continue;
-                }
-                if da == db {
-                    vlo = vlo.min(a[w_].min(b[w_]));
-                    vhi = vhi.max(a[w_].max(b[w_]));
-                } else {
-                    let v = a[w_] + (b[w_] - a[w_]) * da / (da - db);
-                    vlo = vlo.min(v);
-                    vhi = vhi.max(v);
-                }
-            }
-        }
-        if vlo > vhi {
-            continue;
-        }
-        let (s0, s1) = cols.range(vlo, vhi);
-        for s in s0..=s1 {
-            if o == 0 { f(line, s) } else { f(s, line) }
-        }
-    }
-}
-
 /// One element's sweep candidates, by row from `row0`: each row's runs of
 /// consecutive columns (first, last, offset of the first in `cands`).
 #[derive(Clone, Debug, Default)]
@@ -262,11 +324,21 @@ struct Sweep {
     cands: Vec<Cand>,
     /// Column bounds of all candidates (i₀, i₁, j₀, j₁).
     bounds: [i64; 4],
+    /// The patches swept this step that reach beyond the candidates'
+    /// region, for the memory ([`Columns::sweep`]); the candidates keep
+    /// their own swept depth.
+    patches: Vec<Patch>,
 }
 
 impl Sweep {
     fn is_empty(&self) -> bool {
         self.cands.is_empty()
+    }
+    /// Every candidate with its column.
+    fn iter(&self) -> impl Iterator<Item = ((i64, i64), &Cand)> + '_ {
+        self.rows.iter().enumerate().flat_map(move |(r, &(a, b))| {
+            self.runs[a..b].iter().flat_map(move |&(i0, i1, o)| (i0..=i1).map(move |ii| ((ii, self.row0 + r as i64), &self.cands[o + (ii - i0) as usize])))
+        })
     }
     /// Row `jj`'s runs.
     fn row(&self, jj: i64) -> &[(i64, i64, usize)] {
@@ -276,12 +348,6 @@ impl Sweep {
         }
         let (a, b) = self.rows[r as usize];
         &self.runs[a..b]
-    }
-    /// Every candidate with its column.
-    fn iter(&self) -> impl Iterator<Item = ((i64, i64), &Cand)> + '_ {
-        self.rows.iter().enumerate().flat_map(move |(r, &(a, b))| {
-            self.runs[a..b].iter().flat_map(move |&(i0, i1, o)| (i0..=i1).map(move |ii| ((ii, self.row0 + r as i64), &self.cands[o + (ii - i0) as usize])))
-        })
     }
 }
 
@@ -350,6 +416,10 @@ pub struct ColumnContact {
     pending: Vec<(i64, i64, f64)>,
     /// Plan outline at the last commit: each ring's two widest points.
     outline: Vec<[f64; 2]>,
+    /// Per element: where its faces lie below the surface ([`wet_points`]),
+    /// moved on by each ring's last step. The next step reads the snow
+    /// there, and the swept patches are written there.
+    ahead: Vec<Vec<[f64; 2]>>,
     /// Distance from the binding to the farther ski end (m): how far a ski
     /// end can swing from the outline in a pivot, or the ski slide back.
     reach: f64,
@@ -391,32 +461,6 @@ fn inside_cw(q: &[[f64; 2]; 3], x: f64, y: f64) -> bool {
         }
     }
     true
-}
-
-/// Invert the bilinear plan map of a patch with corners (σ, τ) = (0,0) a,
-/// (1,0) b, (0,1) c, (1,1) d at plan point (x, y), by Newton from the
-/// centre. `None` when it does not converge inside the unit square.
-fn invert_bilinear(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], x: f64, y: f64) -> Option<(f64, f64)> {
-    let (mut s, mut t) = (0.5, 0.5);
-    for _ in 0..12 {
-        let px = (1.0 - s) * (1.0 - t) * a[0] + s * (1.0 - t) * b[0] + (1.0 - s) * t * c[0] + s * t * d[0] - x;
-        let py = (1.0 - s) * (1.0 - t) * a[1] + s * (1.0 - t) * b[1] + (1.0 - s) * t * c[1] + s * t * d[1] - y;
-        let (sx, sy) = ((1.0 - t) * (b[0] - a[0]) + t * (d[0] - c[0]), (1.0 - t) * (b[1] - a[1]) + t * (d[1] - c[1]));
-        let (tx, ty) = ((1.0 - s) * (c[0] - a[0]) + s * (d[0] - b[0]), (1.0 - s) * (c[1] - a[1]) + s * (d[1] - b[1]));
-        let det = sx * ty - sy * tx;
-        if det.abs() < 1e-30 {
-            return None;
-        }
-        let ds = (px * ty - py * tx) / det;
-        let dt = (sx * py - sy * px) / det;
-        s -= ds;
-        t -= dt;
-        if ds.abs() < 1e-13 && dt.abs() < 1e-13 {
-            break;
-        }
-    }
-    let eps = 1e-12;
-    (s >= -eps && s <= 1.0 + eps && t >= -eps && t <= 1.0 + eps).then_some((s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)))
 }
 
 /// Lower crease k of strip j (between faces k−1 and k): a point on it and
@@ -497,6 +541,7 @@ impl ColumnContact {
             ring_last: vec![None; nr],
             pending: Vec::new(),
             outline: Vec::new(),
+            ahead: Vec::new(),
             reach: model.profile.s_mount().max(l - model.profile.s_mount()),
             sweeps: vec![Sweep::default(); ne],
             passes: (0..ne).map(|_| Mutex::new(Pass::default())).collect(),
@@ -586,7 +631,8 @@ impl ColumnContact {
         let cols = &snow.columns;
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         let slack = snow.terrain.curvature_bound();
-        let mut reader = cols.reader();
+        let mem = |x: f64, y: f64, z: f64| pack.plastic_after(z0(x, y) - z);
+        let mut reader = cols.reader_with(&mem);
         let nr = el.rings.len();
         let nv = self.sections[el.rings.start].len();
         let mut vv = Vec::with_capacity(nr * nv);
@@ -603,6 +649,12 @@ impl ColumnContact {
             }
         }
         let vi = |r: usize, k: usize| r * nv + k;
+        // Where the element's faces lie below the surface at the guess:
+        // the columns its contact reads at the end of the step lie within
+        // a ring spacing of it (and `SWEEP_MARGIN`).
+        let shape = hull(wet_points(&vv, nv, &snow.terrain));
+        let reach = SWEEP_MARGIN + self.settings.ring_spacing;
+        let mut patches = Vec::new();
         let ri0 = el.rings.start;
         let at0 = |r: usize, k: usize| self.start[ri0 + r].as_ref().unwrap()[k];
         // Outward normals of the two triangles of each quad (j, k), as the
@@ -678,7 +730,18 @@ impl ColumnContact {
             }
             let pl = |q: Vec3| [q.x, q.y];
             let pts = [pl(a0), pl(b0), pl(a1), pl(b1)];
-            hull_cells(&pts, cols, |ii, jj| {
+            let within = shape.len() >= 3 && pts.iter().all(|&q| (0..shape.len()).all(|m| inside_edge(shape[m], shape[(m + 1) % shape.len()], q) + reach >= 0.0));
+            if !within {
+                patches.push(corners.map(|q| [q.x, q.y, q.z]));
+            }
+            let under = if within {
+                pts.to_vec()
+            } else if shape.is_empty() {
+                Vec::new()
+            } else {
+                clip_convex(hull(pts.to_vec()), &shape, reach)
+            };
+            hull_cells(&under, cols.cell(), None, |ii, jj| {
                 let (x, y) = cols.centre(ii, jj);
                 let Some((s, t)) = invert_bilinear(pts[0], pts[1], pts[2], pts[3], x, y) else { return };
                 let z = (1.0 - s) * (1.0 - t) * a0.z + s * (1.0 - t) * b0.z + (1.0 - s) * t * a1.z + s * t * b1.z;
@@ -696,7 +759,7 @@ impl ColumnContact {
         // Dense by row: runs of consecutive columns.
         let mut keys: Vec<(i64, i64)> = cands.keys().map(|&(ii, jj)| (jj, ii)).collect();
         keys.sort_unstable();
-        let mut sw = Sweep::default();
+        let mut sw = Sweep { patches, ..Sweep::default() };
         let Some(&(jlo, _)) = keys.first() else { return sw };
         let jhi = keys.last().expect("nonempty").0;
         sw.row0 = jlo;
@@ -746,7 +809,8 @@ impl ColumnContact {
         let affine = matches!(&snow.terrain, crate::snow::Terrain::Slope { waves, .. } if waves.is_empty());
         let slack = snow.terrain.curvature_bound();
         let half = 0.5 * self.settings.crease_filter * c;
-        let mut reader = cols.reader();
+        let mem = |x: f64, y: f64, z: f64| pack.plastic_after(z0(x, y) - z);
+        let mut reader = cols.reader_with(&mem);
         static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
         // Depth of each vertex below the undisturbed surface.
@@ -894,11 +958,24 @@ impl ColumnContact {
                                 Some(&(r0, _, o)) if ii >= r0 => Some(sw.cands[o + (ii - r0) as usize]),
                                 _ => None,
                             };
+                            let dv = zg - (al + be * xr + ga * yr);
+                            if let (Some(cd), false, false, true) = (&cand, near, all_dual, half == 0.0) {
+                                // Swept deeper than the face lies now, and
+                                // reloading from it leaves no pressure: zero
+                                // over T as well (the clamp), so no dual
+                                // evaluation. Kept as a raise for the memory.
+                                let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, x, y, zg);
+                                if bt > dv && pack.virgin(bt) - (bt - dv) * pack.ke < 0.0 {
+                                    out.raises.push((ii, jj, bt));
+                                    out.ncols += 1;
+                                    out.max_sink = out.max_sink.max(dv);
+                                    continue;
+                                }
+                            }
                             if near || cand.is_some() || all_dual {
                                 out.swept.push(SweptCol { ii, jj, x, y, zg, m, cand, near });
                                 continue;
                             }
-                            let dv = zg - (al + be * xr + ga * yr);
                             if dv <= m {
                                 continue;
                             }
@@ -986,22 +1063,7 @@ impl ColumnContact {
             r
         };
         // The swept depth b at column (x, y) of a candidate, over T.
-        let start = &self.start;
-        let patch = |verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64| -> T {
-            let (s, t) = (cd.sigma, cd.tau);
-            let a0 = Vec3::<T>::cst(start[first_ring + cd.ja].as_ref().unwrap()[cd.ka]);
-            let b0 = Vec3::<T>::cst(start[first_ring + cd.jb].as_ref().unwrap()[cd.kb]);
-            let (a1, b1) = (verts[vi(cd.ja, cd.ka)], verts[vi(cd.jb, cd.kb)]);
-            let p = a0 * T::cst((1.0 - s) * (1.0 - t)) + b0 * T::cst(s * (1.0 - t)) + a1 * T::cst((1.0 - s) * t) + b1 * T::cst(s * t);
-            let ps_ = (b0 - a0) * T::cst(1.0 - t) + (b1 - a1) * T::cst(t);
-            let pt_ = (a1 - a0) * T::cst(1.0 - s) + (b1 - b0) * T::cst(s);
-            let nn = ps_.cross(pt_);
-            let dir = nn * (T::cst(1.0) / nn.z);
-            // Height over (x, y), first-order exact: back along the tangent
-            // plane from where the parameter point moved.
-            let z = p.z + dir.x * (p.x - x) + dir.y * (p.y - y);
-            T::cst(z0(x, y)) - z
-        };
+        let patch = |verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64| -> T { swept_depth(&self.start[first_ring..], nv, verts, cd, x, y, z0(x, y)) };
 
         // The f64 pass: shared by every evaluation at this pose.
         let key = {
@@ -1329,7 +1391,9 @@ impl ColumnContact {
         }
         if let Some(col) = collect {
             // Every column swept this step keeps its swept depth (filtered
-            // as the surface is), in contact now or not.
+            // as the surface is), in contact now or not: the candidates
+            // here, the rest through the patches that reach beyond them
+            // (`imprint`).
             for ((ii, jj), cd) in sw.iter() {
                 let js = cd.ja;
                 let b = if cd.is_line() {
@@ -1389,6 +1453,7 @@ impl ForceSystem for ColumnContact {
     }
     fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
         let pack = ctx.snow.pack.clone();
+        let before = self.ring_last.clone();
         // The step's own sweeps, so that each element reuses its last
         // residual's pass when at the same pose.
         let evs = crate::world::par_map(self.elems.len(), |e| {
@@ -1436,6 +1501,21 @@ impl ForceSystem for ColumnContact {
             }
         }
         self.outline.clear();
+        self.ahead.clear();
+        for el in &self.elems {
+            let nv = self.sections[el.rings.start].len();
+            let mut vv = Vec::with_capacity(el.rings.len() * nv);
+            for ri in el.rings.clone() {
+                let d = match (self.ring_last[ri], before[ri]) {
+                    (Some(p), Some(q)) => p - q,
+                    _ => Vec3::ZERO,
+                };
+                vv.extend(self.start[ri].iter().flatten().map(|&q| q + d));
+            }
+            if vv.len() == el.rings.len() * nv {
+                self.ahead.push(wet_points(&vv, nv, &ctx.snow.terrain));
+            }
+        }
         for ri in 0..self.rings.len() {
             let Some(vs) = &self.start[ri] else { continue };
             // Across the ski in plan: perpendicular to the ring-to-ring chord.
@@ -1453,11 +1533,19 @@ impl ForceSystem for ColumnContact {
         self.t = ctx.t;
     }
     fn imprint(&self, _states: &[BodyState<f64>], snow: &mut Snow) {
+        let Snow { columns, terrain, pack, .. } = snow;
         for &(i, j, v) in &self.pending {
-            snow.columns.raise(i, j, v);
+            columns.raise(i, j, v);
         }
-        snow.columns.keep(self.t, &self.outline, self.reach);
-        snow.columns.forget();
+        for sw in &self.sweeps {
+            for &p in &sw.patches {
+                columns.sweep(p);
+            }
+        }
+        columns.keep(self.t, &self.outline, self.reach);
+        columns.forget();
+        let mem = |x: f64, y: f64, z: f64| pack.plastic_after(terrain.height(x, y) - z);
+        columns.settle(&self.ahead, SWEEP_MARGIN + self.settings.ring_spacing, &mem);
     }
     crate::forward_terms!();
 }
