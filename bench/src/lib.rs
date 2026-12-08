@@ -6,6 +6,7 @@
 pub mod beam;
 pub mod linalg;
 pub mod rig;
+pub mod corner;
 pub mod sledge;
 
 use std::fmt;

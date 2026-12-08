@@ -1,0 +1,229 @@
+//! Cornering bench: one ski on a carriage on flat snow, yaw free. A drive
+//! holds the edge angle (roll and pitch, not yaw), keeps the speed along
+//! the heading and pushes the carriage sideways with a set force, standing
+//! in for the pull of gravity across a slope. The snow alone sets the path:
+//! a ski that carves runs on its own edge line, R_path ≈ R_e, whatever the
+//! side force; one that does not shows it in minutes rather than the
+//! sledge's hours (0007).
+//!
+//! Bindings as on the sledge: toe and heel joints, heel free along the
+//! ski, pitch stiffness `pitch_kr` (0: free, as in Mössner et al. 2014).
+
+use crate::rig::{BINDING_BETA, BINDING_K, BINDING_KR, BOOT_SOLE, HEEL_K_LONG};
+use edge_core::body::{Body, BodyId, BodyState, Wrench};
+use edge_core::joint::{Joint6, Joints};
+use edge_core::math::{Mat3, Quat, Real, Vec3, det};
+use edge_core::ski::{ContactSettings, Discretization, Placement, SkiContact, SkiDesign, SkiModel, SkiProfile};
+use edge_core::snow::{Snow, Snowpack, Terrain};
+use edge_core::system::{EvalCtx, ForceSystem, TermBodies};
+use edge_core::world::{SystemId, World};
+
+/// The carriage drive. Speed: a damper toward `speed` along the heading
+/// (the carriage x axis in the snow plane). Side force: `lateral` along the
+/// heading's left (+ toward the ski's +y side, the inside when the edge
+/// angle is negative), plus damping `c_lat` of the side velocity (for
+/// settling). Attitude: a rotational spring-damper toward the heading frame
+/// rolled by `edge`, with its yaw component removed so yaw stays free.
+#[derive(Clone, Debug)]
+pub struct Drive {
+    pub body: BodyId,
+    pub n: Vec3,
+    pub edge: f64,
+    pub speed: f64,
+    pub c_v: f64,
+    pub lateral: f64,
+    pub c_lat: f64,
+    pub k_r: f64,
+    pub c_r: f64,
+}
+
+impl Drive {
+    fn term<T: Real>(&self, _i: usize, _ctx: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
+        let st = &s[0];
+        let n = Vec3::cst(self.n);
+        let x = st.r.col(0);
+        let xh = x - n * x.dot(n);
+        let xh = xh * (T::cst(1.0) / xh.dot(xh).sqrt());
+        let yh = n.cross(xh);
+        let (se, ce) = (T::cst(det::sin(self.edge)), T::cst(det::cos(self.edge)));
+        let target = [xh, yh * ce + n * se, n * ce - yh * se];
+        // Small-rotation error R·R_tᵀ ≈ I + [e]×: e = ½ Σ t_i × r_i.
+        let mut e = Vec3::<T>::zero();
+        for (k, t) in target.iter().enumerate() {
+            e += t.cross(st.r.col(k)) * T::cst(0.5);
+        }
+        let e = e - n * e.dot(n);
+        let w = st.w - n * st.w.dot(n);
+        let torque = e * T::cst(-self.k_r) + w * T::cst(-self.c_r);
+        let v_x = st.v.dot(xh);
+        let v_y = st.v.dot(yh);
+        let f = xh * ((T::cst(self.speed) - v_x) * T::cst(self.c_v)) + yh * (T::cst(self.lateral) - v_y * T::cst(self.c_lat));
+        out[0] = Wrench { f, t: torque };
+    }
+}
+
+impl ForceSystem for Drive {
+    fn name(&self) -> &str {
+        "carriage drive"
+    }
+    fn term_count(&self) -> usize {
+        1
+    }
+    fn term_bodies(&self, _i: usize) -> TermBodies {
+        TermBodies::one(self.body)
+    }
+    edge_core::forward_terms!();
+}
+
+#[derive(Clone, Debug)]
+pub struct CornerSpec {
+    pub ski: SkiDesign,
+    pub pack: Snowpack,
+    /// Carriage mass (kg), the ski's load.
+    pub load: f64,
+    /// Edge angle (rad), rig convention: negative tilts the topsheet to the
+    /// ski's left, a left turn.
+    pub edge_angle: f64,
+    pub pitch_kr: f64,
+    pub h: f64,
+    pub disc: Discretization,
+    pub contact: ContactSettings,
+}
+
+pub struct Corner {
+    pub world: World,
+    pub ski: SkiModel,
+    pub contact: SystemId,
+    pub carriage: BodyId,
+    pub drive: SystemId,
+}
+
+impl Corner {
+    pub fn build(spec: &CornerSpec) -> Self {
+        let mut world = World::new(spec.h);
+        let terrain = Terrain::Slope { origin: Vec3::ZERO, slope: 0.0, waves: vec![] };
+        let rot = Mat3::exp_rot(Vec3::new(spec.edge_angle, 0.0, 0.0));
+        let profile = SkiProfile::new(spec.ski.clone());
+        let s_mount = profile.s_mount();
+        let origin = rot.mul_vec(Vec3::new(-s_mount, 0.0, 0.0)) + Vec3::new(0.0, 0.0, 0.05);
+        let ski = SkiModel::build(&mut world, profile, spec.disc, Placement { origin, rot }, Some(BOOT_SOLE));
+        let contact = SkiContact::new(&ski, spec.contact);
+        // Lower until the lowest section vertex is 10 µm above the snow.
+        let states = world.states();
+        let mut gap = f64::INFINITY;
+        for (k, st) in contact.stations().iter().enumerate() {
+            let (p, r) = st.pose(&states[ski.bodies[st.node]], &states[ski.bodies[st.node + 1]]);
+            for v in &contact.sections()[k].verts {
+                gap = gap.min((p + r.mul_vec(Vec3::new(0.0, v[0], v[1]))).z);
+            }
+        }
+        let shift = Vec3::new(0.0, 0.0, -(gap - 1e-5));
+        for &b in &ski.bodies {
+            world.bodies[b].x += shift;
+        }
+        let mut ski = ski;
+        ski.placement = Placement { origin: origin + shift, rot };
+        let (toe, heel) = (ski.toe.expect("binding"), ski.heel.expect("binding"));
+        let (bt, bh) = (ski.bodies[toe.node], ski.bodies[heel.node]);
+        let toe_w = world.bodies[bt].point(toe.local);
+        let heel_w = world.bodies[bh].point(heel.local);
+        let centre = (toe_w + heel_w) * 0.5 + rot.mul_vec(Vec3::new(0.0, 0.0, 0.1));
+        let m = spec.load;
+        let (lx, ly, lz) = (0.3, 0.12, 0.2);
+        let inertia = Mat3::diag(Vec3::new(m * (ly * ly + lz * lz) / 12.0, m * (lx * lx + lz * lz) / 12.0, m * (lx * lx + ly * ly) / 12.0));
+        let carriage = world.add_body(Body::new("carriage", m, inertia, centre, Quat::from_mat(&rot)));
+        let states = world.states();
+        let kb = |kx: f64| [kx, BINDING_K, BINDING_K, BINDING_KR, spec.pitch_kr, BINDING_KR];
+        let cb = |k: [f64; 6]| k.map(|x| x * BINDING_BETA);
+        let (toe_k, heel_k) = (kb(BINDING_K), kb(HEEL_K_LONG));
+        let binding = vec![
+            Joint6::at_rest(carriage, &states[carriage], bt, &states[bt], toe_w, &rot, toe_k, cb(toe_k)),
+            Joint6::at_rest(carriage, &states[carriage], bh, &states[bh], heel_w, &rot, heel_k, cb(heel_k)),
+        ];
+        world.add_system(Box::new(Joints::new("binding", binding)));
+        let contact = world.add_system(Box::new(contact));
+        let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, k_r: 2.0e5, c_r: 2.0e5 * 2.0e-3 }));
+        world.snow = Snow::new(terrain, spec.pack.clone());
+        Self { world, ski, contact, carriage, drive }
+    }
+
+    pub fn contact(&self) -> &SkiContact {
+        self.world.system::<SkiContact>(self.contact)
+    }
+
+    pub fn drive_mut(&mut self) -> &mut Drive {
+        self.world.system_mut::<Drive>(self.drive)
+    }
+
+    /// Set every body moving along the carriage heading at `speed` and
+    /// turning at `omega` (rad/s) about the vertical through the carriage.
+    pub fn launch(&mut self, speed: f64, omega: f64) {
+        let c = self.world.bodies[self.carriage].x;
+        let x = self.world.bodies[self.carriage].rot().col(0);
+        let xh = Vec3::new(x.x, x.y, 0.0) * (1.0 / (x.x * x.x + x.y * x.y).sqrt());
+        let w = Vec3::new(0.0, 0.0, omega);
+        for b in self.world.bodies.iter_mut() {
+            b.v = xh * speed + w.cross(b.x - c);
+            b.w = w;
+            b.reset_history();
+        }
+    }
+
+    /// Signed radius (m) of the ski's edge line as it lies in the snow; see
+    /// [`edge_line_radius`].
+    pub fn edge_radius(&self) -> f64 {
+        let x = self.world.bodies[self.carriage].rot().col(1);
+        let inside = Vec3::new(x.x, x.y, 0.0);
+        edge_line_radius(&self.world, &self.ski, self.contact(), Vec3::Z, inside)
+    }
+}
+
+/// Radius (m) of the circle through the lowest section vertex of each
+/// loaded station (load > 0.5 N), in the plane normal to `n`, least squares
+/// (Kåsa). Positive when its centre lies toward `inside`. NaN with fewer
+/// than three loaded stations.
+pub fn edge_line_radius(world: &World, ski: &SkiModel, c: &SkiContact, n: Vec3, inside: Vec3) -> f64 {
+    let states = world.states();
+    let a = if n.x.abs() < 0.9 { n.cross(Vec3::X) } else { n.cross(Vec3::Y) };
+    let a = a * (1.0 / a.norm());
+    let b = n.cross(a);
+    let mut pts = Vec::new();
+    for (k, (st, rep)) in c.stations().iter().zip(c.reports()).enumerate() {
+        if rep.load <= 0.5 {
+            continue;
+        }
+        let (p, r) = st.pose(&states[ski.bodies[st.node]], &states[ski.bodies[st.node + 1]]);
+        let q = c.sections()[k].verts.iter().map(|v| p + r.mul_vec(Vec3::new(0.0, v[0], v[1]))).min_by(|x, y| x.dot(n).total_cmp(&y.dot(n))).unwrap();
+        pts.push((q.dot(a), q.dot(b)));
+    }
+    if pts.len() < 3 {
+        return f64::NAN;
+    }
+    let m = pts.len() as f64;
+    let (cx, cy) = (pts.iter().map(|p| p.0).sum::<f64>() / m, pts.iter().map(|p| p.1).sum::<f64>() / m);
+    // Normal equations of x² + y² + D x + E y + F = 0, centred coordinates.
+    let mut a3 = [[0.0f64; 3]; 3];
+    let mut b3 = [0.0f64; 3];
+    for &(x, y) in &pts {
+        let (x, y) = (x - cx, y - cy);
+        let row = [x, y, 1.0];
+        for r in 0..3 {
+            for cc in 0..3 {
+                a3[r][cc] += row[r] * row[cc];
+            }
+            b3[r] -= row[r] * (x * x + y * y);
+        }
+    }
+    let det3 = |m: &[[f64; 3]; 3]| m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    let dt = det3(&a3);
+    let mut sol = [0.0; 3];
+    for (j, x) in sol.iter_mut().enumerate() {
+        let mut mj = a3;
+        for r in 0..3 {
+            mj[r][j] = b3[r];
+        }
+        *x = det3(&mj) / dt;
+    }
+    let side = -0.5 * (sol[0] * inside.dot(a) + sol[1] * inside.dot(b));
+    (0.25 * (sol[0] * sol[0] + sol[1] * sol[1]) - sol[2]).sqrt() * side.signum()
+}

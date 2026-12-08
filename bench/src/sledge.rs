@@ -19,7 +19,7 @@ use crate::rig::{BINDING_BETA, BINDING_K, BINDING_KR, BOOT_SOLE, HEEL_K_LONG};
 use edge_core::body::{Body, BodyId, BodyState, Wrench};
 use edge_core::joint::{Joint6, Joints};
 use edge_core::math::{Mat3, Quat, Real, Vec3};
-use edge_core::ski::{ContactSettings, Discretization, Placement, SkiContact, SkiDesign, SkiModel, SkiProfile};
+use edge_core::ski::{ContactSettings, Discretization, EdgeTune, Placement, Plate, SkiContact, SkiDesign, SkiModel, SkiProfile, base};
 use edge_core::snow::{Snow, Snowpack, Terrain};
 use edge_core::system::{EvalCtx, ForceSystem, TermBodies};
 use edge_core::world::{SystemId, World};
@@ -287,5 +287,99 @@ impl Sledge {
         let ((a, ra), (b, rb)) = (pose(k - 1), pose(k));
         let w = (sm - st[k - 1].s) / (st[k].s - st[k - 1].s);
         (a + (b - a) * w, if w < 0.5 { ra } else { rb })
+    }
+}
+
+/// Spring constants C_B, C_T (kN·m/rad) at ξ (m from the tail) read from
+/// their Fig. 6, GS ski. C_T at 0.2 m interpolated (not plotted).
+pub const GS_C: [(f64, f64, f64); 18] = [
+    (0.1, 0.5, 0.5),
+    (0.2, 0.8, 0.65),
+    (0.3, 1.3, 0.8),
+    (0.4, 2.2, 1.5),
+    (0.5, 3.5, 2.8),
+    (0.6, 5.0, 3.2),
+    (0.7, 6.3, 3.5),
+    (0.8, 7.0, 3.7),
+    (0.9, 7.4, 3.9),
+    (1.0, 7.1, 4.1),
+    (1.1, 6.0, 4.3),
+    (1.2, 4.8, 3.6),
+    (1.3, 3.3, 2.3),
+    (1.4, 2.0, 1.3),
+    (1.5, 1.3, 0.9),
+    (1.6, 0.8, 0.6),
+    (1.7, 0.6, 0.5),
+    (1.8, 0.5, 0.4),
+];
+/// Carver ski. C_T at 0.2 m interpolated, at 1.45 m extrapolated.
+pub const CA_C: [(f64, f64, f64); 15] = [
+    (0.1, 0.6, 0.6),
+    (0.2, 1.0, 1.05),
+    (0.3, 1.6, 1.5),
+    (0.4, 3.2, 2.0),
+    (0.5, 3.8, 2.4),
+    (0.6, 4.2, 2.5),
+    (0.7, 4.5, 2.5),
+    (0.8, 4.0, 2.5),
+    (0.9, 3.5, 2.3),
+    (1.0, 2.8, 2.0),
+    (1.1, 2.0, 1.6),
+    (1.2, 1.5, 1.2),
+    (1.3, 1.0, 0.9),
+    (1.4, 0.7, 0.6),
+    (1.45, 0.5, 0.5),
+];
+
+/// EI, GJ (N·m²) from spring constants: C = EI/L_seg with L_seg = L/19.
+pub fn table(c: &[(f64, f64, f64)], length: f64) -> &'static [(f64, f64, f64)] {
+    let l_seg = length / 19.0;
+    Box::leak(c.iter().map(|&(x, cb, ct)| (x, cb * 1e3 * l_seg, ct * 1e3 * l_seg)).collect::<Vec<_>>().into_boxed_slice())
+}
+
+/// The two skis of Mössner et al. (2014): "gs" (giant slalom, 1.97 m) or
+/// "ca" (carver, 1.65 m), with their measured stiffness tables.
+pub fn mossner_ski(which: &str) -> SkiDesign {
+    match which {
+        "gs" => {
+            let length = 1.97;
+            SkiDesign {
+                length,
+                tail_width: 0.086,
+                tail_at: 0.012,
+                waist_width: 0.066,
+                waist_at: 0.43,
+                tip_width: 0.096,
+                tip_at: 0.93,
+                thickness: [0.0065, 0.019, 0.0055],
+                camber: 0.007,
+                shovel: 0.05,
+                kick: 0.012,
+                mount: 0.84 - 0.5 * length,
+                stand_height: 0.052,
+                plate: Plate { length: 0.40, ei_add: 0.0, mass: 0.6 },
+                binding_mass: 1.4,
+                edge: EdgeTune::NORMAL,
+                measured_stiffness: Some(table(&GS_C, length)),
+                ..base("Mössner 2014 GS")
+            }
+        }
+        "ca" => {
+            let length = 1.65;
+            SkiDesign {
+                length,
+                tail_width: 0.100,
+                tail_at: 0.012,
+                waist_width: 0.062,
+                waist_at: 0.41,
+                tip_width: 0.110,
+                tip_at: 0.91,
+                mount: 0.70 - 0.5 * length,
+                edge: EdgeTune::NORMAL,
+                measured_stiffness: Some(table(&CA_C, length)),
+                ..base("Mössner 2014 carver")
+            }
+        }
+        _ => panic!("mossner_ski: gs or ca"),
     }
 }
