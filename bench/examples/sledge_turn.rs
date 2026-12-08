@@ -13,7 +13,7 @@
 //! Usage: sledge_turn gs|ca
 //! Env: H (ms, default 1), HV (N/mm³, overrides Table 1), MU_K (bristle
 //! μ_k), MU_CRUSH, STANCE, COM_H (m), COM_LAT (fraction), PITCH_KR
-//! (binding pitch stiffness, N·m/rad), T_MAX (s), TRACE (path CSV to this
+//! (binding pitch stiffness, N·m/rad), CAMBER (m), T_MAX (s), TRACE (path CSV to this
 //! file), PROFILE (station loads), STEPLOG, RETRY_LOG.
 use edge_bench::sledge::{RETRY_DEPTH, Sledge, SledgeSpec};
 use edge_core::math::{Vec3, det};
@@ -210,7 +210,10 @@ fn radius3(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
 
 fn main() {
     let which = std::env::args().nth(1).unwrap_or("gs".into());
-    let r = run(&which);
+    let mut r = run(&which);
+    if let Some(c) = env("CAMBER") {
+        r.ski.camber = c;
+    }
     let hv = env("HV").unwrap_or(r.hv.0);
     let mut pack = Snowpack::mossner("Stuben (Mössner 2014 Table 1)", hv * 1e9);
     if let Some(m) = env("MU_K") {
@@ -408,9 +411,76 @@ fn profile(sl: &Sledge) {
     if std::env::var("PROFILE").is_err() {
         return;
     }
+    println!("      edge radius in the snow (m): ski 0 {:.1}, ski 1 {:.1}", edge_radius(sl, 0), edge_radius(sl, 1));
     for i in 0..2 {
         let c = sl.contact(i);
         let row: Vec<String> = c.stations().iter().zip(c.reports()).filter(|(_, r)| r.load > 0.5 || r.max_sinkage > 0.0).map(|(st, r)| format!("{:.2}:{:.0}/{:.2}", st.s, r.load, r.max_sinkage * 1e3)).collect();
         println!("      ski {i} s:N/δmm  {}", row.join(" "));
+        // Station velocity across the ski in the slope plane (mm/s, + toward
+        // the base's open side, away from the engaged edge... sign as the
+        // section's +y), every fourth station.
+        let states = sl.world.states();
+        let lat: Vec<String> = c
+            .stations()
+            .iter()
+            .step_by(4)
+            .map(|st| {
+                let (_, r) = st.pose(&states[sl.skis[i].bodies[st.node]], &states[sl.skis[i].bodies[st.node + 1]]);
+                let v = (states[sl.skis[i].bodies[st.node]].v + states[sl.skis[i].bodies[st.node + 1]].v) * 0.5;
+                let y = r.col(1);
+                let y = y - sl.normal * y.dot(sl.normal);
+                format!("{:.2}:{:+.1}", st.s, v.dot(y) / y.norm() * 1e3)
+            })
+            .collect();
+        println!("      ski {i} s:v_lat(mm/s)  {}", lat.join(" "));
     }
+}
+
+/// Radius (m) of the circle through the lowest section vertex of each
+/// loaded station of ski `i`, in the slope plane (least squares, Kåsa):
+/// the ski's own edge line as it lies in the snow.
+fn edge_radius(sl: &Sledge, i: usize) -> f64 {
+    let c = sl.contact(i);
+    let states = sl.world.states();
+    let (n, d) = (sl.normal, sl.downhill);
+    let a = n.cross(d);
+    let mut pts = Vec::new();
+    for (k, (st, rep)) in c.stations().iter().zip(c.reports()).enumerate() {
+        if rep.load <= 0.5 {
+            continue;
+        }
+        let (p, r) = st.pose(&states[sl.skis[i].bodies[st.node]], &states[sl.skis[i].bodies[st.node + 1]]);
+        let q = c.sections()[k].verts.iter().map(|v| p + r.mul_vec(Vec3::new(0.0, v[0], v[1]))).min_by(|x, y| x.dot(n).total_cmp(&y.dot(n))).unwrap();
+        pts.push((q.dot(a), q.dot(d)));
+    }
+    if pts.len() < 3 {
+        return f64::NAN;
+    }
+    let m = pts.len() as f64;
+    let (cx, cy) = (pts.iter().map(|p| p.0).sum::<f64>() / m, pts.iter().map(|p| p.1).sum::<f64>() / m);
+    // Normal equations of x² + y² + D x + E y + F = 0 in centred coordinates.
+    let mut a3 = [[0.0f64; 3]; 3];
+    let mut b3 = [0.0f64; 3];
+    for &(x, y) in &pts {
+        let (x, y) = (x - cx, y - cy);
+        let row = [x, y, 1.0];
+        let rhs = -(x * x + y * y);
+        for r in 0..3 {
+            for cc in 0..3 {
+                a3[r][cc] += row[r] * row[cc];
+            }
+            b3[r] += row[r] * rhs;
+        }
+    }
+    let det3 = |m: &[[f64; 3]; 3]| m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    let dt = det3(&a3);
+    let mut sol = [0.0; 3];
+    for (j, x) in sol.iter_mut().enumerate() {
+        let mut mj = a3;
+        for r in 0..3 {
+            mj[r][j] = b3[r];
+        }
+        *x = det3(&mj) / dt;
+    }
+    (0.25 * (sol[0] * sol[0] + sol[1] * sol[1]) - sol[2]).sqrt()
 }
