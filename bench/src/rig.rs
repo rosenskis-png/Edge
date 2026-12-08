@@ -11,7 +11,7 @@
 use edge_core::body::{Body, BodyId};
 use edge_core::joint::{Joint6, Joints};
 use edge_core::math::{Mat3, Quat, Vec3};
-use edge_core::ski::{ContactSettings, Discretization, Placement, SkiContact, SkiModel, SkiProfile, preset};
+use edge_core::ski::{ColumnContact, ColumnSettings, ContactSettings, ContactView, Discretization, Placement, SkiContact, SkiModel, SkiProfile, preset};
 use edge_core::snow::{Snow, Snowpack, Terrain};
 use edge_core::world::{SystemId, World};
 
@@ -45,11 +45,13 @@ pub struct RigSpec {
     pub h: f64,
     pub disc: Discretization,
     pub contact: ContactSettings,
+    /// The column contact (0010) in place of the station contact.
+    pub columns: Option<ColumnSettings>,
 }
 
 impl RigSpec {
     pub fn new(ski: &'static str, pack: Snowpack) -> Self {
-        Self { ski, pack, slope: 0.0, load: 40.0, edge_angle: 0.0, heading: 0.0, h: 5e-4, disc: Discretization::default(), contact: ContactSettings::default() }
+        Self { ski, pack, slope: 0.0, load: 40.0, edge_angle: 0.0, heading: 0.0, h: 5e-4, disc: Discretization::default(), contact: ContactSettings::default(), columns: None }
     }
 }
 
@@ -58,6 +60,7 @@ pub struct Rig {
     pub ski: SkiModel,
     pub contact: SystemId,
     pub carriage: BodyId,
+    pub columns: bool,
 }
 
 impl Rig {
@@ -116,15 +119,24 @@ impl Rig {
         let gk = [0.0, 0.0, 0.0, GUIDE_KR, GUIDE_KR, GUIDE_KR];
         let guide = Joint6::at_rest(ground, &states[ground], carriage, &states[carriage], centre, &rot, gk, gk.map(|x| x * GUIDE_BETA));
         world.add_system(Box::new(Joints::new("guide", vec![guide])));
-        let contact = world.add_system(Box::new(contact_sys));
+        let contact = match spec.columns {
+            Some(cs) => world.add_system(Box::new(ColumnContact::new(&ski, cs))),
+            None => world.add_system(Box::new(contact_sys)),
+        };
         world.snow = Snow::new(terrain, spec.pack.clone());
         let mut ski = ski;
         ski.placement = placement;
-        Self { world, ski, contact, carriage }
+        Self { world, ski, contact, carriage, columns: spec.columns.is_some() }
     }
 
+    /// The station contact (panics on a column rig: use [`Rig::view`]).
     pub fn contact(&self) -> &SkiContact {
         self.world.system::<SkiContact>(self.contact)
+    }
+
+    /// Either contact's stations, sections and reports.
+    pub fn view(&self) -> &dyn ContactView {
+        if self.columns { self.world.system::<ColumnContact>(self.contact) } else { self.contact() }
     }
 
     /// Kinetic + gravitational + elastic energy including the elastic

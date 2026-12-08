@@ -160,13 +160,24 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 | cost, skid / carve | 35.2 / 2.5 | 74.7 / 7.5 | 18.3 / 3.7 | 16.6 / 2.6 |
 
 - The modes agree within the skid's spread in h, which the reference shows too: the choice is cost. `sil` pays in a carve for edges across the ski and quad diagonals, which join faces ≈ ring spacing / bending radius apart and cut ≈ 2 µm past the poses; `sil-lines` drops them.
-- After the patch inversion fix (2026-12-08: on sliver patches, a crease moving almost along itself, an unconverged Newton iterate could be accepted and mark columns up to 0.4 mm outside the patch), the skid gives 36.2 / 38.1 m (`sil-lines`) and 35.8 m at h = 2 ms (`all`); machining and the Jacobian check are unchanged.
+- After the patch inversion fix (2026-12-08: on sliver patches, a crease moving almost along itself, an unconverged Newton iterate could be accepted and mark columns up to 0.4 mm outside the patch), the skid gives 36.2 / 38.1 m (`sil-lines`) and 35.8 / 37.7 m (`all`) at h = 2 / 0.5 ms; machining and the Jacobian check are unchanged.
+
+**Fresh snow in closed form: measured, not built** (2026-12-08). In fresh snow on a plane, the depth is linear over each triangle and a linear column law is piecewise linear in depth. So a triangle's moments have exact closed forms over its wetted polygon: the zero-cell limit, at a cost that does not depend on the cell. Only plain columns (not swept this step) with δ_p = 0 qualify. Counted per force pass, as a share of the plain columns' pressure:
+
+| Case | Fresh plain columns | Their share of plain pressure |
+|---|---|---|
+| Machining, average piste 45°, 0.5 mm | 5.6 % | 4.2 % |
+| Carve, 8 m/s, 0.25 mm | 3.1 % | 0.4 % |
+| Skid, 40 m/s pitch-free, 0.5 mm (slip −41°) | 34.5 % (63 % skipped as swept, 2.4 % dual) | 100 % |
+
+- Machining reloads its own trail: 91 % of its plain columns have δ_p > 0. The closed form cannot move it, so the agreed stop test failed before any code was written.
+- Only the skid's force would get cheaper. That is the force pass, 16 of 31 ms per step single-threaded, less the per-column raster the memory still needs once per step. It also needs a planar terrain (or one linearised per triangle), which the game will not have.
+- Kept as an option for fast skids if they turn out to dominate the frame budget.
 
 ## Open
 - **Columns bend tighter than Howe at 8 m/s** (8–20 %, Results), not at 40 m/s, and tighter than the station contact. Measured tracks should decide (the sledge gate, 0007, later).
 - **A skid bench at fixed speed.** The cornering bench's push accelerates a skidding ski (40 → 78 m/s in 1 s), so skid results mix speeds.
-- **Fresh snow in closed form.** In fresh snow on a planar slope the depth is linear over each triangle and the column law piecewise linear in depth, so a triangle's pressure moments have exact closed forms over its wetted polygon: the zero-cell limit, at a cost independent of the cell. All contact columns in a fast skid are fresh. Test: machining (fresh snow) converged at 0.5 mm, skid force cheaper, carve unchanged.
-- Per-face pieces for columns that straddle a crease (lattice noise at the edge).
+- **Per-face pieces for columns that straddle a crease** (lattice noise at the edge). Machining's cell dependence cannot come from fresh snow (Results), so this is the likeliest place.
 - **Edge sharpness:** the model's grip depends strongly on the steel edge radius (Results). Is the size of that dependence right? No data found yet on edge radius against grip or turn radius.
 - Re-run the remaining 0008 gates (speed limit, static hold, halving) with columns, then decide whether columns become the default.
 - The step-size trend at 35–45° (≈ 2 % per halving).

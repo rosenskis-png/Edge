@@ -19,7 +19,7 @@ Read first:
   2. Lateral-force aliasing at section creases: per-face pieces for columns that straddle a crease (the crease filter was withdrawn).
      Edge radius checked (2026-12-08): R_path 23.2 / 24.2 / 34.8 m at 0.015 / 0.05 / 0.2 mm, identical at 0.5 and 0.25 mm cells. That is edge sharpness in the model, not sampling; whether its size is right is open (no data yet). Ring spacing 10 / 20 / 40 mm all give 24.2 m.
   3. R_path moves ~2 % per halving of h at 35–45°.
-  3b. Speed: the 5 cm sweep cap is gone; 40 m/s converges in h. In a fast skid the force pass is now the largest cost and all its columns are fresh: try fresh snow in closed form (0010 Open). The skid bench accelerates (40 → 78 m/s in 1 s): a fixed-speed skid bench is wanted.
+  3b. Speed: the 5 cm sweep cap is gone; 40 m/s converges in h and in cell (0.5 / 0.25 mm: slip within 0.5°, R_path within 4 % over 0.6 s). Fresh snow in closed form was measured and not built: machining reloads its own trail (4 % of its pressure is fresh), so only a fast skid's force would get cheaper (0010 Results). The skid bench accelerates (40 → 78 m/s in 1 s): a fixed-speed skid bench is wanted.
   4. Re-run the remaining 0008 gates (static hold, speed limit, carve → skid) on columns.
 - **Benches:** `cornering gs` with `CONTACT=columns` (env CELL mm, RING mm, LOCK, PITCH_FREE, TOL, DEMAND k, EDGE_R mm, SWEEP_EDGES), `colmachining`, `coljac`, `contactcmp` (env SLIP, KICK).
 - **Tests:** `cargo test --release` passes; clippy is clean (2026-12-08).
@@ -76,7 +76,7 @@ Read first:
    - carve → skid at other edge angles and on soft snow, and by edge angle at fixed speed;
    - time-step and resolution halving: the carve is within 3–4 % (0008); still to do for skid and static;
    - breakable crust;
-   - native/WASM identity: passes on the rig, 1000 steps bit-identical (`wasm/identity.sh`; needs the wasm32-unknown-unknown target and node);
+   - native/WASM identity: passes on the rig, 1000 steps bit-identical (`wasm/identity.sh`; needs the wasm32-unknown-unknown target and node). On the column contact too (`wasm/identity.sh 1000 columns`, 2026-12-08), and independent of EDGE_THREADS;
    - dev viewer.
 
 ## Snow-on-snow: priority is the near field (decision 0005), sluff and spray second (0004)
