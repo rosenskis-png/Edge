@@ -170,7 +170,7 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
   - only patches within the margin of the band are written (separating-axis test), and the rest stay pending.
 - 91 → 15.9 ms per step at −10°. The 8 m/s carve also gains: 2.8–3.1 → 2.4–2.7 ms per step on 4 threads, A/B back to back.
 
-**Howe with a push the edge can hold** (`DEMAND=k`: F = m·(v²/r₀ − k·g·tan θ), r₀ the settled edge-line radius, so the lateral demand is k·tan θ; V = 8, h = 2 ms, 0.5 mm cells):
+**Howe with a push the edge can hold** (`DEMAND=k`: F = m·(v²/r₀ − k·g·tan θ), r₀ the settled edge-line radius, so the lateral demand is k·tan θ; V = 8, h = 2 ms, 0.5 mm cells, pitch free, `PITCH_FREE=1`; with pitch held, 35° gives R_path 23.2 m, R_e 22.7 m, ratio 0.98):
 
 | θ | Howe R_sc·cos θ | R_path, k = 0.5 | R_e | ω/(v/R_e) |
 |---|---|---|---|---|
@@ -181,9 +181,9 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 | 55° | 19.0 m | 17.4 m | 16.6 m | 0.96 |
 
 - Every angle carves at k = 0.5. At k = 0.8 it carves to 35° (0.96); 45° gives 0.87 and 55° fails (0.54, R_path 28.8 m against R_e 15.6 m). The low-angle spin-out was the old push.
-- The edge line bends 8–20 % tighter than Howe at 8 m/s (most at low θ). At 40 m/s, 35° gives 27.0 m against Howe's 27.1. The station contact was close to Howe at 35°. Open.
+- The edge line bends 8–20 % tighter than Howe at 8 m/s (most at low θ). At 40 m/s, 35° gives R_path 27.7 m (R_e 23.8 m, ratio 0.86) against Howe's 27.1 (27.0 m was recorded at the bench tolerance 10⁻⁴, not converged there; below). The station contact was close to Howe at 35°. Open.
 
-**Sweep edges** (`SWEEP_EDGES`; 35°, 0.5 mm cells), R_path at h = 2 / 0.5 ms, and ms per step (4 threads, T = 0.4):
+**Sweep edges** (`SWEEP_EDGES`; 35°, 0.5 mm cells, pitch free, Newton tolerance 10⁻⁴), R_path at h = 2 / 0.5 ms (T = 1), and ms per step (4 threads, T = 0.4):
 
 | | `lines` | `all` (reference) | `sil` | `sil-lines` |
 |---|---|---|---|---|
@@ -193,6 +193,7 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 | cost, skid / carve | 35.2 / 2.5 | 74.7 / 7.5 | 18.3 / 3.7 | 16.6 / 2.6 |
 
 - The modes agree within the skid's spread in h, which the reference shows too: the choice is cost. `sil` pays in a carve for edges across the ski and quad diagonals, which join faces ≈ ring spacing / bending radius apart and cut ≈ 2 µm past the poses; `sil-lines` drops them.
+- **The 40 m/s carve rows are not converged in the Newton tolerance** (found by the first reference run, `docs/validation.md`, 2026-12-08). At `sil-lines`, R_path is 27.1 m at 10⁻⁴ and 27.7 m at 10⁻⁵, 10⁻⁶ (the column default), 10⁻⁸ and 10⁻¹². At 10⁻⁴: `lines` 27.0, `all` 26.8. The 8 m/s carve moves 0.1 m across the same range. A partly sliding carve at 40 m/s carries the error of a loose solve forward; 10⁻⁴ m/s is a bench tolerance only for slow carves.
 - After the patch inversion fix (2026-12-08: on sliver patches, a crease moving almost along itself, an unconverged Newton iterate could be accepted and mark columns up to 0.4 mm outside the patch), the skid gives 36.2 / 38.1 m (`sil-lines`) and 35.8 / 37.7 m (`all`) at h = 2 / 0.5 ms; machining and the Jacobian check are unchanged.
 
 **Rig skid bench on columns** (`skid`, 40 kg, 20° edge, 1 m/s sideways, average piste, 20 ms, 2026-12-08): mean deceleration 9.49 / 9.57 / 9.51 m/s² at h = 1 / 0.5 / 0.25 ms, depth 1.32 mm, 4.2 / 3.1 / 2.2 Newton iterations per step. Converged in h. The station contact gave 13.86 (0003). Both measure the first 20 ms after a kick, the ski climbing the wall of its own settled groove, so the number is a transient, not a gate. With `MU_CRUSH=0` the column rig fails Newton while settling (step 46 at h = 1 ms, correction 1.3·10⁻⁴): Open.

@@ -31,15 +31,16 @@ CO=$B/cornering
 # Native/WASM identity (needs the wasm32 target and node).
 run identity-columns "identical, 868f0a05dc794ecc at 1000 steps" "identical|native|wasm" sh wasm/identity.sh 1000
 run identity-stations "identical" "identical|native|wasm" sh wasm/identity.sh 1000 stations
-# Carve at 8 m/s, 35°, DEMAND 0.5: cell and step ladders, reference sweep (0010 Results).
+# Carve at 8 m/s, 35°, DEMAND 0.5, pitch free: cell and step ladders, reference sweep (0010 Results).
 for cell in 0.5 0.25 0.125; do
-    run "carve8-cell$cell" "R_path 22.2 m, ratio 1.00 (0.5 mm)" "second half" V=8 DEMAND=0.5 EDGE=35 T=0.4 CELL=$cell $CO gs
+    run "carve8-cell$cell" "R_path 22.2 m, ratio 1.00 (0.5 mm)" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=$cell $CO gs
 done
 for h in 2 1 0.5; do
-    run "carve8-h$h" "~2 % per halving at 35–45°" "second half" V=8 DEMAND=0.5 EDGE=35 T=0.4 CELL=0.5 H=$h $CO gs
+    run "carve8-h$h" "~2 % per halving at 35–45°" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=0.5 H=$h $CO gs
 done
-run carve8-sweep-all "R_path 22.2 m (sweep modes agree)" "second half" V=8 DEMAND=0.5 EDGE=35 T=0.4 CELL=0.5 SWEEP_EDGES=all $CO gs
-run carve40 "R_path 27.0 m (Howe 27.1)" "second half" V=40 DEMAND=0.5 EDGE=35 T=0.4 CELL=0.5 $CO gs
+run carve8-sweep-all "R_path 22.2 m (sweep modes agree)" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=0.5 SWEEP_EDGES=all $CO gs
+run carve40 "R_path 27.7 m, ratio 0.86 (Howe 27.1)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 $CO gs
+run carve40-sweep-all "R_path 27.7 m at the strict tolerance (sweep modes agree)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 SWEEP_EDGES=all $CO gs
 # Speed limit and static hold (0008, on columns, 0.25 mm, F = 0).
 for v in 8 14; do
     run "speed$v" "v 8: R_path 22.7, ratio 0.99; v 14: R_path 37.2, ratio 0.61" "second half" V=$v EDGE=35 $CO gs
