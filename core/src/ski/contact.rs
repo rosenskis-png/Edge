@@ -389,6 +389,12 @@ struct Bridge {
     /// end passes through the vertex and bounds its faces' pieces).
     beta_fixed: f64,
     beta_moving: f64,
+    /// Whether the edge joins the last commit's section to the current one
+    /// (a vertex sweeping its strip). Otherwise both ends are the last
+    /// commit's: part of where the section was, kept as a floor so that
+    /// the swept underside stays one continuous field when a current vertex
+    /// leaves the hull ("moving" then names the end with the higher u).
+    moving: bool,
 }
 
 impl Bridge {
@@ -397,12 +403,42 @@ impl Bridge {
         let s = (self.u_moving - self.u_fixed).signum();
         s * (u - self.beta_fixed * dw - self.u_fixed) > 0.0 && s * (u - self.beta_moving * dw - self.u_moving) < 0.0
     }
-    /// The band's fixed end as a line in (x, y), given the sweep's (a, b)
-    /// (u = a·x + b·y, w = b·x − a·y) and w0.
-    fn fixed_line(&self, a: f64, b: f64, w0: f64) -> GridLine {
-        let k = self.beta_fixed;
-        let nrm = (1.0 + k * k).sqrt();
-        GridLine { a: (a - k * b) / nrm, b: (b + k * a) / nrm, level: (self.u_fixed - k * w0) / nrm }
+    /// The band's fixed ends as lines in (x, y), given the sweep's (a, b)
+    /// (u = a·x + b·y, w = b·x − a·y) and w0: one, or both for an edge of
+    /// the last commit's section.
+    fn fixed_lines(&self, a: f64, b: f64, w0: f64) -> impl Iterator<Item = GridLine> {
+        let line = move |u: f64, k: f64| {
+            let nrm = (1.0 + k * k).sqrt();
+            GridLine { a: (a - k * b) / nrm, b: (b + k * a) / nrm, level: (u - k * w0) / nrm }
+        };
+        let other = (!self.moving).then(|| line(self.u_moving, self.beta_moving));
+        std::iter::once(line(self.u_fixed, self.beta_fixed)).chain(other)
+    }
+}
+
+/// A station's committed imprint (see `facet_imprint`): the swept lower
+/// hull's edges as height planes, whose max is the hull's underside, and
+/// its two ends as (u, β), the band they bound running along the end
+/// vertices' outlines as for [`Bridge`]. The raster is raised from the
+/// same planes as the facets, so the two agree on every node.
+struct SweptImprint {
+    planes: Vec<[f64; 3]>,
+    /// Box of the swept slab, [x0, x1, y0, y1], and the shift to the
+    /// sweep's other end (zero without a sweep).
+    bbox: [f64; 4],
+    shift: Vec3,
+    ends: [(f64, f64); 2],
+    a: f64,
+    b: f64,
+    w0: f64,
+}
+
+impl SweptImprint {
+    /// Height of the imprint's underside at (x, y), if inside its band.
+    fn z_at(&self, x: f64, y: f64) -> Option<f64> {
+        let (u, dw) = (self.a * x + self.b * y, self.b * x - self.a * y - self.w0);
+        let [(u0, k0), (u1, k1)] = self.ends;
+        (u - k0 * dw >= u0 && u - k1 * dw <= u1).then(|| self.planes.iter().map(|z| z[0] + z[1] * x + z[2] * y).fold(f64::NEG_INFINITY, f64::max))
     }
 }
 
@@ -421,6 +457,9 @@ struct Sweep {
     de: f64,
     /// Station position at the last commit.
     q0: Vec3,
+    /// Blend weight of the edges of the last commit's section: that of the
+    /// station's own travel across the ski (see [`sweep_weight`]).
+    still_w: f64,
 }
 
 /// [`Frame`] over any [`Real`], from the station pose.
@@ -468,6 +507,10 @@ impl Sweep {
         self.bridges
             .iter()
             .map(|br| {
+                if !br.moving {
+                    // Where the section was: fixed in the world.
+                    return (br.plane.map(T::cst), T::cst(self.still_w));
+                }
                 let (qf, qm) = self.ends(&fr, br, p, r, fl, vert);
                 let (uf, um) = (fr.across(qf), fr.across(qm));
                 // The plane through q_f rising sl per unit u and containing
@@ -566,10 +609,11 @@ impl View<'_> {
             (t.is_finite() && t > lo.max(1e-12) && t < hi.min(1.0 - 1e-12)).then_some(t)
         };
         for br in &self.sw.bridges {
-            let line = br.fixed_line(self.sw.a, self.sw.b, self.sw.w0);
-            if let Some(t) = inside(&line, 0.0, 1.0) {
-                // The band's fixed end: δ_p may jump there.
-                extra.push(Breakpoint { t, line: Some(line), jump: true });
+            for line in br.fixed_lines(self.sw.a, self.sw.b, self.sw.w0) {
+                if let Some(t) = inside(&line, 0.0, 1.0) {
+                    // The band's fixed end: δ_p may jump there.
+                    extra.push(Breakpoint { t, line: Some(line), jump: true });
+                }
             }
         }
         for w in out.windows(2) {
@@ -905,7 +949,8 @@ impl SkiContact {
         let mut bridges = Vec::new();
         for e in hull.windows(2) {
             let du = e[1].0 - e[0].0;
-            if e[0].3 == e[1].3 || du < 1e-12 {
+            // An edge of the current section is the faces themselves.
+            if (e[0].3 == 0 && e[1].3 == 0) || du < 1e-12 {
                 continue;
             }
             let dl = (terrain.height(e[0].2.x, e[0].2.y) - e[0].2.z).max(terrain.height(e[1].2.x, e[1].2.y) - e[1].2.z);
@@ -917,14 +962,15 @@ impl SkiContact {
             let z = fr.plane_t(e[0].2, (e[1].1 - e[0].1) / du, (outline(r, fl[e[0].4]) + outline(r, fl[e[1].4])) * 0.5);
             let plane = [scale * (h0 - tx * p.x - ty * p.y - z[0] - de), scale * (tx - z[1]), scale * (ty - z[2])];
             // Tag 1 is the last commit (fixed), tag 0 the current pose.
-            let (f, m) = if e[0].3 == 1 { (e[0], e[1]) } else { (e[1], e[0]) };
+            let (f, m) = if e[0].3 == 1 && e[1].3 == 0 { (e[0], e[1]) } else if e[0].3 == 0 { (e[1], e[0]) } else { (e[0], e[1]) };
             let beta = |v: usize| {
                 let t = outline(r, fl[v]);
                 fr.across(t) / fr.along(t)
             };
-            bridges.push(Bridge { plane, u_fixed: f.0, u_moving: m.0, vertex_fixed: f.4, scale, vertex: m.4, beta_fixed: beta(f.4), beta_moving: beta(m.4) });
+            bridges.push(Bridge { plane, u_fixed: f.0, u_moving: m.0, vertex_fixed: f.4, scale, vertex: m.4, beta_fixed: beta(f.4), beta_moving: beta(m.4), moving: e[0].3 != e[1].3 });
         }
-        Sweep { bridges, a: -fr.xa.y / fr.al, b: fr.xa.x / fr.al, w0: fr.w0, hc: h0 - tx * p.x - ty * p.y, tx, ty, de, q0 }
+        let still_w = sweep_weight(fr.across(d));
+        Sweep { bridges, a: -fr.xa.y / fr.al, b: fr.xa.x / fr.al, w0: fr.w0, still_w, hc: h0 - tx * p.x - ty * p.y, tx, ty, de, q0 }
     }
 
     /// Contact forces of station `k` given its nodes' states, its plan and
@@ -1040,7 +1086,7 @@ impl SkiContact {
         // deeper along a straight-line path. A real cut at constant depth
         // has no such support, and without them the straight cut gives
         // F_c = tan Ψ·N, F_z = N exactly at any step, so they are left out.
-        for br in &sw.bridges {
+        for br in sw.bridges.iter().filter(|br| br.moving) {
             let (qf, qm) = sw.ends(&fr, br, p, &r, fl, vert);
             let du = fr.across(qm) - fr.across(qf);
             let sg = sweep_weight(du) * du.val().signum();
@@ -1188,61 +1234,36 @@ impl SkiContact {
         let (a, b) = self.node_states(k, states);
         let st = &self.stations[k];
         let sec = &self.sections[k];
-        let n = sec.len();
         let (p, r) = st.pose(&a, &b);
-        let lower = Self::lower(sec, &r);
-        // World vertical in station coordinates.
-        let bz = Vec3::new(r.m[2][0], r.m[2][1], r.m[2][2]);
         let half = 0.5 * st.tributary;
-        let xa = r.col(0);
-        let (mut x0, mut x1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-        let faces: Vec<usize> = (0..n).filter(|&j| lower[j]).collect();
-        for &j in &faces {
-            for v in [sec.verts[j], sec.verts[(j + 1) % n]] {
-                let w = Self::world_vert(p, &r, v);
-                for q in [w + xa * half, w - xa * half] {
-                    x0 = x0.min(q.x);
-                    x1 = x1.max(q.x);
-                    y0 = y0.min(q.y);
-                    y1 = y1.max(q.y);
-                }
-            }
-        }
-        let c = snow.memory.cell();
-        let (i0, i1) = ((x0 / c).ceil() as i64, (x1 / c).floor() as i64);
-        let (j0, j1) = ((y0 / c).ceil() as i64, (y1 / c).floor() as i64);
+        let from = self.sweep_from[k];
+        let (facets, imprint) = Self::facet_imprint(sec, &self.flare[k], from, p, &r, half, snow);
+        // The raster is raised at the nodes under the same swept imprint as
+        // the facets (one imprint, two representations that agree at every
+        // node; decision 0003, 2026-12-08 c), over the slab at either end
+        // of the sweep.
         let mut marks = Vec::new();
-        for gi in i0..=i1 {
-            for gj in j0..=j1 {
-                let (x, y) = (gi as f64 * c, gj as f64 * c);
-                let loc = r.tmul_vec(Vec3::new(x, y, 0.0) - p);
-                // Entry point of the vertical line into the section.
-                let mut zs = None;
-                for &j in &faces {
-                    let (va, vb) = (sec.verts[j], sec.verts[(j + 1) % n]);
-                    let (dy, dz) = (vb[0] - va[0], vb[1] - va[1]);
-                    let det = dy * bz.z - bz.y * dz;
-                    if det.abs() < 1e-15 {
+        if let Some(im) = &imprint {
+            let c = snow.memory.cell();
+            let [x0, x1, y0, y1] = im.bbox;
+            let (i0, i1) = ((x0 / c).ceil() as i64, (x1 / c).floor() as i64);
+            let (j0, j1) = ((y0 / c).ceil() as i64, (y1 / c).floor() as i64);
+            for gi in i0..=i1 {
+                for gj in j0..=j1 {
+                    let (x, y) = (gi as f64 * c, gj as f64 * c);
+                    let Some(z) = im.z_at(x, y) else { continue };
+                    let q = Vec3::new(x, y, z);
+                    let in_slab = |o: Vec3| r.tmul_vec(q - o).x.abs() <= half;
+                    if !(in_slab(p) || in_slab(p + im.shift)) {
                         continue;
                     }
-                    let (ry, rz) = (va[0] - loc.y, va[1] - loc.z);
-                    let s = (bz.y * rz - bz.z * ry) / det;
-                    if (-1e-12..=1.0 + 1e-12).contains(&s) {
-                        let zz = (dy * rz - dz * ry) / det;
-                        zs = Some(zs.map_or(zz, |o: f64| o.min(zz)));
+                    let dl = snow.terrain.height(x, y) - z;
+                    if dl > 0.0 {
+                        marks.push((gi, gj, snow.pack.plastic_after(dl)));
                     }
-                }
-                let Some(zw) = zs else { continue };
-                if (loc.x + zw * bz.x).abs() > half {
-                    continue;
-                }
-                let dl = snow.terrain.height(x, y) - zw;
-                if dl > 0.0 {
-                    marks.push((gi, gj, snow.pack.plastic_after(dl)));
                 }
             }
         }
-        let facets = Self::facet_imprint(sec, &self.flare[k], self.sweep_from[k], p, &r, half, snow);
         for (gi, gj, v) in marks {
             snow.memory.raise(gi, gj, v);
         }
@@ -1269,8 +1290,8 @@ impl SkiContact {
     /// cell.
     #[allow(clippy::type_complexity)]
     #[allow(clippy::too_many_arguments)]
-    fn facet_imprint(sec: &Section, fl: &[[f64; 2]], from: Option<Vec3>, p: Vec3, r: &Mat3, half: f64, snow: &mut Snow) -> Vec<((i64, i64), Vec<[f64; 3]>)> {
-        let Some(fr) = Frame::new(p, r) else { return Vec::new() };
+    fn facet_imprint(sec: &Section, fl: &[[f64; 2]], from: Option<Vec3>, p: Vec3, r: &Mat3, half: f64, snow: &mut Snow) -> (Vec<((i64, i64), Vec<[f64; 3]>)>, Option<SweptImprint>) {
+        let Some(fr) = Frame::new(p, r) else { return (Vec::new(), None) };
         let across = |q: Vec3| fr.across(q);
         let shift = from.filter(|q| (*q - p).norm() <= MAX_SWEEP).map(|q| q - p);
         let hull = swept_hull(sec, fl, p, r, &fr, shift);
@@ -1289,8 +1310,28 @@ impl SkiContact {
             fp.push((e[0].0, e[1].0, fr.plane_t(e[0].2, (e[1].1 - e[0].1) / du, (t_at(&e[0]) + t_at(&e[1])) * 0.5)));
         }
         if fp.is_empty() {
-            return Vec::new();
+            return (Vec::new(), None);
         }
+        let beta = |h: &(f64, f64, Vec3, u8, usize)| {
+            let t = t_at(h);
+            fr.across(t) / fr.along(t)
+        };
+        let (h0, h1) = (&hull[0], &hull[hull.len() - 1]);
+        let mut bbox = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
+        for h in &hull {
+            for q in [h.2 + t_at(h) * half, h.2 - t_at(h) * half] {
+                bbox = [bbox[0].min(q.x), bbox[1].max(q.x), bbox[2].min(q.y), bbox[3].max(q.y)];
+            }
+        }
+        let imprint = SweptImprint {
+            planes: fp.iter().map(|f| f.2).collect(),
+            bbox,
+            shift: shift.unwrap_or_else(Vec3::zero),
+            ends: [(h0.0, beta(h0)), (h1.0, beta(h1))],
+            a: -fr.xa.y / fr.al,
+            b: fr.xa.x / fr.al,
+            w0: fr.w0,
+        };
         let terrain = &snow.terrain;
         let depth = |x: f64, y: f64| terrain.height(x, y) - fp.iter().map(|f| f.2[0] + f.2[1] * x + f.2[2] * y).fold(f64::NEG_INFINITY, f64::max);
         // Lines along the ski that trigger detail: interior hull vertices
@@ -1356,7 +1397,7 @@ impl SkiContact {
                 .collect();
             out.push(((ci, cj), planes));
         }
-        out
+        (out, Some(imprint))
     }
 }
 
