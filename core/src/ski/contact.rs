@@ -228,7 +228,13 @@ struct Piece {
     /// that plane. The line moves with the bridge, so with the vertex.
     k0: Option<(usize, [f64; 3])>,
     k1: Option<(usize, [f64; 3])>,
+    /// [`View::lookup`] at the piece's midpoint: the field is one plane
+    /// (or bridge) across the piece, so it holds at every point of it.
+    look: Look,
 }
+
+/// A memory plane and the bridge that sets δ_p there, if any.
+type Look = ([f64; 3], Option<usize>);
 
 /// Face parameter of a piece end, moving with the face and, for a bridge
 /// kink, with the bridge's plane `tb` (see [`Sweep::planes`]).
@@ -377,6 +383,27 @@ struct Bridge {
     scale: f64,
     /// Section vertex that swept the strip.
     vertex: usize,
+    /// β = (û·t)/(ŵ·t) of each end's vertex outline t: the band's ends are
+    /// the lines through the vertices along their outlines, u − β(w − w0) =
+    /// u_end, as the faces and the strip's plane are slid (so the moving
+    /// end passes through the vertex and bounds its faces' pieces).
+    beta_fixed: f64,
+    beta_moving: f64,
+}
+
+impl Bridge {
+    /// Whether the point at (u, w − w0) lies inside the band.
+    fn inside(&self, u: f64, dw: f64) -> bool {
+        let s = (self.u_moving - self.u_fixed).signum();
+        s * (u - self.beta_fixed * dw - self.u_fixed) > 0.0 && s * (u - self.beta_moving * dw - self.u_moving) < 0.0
+    }
+    /// The band's fixed end as a line in (x, y), given the sweep's (a, b)
+    /// (u = a·x + b·y, w = b·x − a·y) and w0.
+    fn fixed_line(&self, a: f64, b: f64, w0: f64) -> GridLine {
+        let k = self.beta_fixed;
+        let nrm = (1.0 + k * k).sqrt();
+        GridLine { a: (a - k * b) / nrm, b: (b + k * a) / nrm, level: (self.u_fixed - k * w0) / nrm }
+    }
 }
 
 /// A station's bridges and the across-ski coordinate u = a·x + b·y.
@@ -385,6 +412,8 @@ struct Sweep {
     bridges: Vec<Bridge>,
     a: f64,
     b: f64,
+    /// Along-ski coordinate of the station, w0 (w = b·x − a·y).
+    w0: f64,
     /// Terrain tangent plane at the station, h = hc + tx·x + ty·y, and δ_e.
     hc: f64,
     tx: f64,
@@ -473,16 +502,16 @@ struct View<'a> {
 impl View<'_> {
     /// The memory's plane at (xr, yr) and the index of the bridge that
     /// sets δ_p there, if any.
-    fn lookup(&self, xr: f64, yr: f64) -> ([f64; 3], Option<usize>) {
+    fn lookup(&self, xr: f64, yr: f64) -> Look {
         let m = self.mem.plane_at(xr, yr);
         if self.sw.bridges.is_empty() {
             return (m, None);
         }
-        let u = self.sw.a * xr + self.sw.b * yr;
+        let (a, b) = (self.sw.a, self.sw.b);
+        let (u, dw) = (a * xr + b * yr, b * xr - a * yr - self.sw.w0);
         let mut best = (None, m[0] + m[1] * xr + m[2] * yr);
         for (i, br) in self.sw.bridges.iter().enumerate() {
-            let (lo, hi) = (br.u_fixed.min(br.u_moving), br.u_fixed.max(br.u_moving));
-            if u > lo && u < hi {
+            if br.inside(u, dw) {
                 let v = br.plane[0] + br.plane[1] * xr + br.plane[2] * yr;
                 if v > best.1 {
                     best = (Some(i), v);
@@ -493,7 +522,10 @@ impl View<'_> {
     }
     /// The plane of δ_p in the piece around (xr, yr).
     fn plane(&self, xr: f64, yr: f64) -> [f64; 3] {
-        match self.lookup(xr, yr) {
+        self.plane_of(self.lookup(xr, yr))
+    }
+    fn plane_of(&self, look: Look) -> [f64; 3] {
+        match look {
             (_, Some(i)) => self.sw.bridges[i].plane,
             (m, None) => m,
         }
@@ -504,8 +536,8 @@ impl View<'_> {
     }
     /// δ_p and its gradient at (x, y) in the piece around (xr, yr), with the
     /// bridges' planes `tb` from [`Sweep::planes`].
-    fn eval_t<T: Real>(&self, tb: &[([T; 3], T)], x: T, y: T, xr: f64, yr: f64) -> (T, T, T) {
-        let (pm, br) = self.lookup(xr, yr);
+    fn eval_t<T: Real>(&self, tb: &[([T; 3], T)], x: T, y: T, look: Look) -> (T, T, T) {
+        let (pm, br) = look;
         let (m, gx, gy) = (x * pm[1] + y * pm[2] + pm[0], T::cst(pm[1]), T::cst(pm[2]));
         match br {
             // Blended in by the sweep's weight (continuous where the bridge
@@ -534,7 +566,7 @@ impl View<'_> {
             (t.is_finite() && t > lo.max(1e-12) && t < hi.min(1.0 - 1e-12)).then_some(t)
         };
         for br in &self.sw.bridges {
-            let line = GridLine { a: self.sw.a, b: self.sw.b, level: br.u_fixed };
+            let line = br.fixed_line(self.sw.a, self.sw.b, self.sw.w0);
             if let Some(t) = inside(&line, 0.0, 1.0) {
                 // The band's fixed end: δ_p may jump there.
                 extra.push(Breakpoint { t, line: Some(line), jump: true });
@@ -791,23 +823,24 @@ impl SkiContact {
             let at = |s: f64| a + d * s;
             mem.breakpoints(a.x, a.y, b.x, b.y, &mut ts, &mut kinks);
             let kink = |t: f64| kinks.iter().find(|k| k.0 == t).map(|k| (k.1, k.2));
-            // Subdivide to the longest allowed piece.
+            // Subdivide to the longest allowed piece. Between breakpoints
+            // δ_p is one plane (or bridge): looked up once, at the middle.
             let max_dt = self.settings.max_piece / len;
             cuts.clear();
             for w in ts.windows(2) {
                 let m = ((w[1].t - w[0].t) / max_dt).ceil().max(1.0) as usize;
-                cuts.push(w[0]);
+                let qw = at(0.5 * (w[0].t + w[1].t));
+                let look = mem.lookup(qw.x, qw.y);
+                cuts.push((w[0], look));
                 for i in 1..m {
-                    cuts.push(fixed(w[0].t + (w[1].t - w[0].t) * i as f64 / m as f64));
+                    cuts.push((fixed(w[0].t + (w[1].t - w[0].t) * i as f64 / m as f64), look));
                 }
             }
-            cuts.push(fixed(1.0));
+            cuts.push((fixed(1.0), ([0.0; 3], None)));
             for w in cuts.windows(2) {
-                let (b0, b1) = (w[0], w[1]);
+                let ((b0, look), (b1, _)) = (w[0], w[1]);
                 let (s0, s1) = (b0.t, b1.t);
-                let qm = at(0.5 * (s0 + s1));
-                // δ_p's plane in this piece, looked up once.
-                let pl = mem.plane(qm.x, qm.y);
+                let pl = mem.plane_of(look);
                 let dp_at = |q: Vec3| pl[0] + pl[1] * q.x + pl[2] * q.y;
                 let g1 = |s: f64| {
                     let q = at(s);
@@ -844,8 +877,8 @@ impl SkiContact {
                     }
                     let q = at(0.5 * (v[0].t + v[1].t));
                     let dl = depth(q);
-                    if pack.pressure(dl, mem.at(q.x, q.y)) > 0.0 {
-                        pieces.push(Piece { face: j, s0: v[0], s1: v[1], k0: kink(v[0].t), k1: kink(v[1].t) });
+                    if pack.pressure(dl, dp_at(q)) > 0.0 {
+                        pieces.push(Piece { face: j, s0: v[0], s1: v[1], k0: kink(v[0].t), k1: kink(v[1].t), look });
                     }
                 }
             }
@@ -885,9 +918,13 @@ impl SkiContact {
             let plane = [scale * (h0 - tx * p.x - ty * p.y - z[0] - de), scale * (tx - z[1]), scale * (ty - z[2])];
             // Tag 1 is the last commit (fixed), tag 0 the current pose.
             let (f, m) = if e[0].3 == 1 { (e[0], e[1]) } else { (e[1], e[0]) };
-            bridges.push(Bridge { plane, u_fixed: f.0, u_moving: m.0, vertex_fixed: f.4, scale, vertex: m.4 });
+            let beta = |v: usize| {
+                let t = outline(r, fl[v]);
+                fr.across(t) / fr.along(t)
+            };
+            bridges.push(Bridge { plane, u_fixed: f.0, u_moving: m.0, vertex_fixed: f.4, scale, vertex: m.4, beta_fixed: beta(f.4), beta_moving: beta(m.4) });
         }
-        Sweep { bridges, a: -fr.xa.y / fr.al, b: fr.xa.x / fr.al, hc: h0 - tx * p.x - ty * p.y, tx, ty, de, q0 }
+        Sweep { bridges, a: -fr.xa.y / fr.al, b: fr.xa.x / fr.al, w0: fr.w0, hc: h0 - tx * p.x - ty * p.y, tx, ty, de, q0 }
     }
 
     /// Contact forces of station `k` given its nodes' states, its plan and
@@ -944,9 +981,8 @@ impl SkiContact {
             for (xi, wg) in GAUSS3 {
                 let s = s0 + (s1 - s0) * (0.5 * (1.0 + xi));
                 let q = va + (vb - va) * s;
-                let qv = q.val();
                 let dl = snow.terrain.height(q.x, q.y) - q.z;
-                let (dp, gx, gy) = mem.eval_t(&tb, q.x, q.y, qv.x, qv.y);
+                let (dp, gx, gy) = mem.eval_t(&tb, q.x, q.y, pc.look);
                 let pr = pack.pressure(dl, dp);
                 let psi = pack.energy(dl, dp);
                 let psi_p = pack.energy_dp(dl, dp);
@@ -982,12 +1018,11 @@ impl SkiContact {
             // continuous (every memory line) the two pieces' terms would
             // cancel; they are left out, as near a face parallel to the line
             // (dn → 0) their roundoff would not.
-            let qm = (va + (vb - va) * ((s0 + s1) * 0.5)).val();
             for (end, s, sgn) in [(&pc.s0, s0, -1.0), (&pc.s1, s1, 1.0)] {
                 let Some(l) = end.line.filter(|_| end.jump) else { continue };
                 let q = va + (vb - va) * s;
                 let dl = snow.terrain.height(q.x, q.y) - q.z;
-                let dp = mem.eval_t(&tb, q.x, q.y, qm.x, qm.y).0;
+                let dp = mem.eval_t(&tb, q.x, q.y, pc.look).0;
                 let psi = pack.energy(dl, dp);
                 let dn = (vb.x - va.x) * l.a + (vb.y - va.y) * l.b;
                 let k = psi * foot * (ds * len * sgn) / dn;

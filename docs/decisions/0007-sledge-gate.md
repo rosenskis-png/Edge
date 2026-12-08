@@ -110,6 +110,21 @@ The GS ski now carves on hard snow from F = −280 N, where the snow holds 0.57�
 
 Diagnostic in progress: both runs with μ_k set to their fitted μ (GS 0.107, CA 0.088), to test the path at their speeds. This is labelled a diagnostic: it double-counts our contact dissipation, and is not the model's prediction.
 
+### Strip ends and run time (2026-12-08 b)
+
+- **The outline fix left the step sweep's strip ends at constant u.**
+  - Faces and the strip planes are slid along each vertex's outline, but the band test and the fixed end's jump line still used u = const.
+  - That was exact only when everything slid along the centreline (β = 0). Now each end sat β·Δw off its vertex: tens of µm.
+  - So the moving end fell inside the faces next to its vertex. δ_p jumped there by ~30 µm, with no breakpoint and no jump term: the force was not the exact gradient there.
+  - Found when a per-piece plane lookup disagreed with the per-point one on ~19k Gauss points in 0.1 s of cornering.
+  - The ends are now the lines through the vertices along their outlines. The remaining disagreements are on slivers ≤ 2·10⁻¹¹ of a face long.
+  - Cornering at 8 m/s is within its step-to-step noise: R_path 28.7 → 28.3 m, ω/(v/R_e) 0.92 → 0.97, slip −0.17° → −0.19°.
+- **Speed.** Changes other than the strip ends are bit-identical on the cornering bench: plan cache, imprint bucketing, envelope walk, hashed tiles, and δ_p looked up once per breakpoint window.
+  - GS sledge settle: 254 s → 49 s.
+  - First 100 run steps: 1386 → 393 ms/step.
+  - Cornering at 8 m/s for 0.6 s: 80 s → 30 s.
+- **The GS diagnostic at μ_k 0.107 (old binary) failed at t = 0.36 s.** Newton did not converge in 40 iterations, after 45 of 361 steps had been retried in half steps (6.1 s/step). It is to be rerun on the fixed contact.
+
 ## Next
 *(Item 1 done, see above; item 2 reopened as a separate question, since the yaw deficit was not evidence for it. Item 3, friction, is now the blocker, together with the sledge geometry: stance and centre-of-mass height decide when it tips.)*
 1. **Cornering bench, before any model change.** One ski on a carriage at a prescribed radius, speed, load and slip angle, on GS snow. It measures sideways force and yaw moment against slip: the ski's cornering characteristic.

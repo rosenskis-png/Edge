@@ -28,7 +28,7 @@
 //! border where the neighbour's side is higher.
 
 use crate::math::Real;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 /// Multiplicative hash for cell coordinates (FxHash's step): cheap, and
@@ -85,7 +85,7 @@ const FACET_SLOPE_TOL: f64 = 1e-6;
 #[derive(Clone, Debug)]
 pub struct Memory {
     cell: f64,
-    tiles: BTreeMap<(i64, i64), Vec<f32>>,
+    tiles: CellMap<Vec<f32>>,
     detail: CellMap<Detail>,
 }
 
@@ -340,7 +340,7 @@ thread_local! {
 impl Memory {
     pub fn new(cell: f64) -> Self {
         assert!(cell > 0.0);
-        Self { cell, tiles: BTreeMap::new(), detail: CellMap::default() }
+        Self { cell, tiles: CellMap::default(), detail: CellMap::default() }
     }
     pub fn cell(&self) -> f64 {
         self.cell
@@ -388,7 +388,7 @@ impl Memory {
         let (i0, i1) = (((x0.min(x1) / c).floor() as i64 - 1).div_euclid(TILE), ((x0.max(x1) / c).ceil() as i64 + 1).div_euclid(TILE));
         let (j0, j1) = (((y0.min(y1) / c).floor() as i64 - 1).div_euclid(TILE), ((y0.max(y1) / c).ceil() as i64 + 1).div_euclid(TILE));
         for ti in i0..=i1 {
-            if self.tiles.range((ti, j0)..=(ti, j1)).next().is_some() {
+            if (j0..=j1).any(|tj| self.tiles.contains_key(&(ti, tj))) {
                 return true;
             }
         }

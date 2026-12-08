@@ -47,7 +47,7 @@ What this shows:
 1. **Resolve the edge without a fine raster everywhere.** Prototype against the gate in this order:
    - **(a) Facet memory (recommended).**
      - Each memory cell stores the profiles of the last K committed ski cross-sections that cut it: each a convex wedge (base plane and sidewall plane, with the edge's roundness), instead of one depth per cell.
-     - Each profile is extruded along its vertices' outline (the edge line for the edge), not the centreline: 2026-12-08, see 0007.
+     - Each profile is extruded along its vertices' outline (the edge line for the edge), not the centreline: 2026-12-08, see 0007. So are the ends of the step sweep's strips (the lines through the vertices along their outlines), not lines of constant u.
      - Plastic depth is δ_p = max over those cuts. The column work integrates analytically over the cell: depth is piecewise linear, so the work is piecewise quadratic.
      - A straight cut is then exact at any cell size, and the cost is K per cut cell.
      - Risk: skidding leaves many overlapping cuts. Pruning down to K must never raise the floor.
