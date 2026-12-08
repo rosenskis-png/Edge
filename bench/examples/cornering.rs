@@ -199,6 +199,7 @@ fn main() {
         "  run: {} steps, {:.1} ms/step wall, {} solves, Newton its (last solve) {:.2}/step, line evals {:.2}/step, regularized {}",
         n, run_wall.elapsed().as_secs_f64() * 1e3 / n as f64, n_solves, n_it as f64 / n as f64, n_line as f64 / n as f64, n_reg
     );
+    println!("  max sinkage {:.2} mm", c.contact().reports().iter().map(|r| r.max_sinkage).fold(0.0, f64::max) * 1e3);
     println!(
         "  second half: R_path {:.1} m, R_e {:.1} m, ω/(v/R_e) {:.2}, slip {:.2}°  ({:.0} s wall)",
         m / half.iter().map(|r| 1.0 / r.0).sum::<f64>(),

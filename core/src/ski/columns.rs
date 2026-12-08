@@ -84,6 +84,8 @@ struct ElemEval<T: Real> {
     /// Snow force (no friction) on the element, and per ring.
     force: Vec3<T>,
     ring_force: Vec<Vec3<f64>>,
+    /// Moment of the ring's snow force about its ring point.
+    ring_moment: Vec<Vec3<f64>>,
     load: T,
     centroid: Vec3<T>,
     z_trial: Vec3<T>,
@@ -337,6 +339,22 @@ impl ColumnContact {
             n += ev.load;
         }
         (f, n)
+    }
+
+    /// Per ring: its point, and the snow force on it without friction and
+    /// that force's moment about the point (for benches).
+    pub fn ring_wrenches(&self, snow: &Snow, states: &[BodyState<f64>]) -> Vec<(Vec3, Vec3, Vec3)> {
+        let mut out = Vec::new();
+        for e in 0..self.elems.len() {
+            let (a, b) = self.elem_states(e, states);
+            let (cands, boxes) = self.scan(e, snow, &a, &b);
+            let ev = self.eval(e, snow, &a, &b, 0.0, &cands, &boxes, None);
+            for (r, ri) in self.elems[e].rings.clone().enumerate() {
+                let (p, _) = self.rings[ri].pose(&a, &b);
+                out.push((p, ev.ring_force[r], ev.ring_moment[r]));
+            }
+        }
+        out
     }
 
     /// Snow force by section face (diagnostics; no sweep-only columns).
@@ -699,6 +717,7 @@ impl ColumnContact {
         // To the nodes.
         let mut out = [Wrench::<T>::zero(), Wrench::<T>::zero()];
         let mut ring_force = Vec::with_capacity(nr);
+        let mut ring_moment = Vec::with_capacity(nr);
         for r in 0..nr {
             let (mut f, mut m) = (Vec3::<T>::zero(), Vec3::<T>::zero());
             for k in 0..nv {
@@ -710,6 +729,7 @@ impl ColumnContact {
                 m += (verts[vi(r, k)] - ps[r]).cross(fk);
             }
             ring_force.push(f.val());
+            ring_moment.push(m.val());
             force += f;
             let w = [f.x, f.y, f.z, m.x, m.y, m.z];
             let jac = &jacs[r];
@@ -764,7 +784,7 @@ impl ColumnContact {
             col.max_sinkage = col.max_sinkage.max(max_sink);
             col.columns += ncols;
         }
-        ElemEval { out, force, ring_force, load, centroid, z_trial, friction }
+        ElemEval { out, force, ring_force, ring_moment, load, centroid, z_trial, friction }
     }
 
     fn term<T: Real>(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
