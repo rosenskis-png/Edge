@@ -59,7 +59,7 @@ Read first:
    - carve → skid at other edge angles and on soft snow, and by edge angle at fixed speed;
    - time-step and resolution halving: the carve is within 3–4 % (0008); still to do for skid and static;
    - breakable crust;
-   - native/WASM identity;
+   - native/WASM identity: passes on the rig, 1000 steps bit-identical (`wasm/identity.sh`; needs the wasm32-unknown-unknown target and node);
    - dev viewer.
 
 ## Snow-on-snow: priority is the near field (decision 0005), sluff and spray second (0004)
@@ -97,7 +97,8 @@ Read first:
   - Located 2026-12-08 with a plan diff at the failing iterate (a debug hook, not committed). With the station's plan held fixed, its force changes by 10⁻⁹ N over the probe; replanned, by 3–9 N. In every case the sweep's bridge set changed: a swept-hull edge coplanar with a face appears or vanishes at finite width (moving bridges, and the old-only "fixed" bridges of 40f6ea3).
   - The swept floor itself is continuous there; its representation is not. Under a bridge a face rests on δ_p = plastic_after(δ) moving with the vertex, plus the crush flux at the vertex; without it, on memory with the column law's crush work. The pressure is the same; ψ_p·G and the flux are not. A µm mismatch against k_e = 10¹⁰ Pa/m is newtons.
   - GS sledge, first 400 run steps (μ_k 0.107, one thread): no retries with `SWEEP=0`. With the sweep, 66 retried steps (64 without the fixed bridges, so they are not the cause). The halo memory, same window: 20 retried, but 10.4 Newton iterations per step against 7.7 now and 2.6× the wall time per step.
-  - Fix direction (a decision, 0003 c): make the two representations agree at a hull degeneracy, e.g. count the strip's crush work in one form only, or fade a bridge in by how far its hull vertex lies below the current face.
+  - Why it jumps (analysis, 2026-12-08): the step's potential is continuous across the switch (at the degeneracy the bridge plane is the face's own plastic floor F* = plastic_after(δ), and ψ(δ, F*) + W_D = ψ(δ, δ_p,old)), but the force is not its gradient there. The face force takes ∇ of the bridge plane as if it were fixed in the world while the plane moves with the vertex, so at the degeneracy the bridge still pushes sideways by ≈ p_v·∇F*, and the flux at the vertex vanishes with it.
+  - Fix direction (a decision, 0003 c): a variational strip. Per column Π = D(δ_p,old → F) + E(δ, F) with F = max(F*, bridge floor); since ∂Π/∂F = 0 at F = F* (plastic consistency), Π is C¹ across the switch whatever the hull does. It brings back the strip-depth terms 0003 c dropped to keep a straight cut at exactly tan Ψ, so that check must be redone with them.
 - **Skid rig settle fails** at step 64 of 150 (`skid`, last correction 1.1·10⁻⁷, just above tolerance), with the halo memory too: pre-existing, not yet bisected.
 - **Large worlds:** the Newton tolerance floor is 64 ulps of position per step, so it grows with distance from the origin (10⁻⁹ m/s at 1 km). Positions must be kept local (origin rebasing or per-region frames) before the terrain milestone.
 - **Energy accounting:** the rig's energy total omits the friction bristle's stored energy, so with friction it can rise by ~10⁻⁵ J in a step. Frictionless it never rises.

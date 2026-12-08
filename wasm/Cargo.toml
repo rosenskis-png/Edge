@@ -10,6 +10,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 edge-core.workspace = true
+# The Milestone 1 rig (a test fixture the dev viewer also shows).
+edge-bench = { path = "../bench" }
 
 [lints]
 workspace = true

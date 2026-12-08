@@ -28,7 +28,7 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 |---|---|---|
 | BDF2, converged Newton, line search on the incremental potential | verified | Frictionless energy never rises; h vs h/2 agree to 1–6 % on the rig (decision 0001) |
 | AD Jacobians (forward mode) | verified | Contact Jacobian consistent to 8·10⁻⁶ |
-| Deterministic math (libm only) | verified (native) | Enforced by clippy. **Native/WASM bit identity not yet tested** |
+| Deterministic math (libm only) | verified (native and wasm32) | Enforced by clippy. Native/WASM bit identity: `wasm/identity.sh` runs the Milestone 1 rig sliding on a 12° slope, edged 30°, for 1000 steps (Newton with retries, rod, binding, contact with sweep and friction, 3·10⁴ memory kinks) and digests every body state, station report and 6.4·10⁵ memory samples: identical (2026-12-08) |
 
 ## Snow contact (core/src/snow, core/src/ski/contact.rs)
 | Mechanism | Status | Basis / note |
