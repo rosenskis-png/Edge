@@ -58,11 +58,14 @@ pub struct ColumnSettings {
     /// Width of the box filter across the section's lower creases, in
     /// column cells (0: off). See the module doc.
     pub crease_filter: f64,
+    /// Filter the depth too (rounds the edge by the filter width), not
+    /// only the force direction.
+    pub filter_depth: bool,
 }
 
 impl Default for ColumnSettings {
     fn default() -> Self {
-        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 1.0 }
+        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false }
     }
 }
 
@@ -513,6 +516,7 @@ impl ColumnContact {
         // on demand; ρ the filter width.
         let rho = self.settings.crease_filter * c;
         let half = 0.5 * rho;
+        let fdepth = self.settings.filter_depth;
         let lowerf = |j: usize, k: usize| {
             let n = self.sections[el.rings.start + j].normals[k];
             rvs[j].m[2][1] * n[0] + rvs[j].m[2][2] * n[1] < 0.0
@@ -527,6 +531,9 @@ impl ColumnContact {
         let lift_at = |cr: &[[T; 5]], js: usize, ks: usize| -> T {
             let pk = verts[js * nv + ks];
             let mut r = T::zero();
+            if !fdepth {
+                return r;
+            }
             for c in cr {
                 let s = (pk.x - c[0]) * c[2] + (pk.y - c[1]) * c[3];
                 if s.val().abs() < half {
@@ -740,7 +747,9 @@ impl ColumnContact {
                                 let sd = (T::cst(x) - c[0]) * c[2] + (T::cst(y) - c[1]) * c[3];
                                 if sd.val().abs() < half {
                                     let (b_, db_) = crease_bump(sd, rho);
-                                    zc += c[4] * b_;
+                                    if fdepth {
+                                        zc += c[4] * b_;
+                                    }
                                     gx += c[4] * db_ * c[2];
                                     gy += c[4] * db_ * c[3];
                                 }
