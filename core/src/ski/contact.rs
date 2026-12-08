@@ -134,11 +134,13 @@ pub struct SkiContact {
     /// Jacobian's point, and the commit re-evaluates the converged one).
     /// Cleared at commit and imprint, when the last commit and the memory
     /// change.
-    plan_cache: std::sync::Mutex<Vec<Option<(PoseKey, Option<std::sync::Arc<Plan>>)>>>,
+    plan_cache: std::sync::Mutex<Vec<Option<CachedPlan>>>,
 }
 
 /// A station pose as exact bits (position, then the frame row by row).
 type PoseKey = [u64; 12];
+/// A pose and the plan made there (`None`: no contact).
+type CachedPlan = (PoseKey, Option<std::sync::Arc<Plan>>);
 
 fn pose_key(p: Vec3, r: &Mat3) -> PoseKey {
     let mut k = [0u64; 12];
@@ -740,10 +742,10 @@ impl SkiContact {
     /// [`SkiContact::plan`] through the per-station cache (see `plan_cache`).
     fn plan_cached(&self, k: usize, snow: &Snow, p: Vec3, r: &Mat3) -> Option<std::sync::Arc<Plan>> {
         let key = pose_key(p, r);
-        if let Some((kk, plan)) = &self.plan_cache.lock().expect("plan cache")[k] {
-            if *kk == key {
-                return plan.clone();
-            }
+        if let Some((kk, plan)) = &self.plan_cache.lock().expect("plan cache")[k]
+            && *kk == key
+        {
+            return plan.clone();
         }
         let plan = self.plan(k, snow, p, r).map(std::sync::Arc::new);
         self.plan_cache.lock().expect("plan cache")[k] = Some((key, plan.clone()));
