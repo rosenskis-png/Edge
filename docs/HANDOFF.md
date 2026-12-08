@@ -54,10 +54,10 @@ Read first:
 3. **State variables:** post-crush hardening source, density and sintering memory; `Snowpack` built from a local layer state (0006).
 4. **Elastic-branch damping** (Mellor tan δ; one Zener state per column).
 5. **Remaining Milestone 1 gates** (0008 has the first pass of the carving gates: Howe in band, speed limit and carve → skid emerge, at 0.83·tan θ on hard snow):
-   - static hold on a slope;
+   - static hold on a slope: holds at 22° and 30° equivalents with no creep (0008), on the bench rather than a true slope;
    - groove riding (indirect so far);
    - carve → skid at other edge angles and on soft snow, and by edge angle at fixed speed;
-   - time-step and resolution halving (running for the carve);
+   - time-step and resolution halving: the carve is within 3–4 % (0008); still to do for skid and static;
    - breakable crust;
    - native/WASM identity;
    - dev viewer.

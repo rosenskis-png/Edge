@@ -1,6 +1,10 @@
 # 0008 — Milestone 1 carving gates on the cornering bench
 
-**Status:** first pass, 2026-12-08, after the outline fix (0007). Howe band: in, at the shape of the sourced band. Carving speed limit and carve → skid: both emerge. Time-step and resolution halving: in progress.
+**Status:** first pass, 2026-12-08, after the outline fix (0007).
+- Howe band: in, at the shape of the sourced band.
+- Carving speed limit and carve → skid: both emerge.
+- Static hold on a slope: holds, with no creep.
+- Time-step and resolution halving on the carve: within 3–4 %.
 
 ## Bench
 `cargo run --release -p edge-bench --example cornering gs` (`bench/src/corner.rs`).
@@ -41,11 +45,32 @@
 
 - **Carve:** up to 11 m/s the path holds at the carving radius.
 - **Transition:** past ~11 m/s the edge line keeps tightening as the ski bends further (R_e down to 22.8 m), but the path no longer follows. The lateral acceleration saturates at 0.56–0.59 g, so the path opens as R ≈ v²/(0.59·g); at 14 m/s that gives 33.8 m. The slip grows smoothly, with no step. Nothing in the code produces it except the column law.
-- **Where the limit lands:** the saturation is 0.83·tan θ, not tan θ. It matches the hold measured at F = −280 N (0.57·N, 0007). This is the open item in 0003: hard-snow hold falls short of tan Ψ, with the elastic reload constant k_e (unsourced, 10·H_V) the main suspect. Its fit, 1 − F_c/N ≈ 0.12 + 1.2·H_V/k_e = 0.24, is close.
+- **Where the limit lands:** the saturation is 0.83·tan θ, not tan θ. In a carve the friction acts along the ski, so the sideways hold is the normal-force part alone; the machining gate's F_c/N > tan Ψ includes friction. The Mössner presets use the unsourced k_e = 10·H_V. It matches the hold measured at F = −280 N (0.57·N, 0007). This is the open item in 0003: hard-snow hold falls short of tan Ψ, with the elastic reload constant k_e (unsourced, 10·H_V) the main suspect. Its fit, 1 − F_c/N ≈ 0.12 + 1.2·H_V/k_e = 0.24, is close.
 - So the limit emerges, and the remaining gap to the textbook value is in the item already open.
 
+## Static hold on a slope
+- **Setup:** `V=0 F=… T=3 cornering gs`. At V = 0 the drive has no speed damper, so only the snow holds the carriage.
+- **Equivalence:** a side force F with vertical load mg is the resultant on a slope of atan(F/mg), uphill edge set at 35°.
+
+| F | Slope equivalent | Drift at 0.3 s | from 1.5 s to 3.0 s |
+|---|---|---|---|
+| −170 N | 22° | 1.0 mm | 1.195–1.197 mm |
+| −250 N | 30° | 2.3 mm | 2.653 mm, constant |
+
+The ski settles into its groove within ~1 s and then holds still, with no measurable creep: the hold at rest comes from the groove's memory, not from a rate. That is the true static friction the gate asks for.
+
+## Time-step and resolution halving (carve at 8 m/s, F = 0, 35°)
+
+| | R_path | R_e | ω/(v/R_e) | slip |
+|---|---|---|---|---|
+| h 2 ms, memory cell 2 mm | 27.0 m | 26.1 m | 0.97 | −0.19° |
+| h 1 ms | 26.2 m | 25.4 m | 0.97 | −0.18° |
+| cell 1 mm | 28.1 m | 25.9 m | 0.94 | −0.17° |
+
+- Changes are 3–4 % in radius, comparable to the ±1 m scatter between report rows, with the slip unchanged.
+- Before the outline fix, the cell scan read 70–75 m at every cell size: the error was in the frame, not the resolution.
+
 ## Not yet covered
-- **Time-step and resolution halving:** running (h 1 ms and memory cell 1 mm at 8 m/s).
 - **Other edge angles and soft snow:** the speed limit has only been run at 35° on hard snow; this needs scans at other angles and on soft snow.
 - **Carve → skid driven by edge angle at fixed speed:** the other way skiers cross over.
 - **Groove riding:** shown indirectly. The tail now follows the forebody's groove, or the ski could not carve, but there is no direct groove-riding test yet.

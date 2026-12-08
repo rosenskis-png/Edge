@@ -13,7 +13,8 @@
 //! the turn). Snow yaw moment (M) and side force (F) about the carriage,
 //! split fore/aft of it, + into the turn. PITCH_FREE=1: the drive holds
 //! roll only. x_N, x_F: load and side-force centroids ahead of the
-//! carriage (m).
+//! carriage (m). drift: horizontal distance from the launch point (mm);
+//! with V=0 this is the static-hold test (no speed damper along the heading).
 use edge_bench::corner::{Corner, CornerSpec, Drive};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
@@ -76,6 +77,11 @@ fn main() {
         d.c_lat = 0.0;
         d.lateral = f_side;
         d.speed = speed;
+        // At V = 0 (static hold) nothing holds the carriage along its
+        // heading but the snow.
+        if speed == 0.0 {
+            d.c_v = 0.0;
+        }
         d.pitch_free = env("PITCH_FREE") == Some(1.0);
     }
     c.launch(speed, speed / r0);
@@ -95,8 +101,9 @@ fn main() {
     let every = (0.1 / h).round() as usize;
     let n = (env("T").unwrap_or(2.0) / h).round() as usize;
     let (mut last_head, mut last_pos) = (heading(&c), c.world.bodies[c.carriage].x);
+    let start = last_pos;
     let mut rows = Vec::new();
-    println!("     t(s)   v(m/s)  R_path(m)  R_e(m)  ω/(v/R_e)  slip(°)  load(N)  F_fore  F_aft   M_fore  M_aft  τ_lock (N, N·m)  x_N   x_F (m)");
+    println!("     t(s)   v(m/s)  R_path(m)  R_e(m)  ω/(v/R_e)  slip(°)  load(N)  F_fore  F_aft   M_fore  M_aft  τ_lock (N, N·m)  x_N   x_F (m)  drift (mm)");
     for i in 1..=n {
         if lock {
             let d = c.drive_mut();
@@ -134,7 +141,7 @@ fn main() {
             let ratio = w / (vh / re);
             let tau = c.world.system::<Drive>(c.drive).yaw_torque(&b.state());
             println!(
-                "  {:7.2} {vh:8.2} {r_path:10.1} {re:7.1} {ratio:10.2} {slip:8.2} {:8.0} {:+7.0} {:+6.0} {:+7.1} {:+6.1} {tau:+7.1}  {:+6.3} {:+6.3}",
+                "  {:7.2} {vh:8.2} {r_path:10.1} {re:7.1} {ratio:10.2} {slip:8.2} {:8.0} {:+7.0} {:+6.0} {:+7.1} {:+6.1} {tau:+7.1}  {:+6.3} {:+6.3} {:9.3}",
                 i as f64 * h,
                 load_n(&c),
                 f2[0],
@@ -142,7 +149,8 @@ fn main() {
                 m2[0],
                 m2[1],
                 xn / load_n(&c),
-                (m2[0] + m2[1]) / (f2[0] + f2[1])
+                (m2[0] + m2[1]) / (f2[0] + f2[1]),
+                ((x.x - start.x) * (x.x - start.x) + (x.y - start.y) * (x.y - start.y)).sqrt() * 1e3
             );
             if lock {
                 c.drive_mut().yaw_rate = vh / re;
