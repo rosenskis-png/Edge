@@ -247,13 +247,31 @@ fn main() {
     println!("  their μ(v) fit {:.3} + {:.3}v; their Δ hypoplastic {:.2} m, elastic {:.2} m; track {:.1} m in {:.1} s", r.mu_fit.0, r.mu_fit.1, r.delta_paper.0, r.delta_paper.1, r.s_track, r.t_run);
     // Settle under the frame damper, then launch along the heading.
     let wall = std::time::Instant::now();
-    let settle_retries = match sl.settle(env("SETTLE").unwrap_or(0.3), 2.0e4, 500.0) {
-        Ok(k) => k,
-        Err(e) => {
-            println!("  {e}");
-            return;
+    let settle_t = env("SETTLE").unwrap_or(0.4);
+    let chunk = 0.05f64.min(settle_t);
+    let mut settle_retries = 0;
+    let lat = sl.normal.cross(sl.forward);
+    for k in 0..(settle_t / chunk).round() as usize {
+        match sl.settle(chunk, env("DAMP").unwrap_or(5.0e3), 500.0) {
+            Ok(r) => settle_retries += r,
+            Err(e) => {
+                println!("  {e}");
+                return;
+            }
         }
-    };
+        let vf = sl.world.bodies[sl.frame].v;
+        let mut row = format!("    settle t {:.2} s: frame v_n {:+.1} mm/s", (k + 1) as f64 * chunk, vf.dot(sl.normal) * 1e3);
+        for i in 0..2 {
+            let rep = sl.contact(i).reports();
+            let f = rep.iter().fold(Vec3::ZERO, |a, s| a + s.force);
+            let dmax = rep.iter().map(|s| s.max_sinkage).fold(0.0f64, f64::max);
+            let (q, _) = sl.mount_pose(i);
+            let vm = sl.world.bodies[sl.skis[i].bodies[sl.skis[i].bodies.len() / 2]].v;
+            let _ = q;
+            row += &format!("  | ski {i}: F_n {:.0} F_down {:+.0} F_lat {:+.0} N, δ_max {:.2} mm, v_n(mid) {:+.1} mm/s", f.dot(sl.normal), f.dot(sl.downhill), f.dot(lat), dmax * 1e3, vm.dot(sl.normal) * 1e3);
+        }
+        println!("{row}");
+    }
     let load = |sl: &Sledge, k: usize| sl.contact(k).reports().iter().map(|s| s.load).sum::<f64>();
     println!("  settle: {settle_retries} steps retried in half steps");
     println!("  settled in {:.0} s wall: N_out {:.0} N, N_in {:.0} N (weight {:.0} N), facets {}", wall.elapsed().as_secs_f64(), load(&sl, 0), load(&sl, 1), 76.2 * 9.81 * 13f64.to_radians().cos(), sl.world.snow.memory.facet_count());
@@ -286,14 +304,16 @@ fn main() {
     let (mut newton, mut steps, mut retried) = (0usize, 0usize, 0usize);
     println!("     t(s)   x(m)    y(m)   v(m/s)  head(°)  slip(°)  N_out(N)  N_in(N)  δ_mount(mm)  δ_max(mm)");
     for i in 1..=n {
-        match sl.world.step_retry(RETRY_DEPTH) {
+        let step = sl.world.step_retry(RETRY_DEPTH);
+        sl.print_retries();
+        match step {
             Ok((st, k)) => {
                 newton += st.iterations;
                 retried += usize::from(k > 1);
                 if std::env::var("STEPLOG").is_ok() {
                     let load = |k: usize| sl.contact(k).reports().iter().map(|s| s.load).sum::<f64>();
                     let fc = |k: usize| sl.world.snow.memory.facet_count() + 0 * k;
-                    println!("    step {i}: it {} corr {:.1e} N_out {:.0} N_in {:.0} facets {} detailed-tiles {}", st.iterations, st.last_correction, load(0), load(1), fc(0), sl.world.snow.memory.tile_count());
+                    println!("    step {i}: it {} line {} reg {} nd {} corr {:.1e} N_out {:.0} N_in {:.0} facets {}", st.iterations, st.line_evals, st.regularized, st.non_descent, st.last_correction, load(0), load(1), fc(0));
                 }
             }
             Err(e) => {

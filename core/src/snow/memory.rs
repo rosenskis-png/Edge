@@ -28,7 +28,39 @@
 //! border where the neighbour's side is higher.
 
 use crate::math::Real;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Multiplicative hash for cell coordinates (FxHash's step): cheap, and
+/// enough for grid keys.
+#[derive(Default, Clone, Copy)]
+struct CellHasher(u64);
+
+impl Hasher for CellHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_i64(&mut self, v: i64) {
+        self.write_u64(v as u64);
+    }
+}
+
+type CellMap<V> = HashMap<(i64, i64), V, BuildHasherDefault<CellHasher>>;
+/// A plane as a linear function of a segment's parameter t: (value at
+/// t = 0, slope, the plane).
+type Line1 = (f64, f64, [f64; 3]);
+/// Lines and their groups, as in [`Terms`].
+type Grouped = (Vec<Line1>, Vec<(usize, usize)>);
+/// The detail of the 3×3 cells around one ([`Memory::around`]).
+type Around<'a> = [Option<&'a Detail>; 9];
 
 const TILE: i64 = 64;
 /// Facets kept per cell. Assumption: enough for an edge, its bevel and a
@@ -55,7 +87,7 @@ const FACET_SLOPE_TOL: f64 = 1e-6;
 pub struct Memory {
     cell: f64,
     tiles: BTreeMap<(i64, i64), Vec<f32>>,
-    detail: BTreeMap<(i64, i64), Detail>,
+    detail: CellMap<Detail>,
 }
 
 /// A detailed cell: its own corner values (nodes (i, j), (i+1, j),
@@ -309,7 +341,7 @@ thread_local! {
 impl Memory {
     pub fn new(cell: f64) -> Self {
         assert!(cell > 0.0);
-        Self { cell, tiles: BTreeMap::new(), detail: BTreeMap::new() }
+        Self { cell, tiles: BTreeMap::new(), detail: CellMap::default() }
     }
     pub fn cell(&self) -> f64 {
         self.cell
@@ -384,7 +416,7 @@ impl Memory {
         let (i1, j1) = self.cell_of(x0.max(x1), y0.max(y1));
         let mut out = Vec::new();
         for i in i0 - 1..=i1 + 1 {
-            out.extend(self.detail.range((i, j0 - 1)..=(i, j1 + 1)).map(|(k, _)| *k));
+            out.extend((j0 - 1..=j1 + 1).filter(|&j| self.detail.contains_key(&(i, j))).map(|j| (i, j)));
         }
         out
     }
@@ -437,6 +469,52 @@ impl Memory {
         if nb.iter().all(Option::is_none) {
             return None;
         }
+        // The own field first: halos are needed only where one's bound
+        // beats it (rare away from borders), as in `terms`.
+        let c = self.cell;
+        let val = |p: &[f64; 3]| p[0] + p[1] * xr + p[2] * yr;
+        let live = || Self::tri_plane(c, i, j, self.nodes(i, j), xr, yr);
+        let (mut best, mut v) = match nb[4] {
+            Some(d) => {
+                let p = Self::tri_plane(c, i, j, d.corners, xr, yr);
+                (p, val(&p))
+            }
+            None => {
+                let p = live();
+                (p, val(&p))
+            }
+        };
+        if let Some(d) = nb[4] {
+            for f in &d.facets {
+                let (p, w) = f.active(xr, yr);
+                if w > v {
+                    (best, v) = (p, w);
+                }
+            }
+        }
+        let (x0, y0) = (i as f64 * c, j as f64 * c);
+        let (fx, fy) = (xr - x0, yr - y0);
+        let mut live_v = None;
+        let halo_may_win = nb.iter().enumerate().any(|(n, d)| {
+            if n == 4 || (d.is_none() && nb[4].is_none()) {
+                return false;
+            }
+            let (di, dj) = (n as i64 % 3 - 1, n as i64 / 3 - 1);
+            let comp = |dk: i64, f: f64| match dk {
+                -1 => f,
+                1 => c - f,
+                _ => 0.0,
+            };
+            let dist = comp(di, fx).max(comp(dj, fy));
+            let top = match d {
+                Some(d) => d.top,
+                None => *live_v.get_or_insert_with(|| val(&live())),
+            };
+            top - HALO_SLOPE * dist > v
+        });
+        if !halo_may_win {
+            return Some(best);
+        }
         Some(TERMS.with(|t| {
             let mut t = t.borrow_mut();
             self.terms(i, j, &nb, xr, yr, Near::Point(xr, yr), &mut t);
@@ -447,13 +525,11 @@ impl Memory {
         [self.node(i, j), self.node(i + 1, j), self.node(i, j + 1), self.node(i + 1, j + 1)]
     }
     /// The detail of the 3×3 cells around (i, j), at (di + 1) + 3·(dj + 1).
-    fn around(&self, i: i64, j: i64) -> [Option<&Detail>; 9] {
+    fn around(&self, i: i64, j: i64) -> Around<'_> {
         let mut out = [None; 9];
         if !self.detail.is_empty() {
-            for di in -1..=1 {
-                for (&(ci, cj), d) in self.detail.range((i + di, j - 1)..=(i + di, j + 1)) {
-                    out[(ci - i + 1) as usize + 3 * (cj - j + 1) as usize] = Some(d);
-                }
+            for (n, o) in out.iter_mut().enumerate() {
+                *o = self.detail.get(&(i + n as i64 % 3 - 1, j + n as i64 / 3 - 1));
             }
         }
         out
@@ -470,7 +546,8 @@ impl Memory {
     /// its source's own field on their shared border, so the max over all
     /// is continuous; one cell on it is HALO_SLOPE·cell below its source
     /// and is no longer included (assumed below the field by then).
-    fn terms(&self, i: i64, j: i64, nb: &[Option<&Detail>; 9], xr: f64, yr: f64, near: Near, t: &mut Terms) {
+    #[allow(clippy::too_many_arguments)]
+    fn terms(&self, i: i64, j: i64, nb: &Around, xr: f64, yr: f64, near: Near, t: &mut Terms) {
         t.clear();
         let c = self.cell;
         let (x0, y0) = (i as f64 * c, j as f64 * c);
@@ -807,11 +884,12 @@ impl Memory {
         let mut terms = Terms::default();
         // Planes as linear functions of t along the segment: (value at
         // t = 0, slope, plane), in groups as in `terms`.
-        let mut lines: Vec<(f64, f64, [f64; 3])> = Vec::new();
+        let mut lines: Vec<Line1> = Vec::new();
         let mut groups: Vec<(usize, usize)> = Vec::new();
         let mut own_ends: Vec<(f64, f64)> = Vec::new();
+        let mut spare: Grouped = Default::default();
         let mut sub: Vec<(f64, usize, usize)> = Vec::new();
-        let mut near: Option<((i64, i64), [Option<&Detail>; 9])> = None;
+        let mut near: Option<((i64, i64), Around)> = None;
         for w in ts.windows(2) {
             let (g0, g1) = (w[0].t, w[1].t);
             let tm = 0.5 * (g0 + g1);
@@ -838,7 +916,7 @@ impl Memory {
             let (xg0, yg0, xg1, yg1) = (xa + dx * g0, ya + dy * g0, xa + dx * g1, ya + dy * g1);
             self.terms(cell.0, cell.1, &nb, xm, ym, Near::Segment(xg0, yg0, xg1, yg1), &mut terms);
             let to_1d = |p: [f64; 3]| (p[0] + p[1] * xa + p[2] * ya, p[1] * dx + p[2] * dy, p);
-            let at = |ls: &[(f64, f64, [f64; 3])], t: f64| ls.iter().map(|l| l.0 + l.1 * t).fold(f64::INFINITY, f64::min);
+            let at = |ls: &[Line1], t: f64| ls.iter().map(|l| l.0 + l.1 * t).fold(f64::INFINITY, f64::min);
             lines.clear();
             groups.clear();
             own_ends.clear();
@@ -859,6 +937,7 @@ impl Memory {
                 }
                 groups.push((st, lines.len()));
             }
+            prune(&mut lines, &mut groups, g0, g1, &mut spare);
             if lines.len() == 1 {
                 single(lines[0].2, &mut prev, out);
                 continue;
@@ -891,7 +970,8 @@ impl Memory {
                     let t = (lines[i].0 - lines[j].0) / ds;
                     if t > g0 + 1e-12 && t < g1 - 1e-12 {
                         let (p, q) = (lines[i].2, lines[j].2);
-                        if (p[1] - q[1]).hypot(p[2] - q[2]) >= 1e-12 {
+                        let (ga, gb) = (p[1] - q[1], p[2] - q[2]);
+                        if ga * ga + gb * gb >= 1e-24 {
                             sub.push((t, i, j));
                         }
                     }
@@ -916,6 +996,52 @@ impl Memory {
             }
         }
         out.push(Breakpoint::fixed(1.0));
+    }
+}
+
+/// Drops from `lines` (as (value at t = 0, slope, plane), grouped as in
+/// [`Terms`]) what cannot be active anywhere inside (t0, t1): a line that
+/// some other line of its group is at or below at both ends (at, and
+/// earlier, where equal), and then a group one of whose lines is at or
+/// below another group's chord at both ends (which that concave group lies
+/// on or above), with the same tie rule. Exact: [`Terms::active`] picks the
+/// same plane at every interior point.
+fn prune(lines: &mut Vec<Line1>, groups: &mut Vec<(usize, usize)>, t0: f64, t1: f64, spare: &mut Grouped) {
+    let ends = |l: &Line1| (l.0 + l.1 * t0, l.0 + l.1 * t1);
+    let (kl, kg) = spare;
+    kl.clear();
+    kg.clear();
+    for &(s, e) in groups.iter() {
+        let st = kl.len();
+        for a in s..e {
+            let (a0, a1) = ends(&lines[a]);
+            let beaten = (s..e).any(|b| {
+                let (b0, b1) = ends(&lines[b]);
+                b != a && b0 <= a0 && b1 <= a1 && (b0 < a0 || b1 < a1 || b < a)
+            });
+            if !beaten {
+                kl.push(lines[a]);
+            }
+        }
+        kg.push((st, kl.len()));
+    }
+    // Each group's value at both ends, and whether it is one line.
+    let gv: Vec<(f64, f64)> = kg
+        .iter()
+        .map(|&(s, e)| kl[s..e].iter().map(ends).fold((f64::INFINITY, f64::INFINITY), |m, v| (m.0.min(v.0), m.1.min(v.1))))
+        .collect();
+    lines.clear();
+    groups.clear();
+    for (gi, &(s, e)) in kg.iter().enumerate() {
+        let beaten = kl[s..e].iter().any(|l| {
+            let (l0, l1) = ends(l);
+            gv.iter().enumerate().any(|(hi, &(h0, h1))| hi != gi && l0 <= h0 && l1 <= h1 && (l0 < h0 || l1 < h1 || hi < gi))
+        });
+        if !beaten {
+            let st = lines.len();
+            lines.extend_from_slice(&kl[s..e]);
+            groups.push((st, lines.len()));
+        }
     }
 }
 

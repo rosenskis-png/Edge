@@ -274,4 +274,5 @@ The contact handled jumps exactly, with a line term ψ·(…)/dn at each piece e
 - `settle_check 0.67 35 0` (one ski, flat hard snow, 300 steps) now completes with μ on and with μ = 0. Before, it stalled at step 295 / 258; with continuity alone, at 270 / 265 (the cycle).
 - Unchanged: the machining gate table above, to the third decimal at every angle and state; skid at 1 ms, 13.86 / 12.92 m/s² with / without the sweep; Newton iterations per step.
 - Cost: +8 % on `skid 1 20`, after looking up each piece's plane once (the first version was +84 %).
+- On a facet-heavy memory (the sledge, 2 skis, ~20 000 facets) the breakpoint search dominated: 10–20 million line pairs per step. Exact pruning before the pairwise search cuts the pairs 12×. A line some other line of its group lies on or under at both interval ends can never be that group's min inside; a group under another group's chord at both ends can never be the max. Further speedups: the own field is evaluated before any halo, and detailed cells live in a hash map, so the 3×3 lookup is O(1). Together 735 → 434 ms per step on the sledge, with bit-identical iterates.
 

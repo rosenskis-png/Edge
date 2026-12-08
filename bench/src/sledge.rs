@@ -213,10 +213,22 @@ impl Sledge {
                 Ok((_, k)) => retried += usize::from(k > 1),
                 Err(e) => return Err(format!("settle step {i} of {n}: {e:?}{}", self.retrace())),
             }
+            self.print_retries();
         }
         self.world.system_mut::<Damper>(self.damper).c = 0.0;
         self.world.system_mut::<Damper>(self.damper).c_ang = 0.0;
         Ok(retried)
+    }
+
+    /// With RETRY_LOG set, prints (and clears) the world's record of split
+    /// steps.
+    pub fn print_retries(&mut self) {
+        if std::env::var("RETRY_LOG").is_err() {
+            return;
+        }
+        for m in self.world.retry_log.get_or_insert_with(Vec::new).drain(..) {
+            println!("  retried: {m}");
+        }
     }
 
     /// After a failed step: with NEWTON_TRACE set, retry it recording the

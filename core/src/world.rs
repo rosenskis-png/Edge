@@ -106,6 +106,9 @@ pub struct World {
     /// whose wrench changes most between the last iterate and a step of
     /// 1e-9 m/s along the last Newton correction (a jump finder).
     pub jump_report: Option<Vec<String>>,
+    /// Diagnostic: when Some, [`World::step_retry`] records each step it had
+    /// to split, with the failed attempt's Newton trace and jump report.
+    pub retry_log: Option<Vec<String>>,
     topo: Option<Topology>,
 }
 
@@ -132,6 +135,7 @@ impl World {
             newton: NewtonSettings::default(),
             newton_trace: None,
             jump_report: None,
+            retry_log: None,
             topo: None,
         }
     }
@@ -234,7 +238,25 @@ impl World {
         match self.step_inner(topo, h) {
             Ok(s) => Ok((s, 1)),
             Err(e) if depth == 0 => Err(e),
-            Err(_) => {
+            Err(e) => {
+                if self.retry_log.is_some() && self.newton_trace.is_none() {
+                    // Repeat the failed attempt (deterministic, so it fails
+                    // again and leaves the state alone) with diagnostics on.
+                    self.newton_trace = Some(Vec::new());
+                    self.jump_report = Some(Vec::new());
+                    let again = self.step_inner(topo, h);
+                    let rows = self.newton_trace.take().unwrap_or_default();
+                    let jumps = self.jump_report.take().unwrap_or_default();
+                    assert!(again.is_err(), "a repeated step must fail as before");
+                    let mut msg = format!("t {:.4} s, h {:.2e} s: {e:?}", self.t, h);
+                    for r in rows.iter().skip(rows.len().saturating_sub(6)) {
+                        msg += &format!("\n    r0 {:.3e} α {:.4} r {:.3e} |d| {:.3e} probe {:+.3} {:+.3}", r[0], r[1], r[2], r[3], r[4], r[5]);
+                    }
+                    for j in jumps.iter().take(4) {
+                        msg += &format!("\n  {j}");
+                    }
+                    self.retry_log.as_mut().unwrap().push(msg);
+                }
                 for b in self.bodies.iter_mut() {
                     b.reset_history();
                 }
@@ -345,8 +367,9 @@ impl World {
             // instead lets the two merits undo each other's steps (measured:
             // A → B on Φ, B → A on ‖G‖, forever; 2026-12-07).
             if dot(&d, &g) >= 0.0 {
-                for k in 0..8 {
-                    let lam = 1e-3 * 10f64.powi(k);
+                let mut lam = 1e-4;
+                for _ in 0..8 {
+                    lam *= 10.0;
                     lm.clone_from(&raw);
                     let mut big = 0.0f64;
                     for v in 0..nv {
@@ -502,8 +525,7 @@ impl World {
     /// of an incremental potential: G = ∇ᵤΦ with
     /// Φ(u) = ½(u − û)ᵀM(u − û) + E(x(u)). The slope of Φ along d is then
     /// s(α) = d·G(u + αd), computed from residuals alone. The line search
-    /// takes the full step if Φ still descends at α = 1 (or barely
-    /// overshoots while ‖G‖ falls), and otherwise finds
+    /// takes the full step if Φ still descends at α = 1, and otherwise finds
     /// the minimiser of Φ along d (zero of s, Illinois on a sign bracket) to
     /// |s| ≤ C2·|s(0)| (strong Wolfe). This is the right globalisation for
     /// stiff contact: Φ is convex and C¹ through contact onset and the
@@ -545,11 +567,7 @@ impl World {
         eval(1.0, u_try, g_try);
         if s0 < 0.0 {
             let s1 = dot(d, g_try);
-            // Full step if Φ still descends there, or overshoots its minimum
-            // along d only slightly and ‖G‖ falls too. The curvature test
-            // alone admits A → B → A cycles across a kink of G, each step
-            // overshooting (measured: settle on hard snow, 2026-12-07).
-            if s1 <= 0.0 || (s1 <= C2 * -s0 && norm2(g_try) < norm2(g)) {
+            if s1 <= C2 * -s0 {
                 return 1.0;
             }
             // Bracket [a, b] with s(a) < 0 < s(b).
