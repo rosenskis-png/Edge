@@ -372,6 +372,9 @@ fn main() {
         if i % every == 0 {
             profile(&sl);
         }
+        if std::env::var("YAWLOG").is_ok() && i % 10 == 0 {
+            yaw_row(&sl, t);
+        }
         if let Some(f) = trace.as_mut().filter(|_| i % 10 == 0) {
             writeln!(f, "{t:.3},{:.4},{:.4}", p.0, p.1).unwrap();
         }
@@ -506,4 +509,45 @@ fn edge_radius(sl: &Sledge, i: usize) -> f64 {
     };
     let side = (-0.5 * sol[0]) * inside.0 + (-0.5 * sol[1]) * inside.1;
     (0.25 * (sol[0] * sol[0] + sol[1] * sol[1]) - sol[2]).sqrt() * side.signum()
+}
+
+/// With env YAWLOG: frame yaw rate, path rate v_n/|v|... per 20 ms, and for
+/// each ski the snow's lateral force and its moment about the mount (+ into
+/// the turn), forebody and afterbody apart.
+fn yaw_row(sl: &Sledge, t: f64) {
+    let fb = &sl.world.bodies[sl.frame];
+    let n = sl.normal;
+    let v = fb.v - n * fb.v.dot(n);
+    // Path rate: lateral acceleration is not stored, so report v/R_e and ω.
+    let w = fb.w.dot(n);
+    let mut row = format!("    yaw t {t:.3}: ω {w:+.4} rad/s, v {:.2}", v.norm());
+    let states = sl.world.states();
+    for i in 0..2 {
+        let c = sl.contact(i);
+        let sm = sl.skis[i].profile.s_mount();
+        let (qm, _) = sl.mount_pose(i);
+        let (mut f_fore, mut f_aft, mut m_fore, mut m_aft) = (0.0, 0.0, 0.0, 0.0);
+        let mut inward = Vec3::ZERO;
+        for (st, r) in c.stations().iter().zip(c.reports()) {
+            let (p, rot) = st.pose(&states[sl.skis[i].bodies[st.node]], &states[sl.skis[i].bodies[st.node + 1]]);
+            let y = rot.col(1);
+            let y = y - n * y.dot(n);
+            let y = y * (1.0 / y.norm());
+            inward = y;
+            let fl = r.force.dot(y);
+            let mz = (r.centroid - qm).cross(r.force).dot(n);
+            let _ = p;
+            if st.s > sm {
+                f_fore += fl;
+                m_fore += mz;
+            } else {
+                f_aft += fl;
+                m_aft += mz;
+            }
+        }
+        // + moment: about the slope normal toward the inside (ski y).
+        let sgn = sl.forward.cross(inward).dot(n).signum();
+        row += &format!(" | ski {i}: R_e {:.1} v/R_e {:.3}, F_lat fore {:+.0} aft {:+.0} N, M fore {:+.1} aft {:+.1} N·m", edge_radius(sl, i), v.norm() / edge_radius(sl, i), f_fore, f_aft, m_fore * sgn, m_aft * sgn);
+    }
+    println!("{row}");
 }
