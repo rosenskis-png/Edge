@@ -44,10 +44,10 @@ use super::contact::{Bristle, MAX_SWEEP, StationReport, crush_weight, slope_gate
 use super::model::{SkiModel, Station};
 use super::section::Section;
 use crate::body::{BodyId, BodyState, Wrench};
-use crate::math::{Real, Vec3};
+use crate::math::{Dual, Real, Vec3};
 use crate::snow::{Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
-use crate::snow::columns::FixedMap;
+use crate::snow::columns::{Columns, FixedMap};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColumnSettings {
@@ -91,13 +91,93 @@ struct ElemEval<T: Real> {
 }
 
 /// Sweep candidate of one column: the deepest swept point and where it is.
+#[derive(Clone, Copy, Debug)]
 struct Cand {
     b: f64,
     ring: usize,
     vert: usize,
     sigma: f64,
     tau: f64,
-    done: bool,
+}
+
+/// A triangle's sums over its columns, in f64: the pressure moments
+/// Σp, Σp·x, Σp·y and the same of the stiffness k = ∂p/∂δ with 1, x, y,
+/// x², xy, y². With δ_i = z₀ − α − β·x_i − γ·y_i on the triangle's plane,
+/// the moments' derivatives follow from the plane's alone
+/// (∂p_i = −k_i·(∂α + x_i·∂β + y_i·∂γ)), so the columns need no dual
+/// numbers and the Jacobian stays exact.
+#[derive(Default, Clone, Copy)]
+struct Moments {
+    s: [f64; 3],
+    k: [f64; 6],
+}
+
+impl Moments {
+    fn add(&mut self, p: f64, k: f64, x: f64, y: f64) {
+        self.s[0] += p;
+        self.s[1] += p * x;
+        self.s[2] += p * y;
+        self.k[0] += k;
+        self.k[1] += k * x;
+        self.k[2] += k * y;
+        self.k[3] += k * x * x;
+        self.k[4] += k * x * y;
+        self.k[5] += k * y * y;
+    }
+    /// The three pressure moments over T, from the plane's perturbations
+    /// (dual parts of α, β, γ; zero values).
+    fn lift<T: Real>(&self, da: T, db: T, dg: T) -> [T; 3] {
+        let k = &self.k;
+        [
+            T::cst(self.s[0]) - (da * k[0] + db * k[1] + dg * k[2]),
+            T::cst(self.s[1]) - (da * k[1] + db * k[3] + dg * k[4]),
+            T::cst(self.s[2]) - (da * k[2] + db * k[4] + dg * k[5]),
+        ]
+    }
+}
+
+/// Column pressure p(δ, δ_p) and its slope ∂p/∂δ.
+fn pressure_slope(pack: &Snowpack, delta: f64, dp: f64) -> (f64, f64) {
+    let p = pack.pressure(Dual::<1>::var(delta, 0), <Dual<1> as Real>::cst(dp));
+    (p.v, p.d[0])
+}
+
+/// The columns whose centres lie in the convex hull of `pts`, scanned in
+/// lines across the hull's shorter extent.
+fn hull_cells(pts: &[[f64; 2]; 4], cols: &Columns, mut f: impl FnMut(i64, i64)) {
+    let lo = |a: usize| pts.iter().fold(f64::INFINITY, |m, p| m.min(p[a]));
+    let hi = |a: usize| pts.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p[a]));
+    let o = if hi(0) - lo(0) <= hi(1) - lo(1) { 0 } else { 1 };
+    let w_ = 1 - o;
+    let (r0, r1) = cols.range(lo(o), hi(o));
+    for line in r0..=r1 {
+        let w = (line as f64 + 0.5) * cols.cell();
+        let (mut vlo, mut vhi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for p in 0..4 {
+            for q in p + 1..4 {
+                let (a, b) = (pts[p], pts[q]);
+                let (da, db) = (a[o] - w, b[o] - w);
+                if da * db > 0.0 {
+                    continue;
+                }
+                if da == db {
+                    vlo = vlo.min(a[w_].min(b[w_]));
+                    vhi = vhi.max(a[w_].max(b[w_]));
+                } else {
+                    let v = a[w_] + (b[w_] - a[w_]) * da / (da - db);
+                    vlo = vlo.min(v);
+                    vhi = vhi.max(v);
+                }
+            }
+        }
+        if vlo > vhi {
+            continue;
+        }
+        let (s0, s1) = cols.range(vlo, vhi);
+        for s in s0..=s1 {
+            if o == 0 { f(line, s) } else { f(s, line) }
+        }
+    }
 }
 
 pub struct ColumnContact {
@@ -113,6 +193,10 @@ pub struct ColumnContact {
     start: Vec<Option<Vec<Vec3>>>,
     ring_last: Vec<Option<Vec3>>,
     pending: Vec<(i64, i64, f64)>,
+    /// Per element: the step's sweep candidates and the plan boxes of the
+    /// sweeps they came from (set in `begin_step`).
+    cands: Vec<FixedMap<(i64, i64), Cand>>,
+    boxes: Vec<Vec<[f64; 4]>>,
     t: f64,
     /// Columns in contact at the last commit.
     pub last_columns: usize,
@@ -207,6 +291,8 @@ impl ColumnContact {
             start: vec![None; nr],
             ring_last: vec![None; nr],
             pending: Vec::new(),
+            cands: vec![FixedMap::default(); ne],
+            boxes: vec![Vec::new(); ne],
             t: 0.0,
             last_columns: 0,
         }
@@ -230,6 +316,8 @@ impl ColumnContact {
     pub fn reset_history(&mut self) {
         self.start.iter_mut().for_each(|s| *s = None);
         self.ring_last.iter_mut().for_each(|s| *s = None);
+        self.cands.iter_mut().for_each(|c| c.clear());
+        self.boxes.iter_mut().for_each(|b| b.clear());
     }
 
     fn elem_states(&self, e: usize, states: &[BodyState<f64>]) -> (BodyState<f64>, BodyState<f64>) {
@@ -243,7 +331,8 @@ impl ColumnContact {
         let (mut f, mut n) = (Vec3::ZERO, 0.0);
         for e in 0..self.elems.len() {
             let (a, b) = self.elem_states(e, states);
-            let ev = self.eval(e, snow, &a, &b, 0.0, None);
+            let (cands, boxes) = self.scan(e, snow, &a, &b);
+            let ev = self.eval(e, snow, &a, &b, 0.0, &cands, &boxes, None);
             f += ev.force;
             n += ev.load;
         }
@@ -255,13 +344,83 @@ impl ColumnContact {
         let mut col = Collect::default();
         for e in 0..self.elems.len() {
             let (a, b) = self.elem_states(e, states);
-            self.eval(e, snow, &a, &b, 0.0, Some(&mut col));
+            let (cands, boxes) = self.scan(e, snow, &a, &b);
+            self.eval(e, snow, &a, &b, 0.0, &cands, &boxes, Some(&mut col));
         }
         col.face
     }
 
+    /// The columns the lower creases of element `e` swept between the last
+    /// commit and the poses `a`, `b`, each with its deepest swept sinkage
+    /// and where on the sweep that was, and the plan boxes of the sweeps.
+    fn scan(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>) -> (FixedMap<(i64, i64), Cand>, Vec<[f64; 4]>) {
+        let el = &self.elems[e];
+        let mut cands: FixedMap<(i64, i64), Cand> = FixedMap::default();
+        let mut boxes = Vec::new();
+        if !self.settings.step_sweep || !el.rings.clone().all(|ri| self.start[ri].is_some()) {
+            return (cands, boxes);
+        }
+        let pack = &snow.pack;
+        let cols = &snow.columns;
+        let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
+        let slack = snow.terrain.curvature_bound();
+        let mut reader = cols.reader();
+        let nr = el.rings.len();
+        let nv = self.sections[el.rings.start].len();
+        let mut vv = Vec::with_capacity(nr * nv);
+        let mut lower = Vec::with_capacity(nr * nv);
+        for ri in el.rings.clone() {
+            let (p, r) = self.rings[ri].pose(a, b);
+            let rv = r.val();
+            let sec = &self.sections[ri];
+            for (v, n) in sec.verts.iter().zip(&sec.normals) {
+                vv.push(p + r.mul_vec(Vec3::new(0.0, v[0], v[1])));
+                lower.push(rv.m[2][1] * n[0] + rv.m[2][2] * n[1] < 0.0);
+            }
+        }
+        let vi = |r: usize, k: usize| r * nv + k;
+        for j in 0..nr - 1 {
+            let (s0, s1) = (self.start[el.rings.start + j].as_ref().unwrap(), self.start[el.rings.start + j + 1].as_ref().unwrap());
+            for k in 0..nv {
+                if !(lower[vi(j, k)] || lower[vi(j, (k + nv - 1) % nv)]) {
+                    continue;
+                }
+                let (a0, b0, a1, b1) = (s0[k], s1[k], vv[vi(j, k)], vv[vi(j + 1, k)]);
+                if (a1 - a0).norm() > MAX_SWEEP || (b1 - b0).norm() > MAX_SWEEP {
+                    continue;
+                }
+                let corners = [a0, b0, a1, b1];
+                if corners.iter().all(|q| z0(q.x, q.y) - q.z + slack * 1e-2 <= pack.elastic_limit()) {
+                    continue;
+                }
+                let pl = |q: Vec3| [q.x, q.y];
+                let pts = [pl(a0), pl(b0), pl(a1), pl(b1)];
+                let mut found = false;
+                hull_cells(&pts, cols, |ii, jj| {
+                    let (x, y) = cols.centre(ii, jj);
+                    let Some((s, t)) = invert_bilinear(pts[0], pts[1], pts[2], pts[3], x, y) else { return };
+                    let z = (1.0 - s) * (1.0 - t) * a0.z + s * (1.0 - t) * b0.z + (1.0 - s) * t * a1.z + s * t * b1.z;
+                    let bd = z0(x, y) - z;
+                    if plastic(pack, bd).0 <= reader.get(ii, jj) {
+                        return;
+                    }
+                    found = true;
+                    let ent = cands.entry((ii, jj)).or_insert(Cand { b: f64::NEG_INFINITY, ring: j, vert: k, sigma: s, tau: t });
+                    if bd > ent.b {
+                        *ent = Cand { b: bd, ring: j, vert: k, sigma: s, tau: t };
+                    }
+                });
+                if found {
+                    let f = |a: usize, mx: bool| pts.iter().fold(if mx { f64::NEG_INFINITY } else { f64::INFINITY }, |m, p| if mx { m.max(p[a]) } else { m.min(p[a]) });
+                    boxes.push([f(0, false), f(0, true), f(1, false), f(1, true)]);
+                }
+            }
+        }
+        (cands, boxes)
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn eval<T: Real>(&self, e: usize, snow: &Snow, a: &BodyState<T>, b: &BodyState<T>, h: f64, mut collect: Option<&mut Collect>) -> ElemEval<T> {
+    fn eval<T: Real>(&self, e: usize, snow: &Snow, a: &BodyState<T>, b: &BodyState<T>, h: f64, cands: &FixedMap<(i64, i64), Cand>, boxes: &[[f64; 4]], mut collect: Option<&mut Collect>) -> ElemEval<T> {
         let el = &self.elems[e];
         let pack = &snow.pack;
         let cols = &snow.columns;
@@ -274,16 +433,14 @@ impl ColumnContact {
         let mut ps = Vec::with_capacity(nr);
         let mut verts: Vec<Vec3<T>> = Vec::with_capacity(nr * nv);
         let mut jacs = Vec::with_capacity(nr);
-        let mut lower: Vec<bool> = Vec::with_capacity(nr * nv);
         let mut rvs = Vec::with_capacity(nr);
         for ri in el.rings.clone() {
             let st = &self.rings[ri];
             let (p, r) = st.pose(a, b);
             let rv = r.val();
             let sec = &self.sections[ri];
-            for (v, n) in sec.verts.iter().zip(&sec.normals) {
+            for v in &sec.verts {
                 verts.push(p + r.mul_vec(Vec3::new(T::zero(), T::cst(v[0]), T::cst(v[1]))));
-                lower.push(rv.m[2][1] * n[0] + rv.m[2][2] * n[1] < 0.0);
             }
             ps.push(p);
             rvs.push(rv);
@@ -297,53 +454,10 @@ impl ColumnContact {
         let slack = snow.terrain.curvature_bound();
         let mut reader = cols.reader();
 
-        // Sweep candidates.
-        let swept = self.settings.step_sweep && el.rings.clone().all(|ri| self.start[ri].is_some());
-        let mut cands: FixedMap<(i64, i64), Cand> = FixedMap::default();
-        if swept {
-            for j in 0..nr - 1 {
-                let (s0, s1) = (self.start[el.rings.start + j].as_ref().unwrap(), self.start[el.rings.start + j + 1].as_ref().unwrap());
-                for k in 0..nv {
-                    if !(lower[vi(j, k)] || lower[vi(j, (k + nv - 1) % nv)]) {
-                        continue;
-                    }
-                    let (a0, b0, a1, b1) = (s0[k], s1[k], vv[vi(j, k)], vv[vi(j + 1, k)]);
-                    if (a1 - a0).norm() > MAX_SWEEP || (b1 - b0).norm() > MAX_SWEEP {
-                        continue;
-                    }
-                    let corners = [a0, b0, a1, b1];
-                    if corners.iter().all(|q| z0(q.x, q.y) - q.z + slack * 1e-2 <= pack.elastic_limit()) {
-                        continue;
-                    }
-                    let (xlo, xhi) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, hh), q| (l.min(q.x), hh.max(q.x)));
-                    let (ylo, yhi) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, hh), q| (l.min(q.y), hh.max(q.y)));
-                    let (i0, i1) = cols.range(xlo, xhi);
-                    let (j0, j1) = cols.range(ylo, yhi);
-                    let pl = |q: Vec3| [q.x, q.y];
-                    for jj in j0..=j1 {
-                        for ii in i0..=i1 {
-                            let (x, y) = cols.centre(ii, jj);
-                            let Some((s, t)) = invert_bilinear(pl(a0), pl(b0), pl(a1), pl(b1), x, y) else { continue };
-                            let z = (1.0 - s) * (1.0 - t) * a0.z + s * (1.0 - t) * b0.z + (1.0 - s) * t * a1.z + s * t * b1.z;
-                            let bd = z0(x, y) - z;
-                            let (fb, _) = plastic(pack, bd);
-                            if fb <= reader.get(ii, jj) {
-                                continue;
-                            }
-                            let ent = cands.entry((ii, jj)).or_insert(Cand { b: f64::NEG_INFINITY, ring: j, vert: k, sigma: s, tau: t, done: false });
-                            if bd > ent.b {
-                                *ent = Cand { b: bd, ring: j, vert: k, sigma: s, tau: t, done: false };
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // The swept depth b at column (x, y) of a candidate, in T, with its
-        // force direction N/N_z and the weights of its two moving corners.
+        // The swept depth b at column (x, y) of a candidate, over T.
         let start = &self.start;
         let first_ring = el.rings.start;
-        let patch = |cd: &Cand, x: f64, y: f64| -> (T, Vec3<T>, f64, f64) {
+        let patch = |cd: &Cand, x: f64, y: f64| -> T {
             let (j, k, s, t) = (cd.ring, cd.vert, cd.sigma, cd.tau);
             let a0 = Vec3::<T>::cst(start[first_ring + j].as_ref().unwrap()[k]);
             let b0 = Vec3::<T>::cst(start[first_ring + j + 1].as_ref().unwrap()[k]);
@@ -356,7 +470,7 @@ impl ColumnContact {
             // Height over (x, y), first-order exact: back along the tangent
             // plane from where the parameter point moved.
             let z = p.z + dir.x * (p.x - x) + dir.y * (p.y - y);
-            (T::cst(z0(x, y)) - z, dir, (1.0 - s) * t, s * t)
+            T::cst(z0(x, y)) - z
         };
 
         let mut force = Vec3::<T>::zero();
@@ -366,11 +480,15 @@ impl ColumnContact {
         let mut max_sink: f64 = 0.0;
         // Crushing friction: travel since the last commit.
         let travel = |r: usize| -> Option<Vec3<T>> { self.ring_last[first_ring + r].filter(|q0| (ps[r].val() - *q0).norm() <= MAX_SWEEP).map(|q0| ps[r] - Vec3::cst(q0)) };
+        // Swept columns of the current triangle: (i, j, x, y, z₀, δ_p, candidate).
+        let mut swept: Vec<(i64, i64, f64, f64, f64, f64, Option<Cand>)> = Vec::new();
+        let all_dual = std::env::var("COL_ALL_DUAL").is_ok();
         for j in 0..nr - 1 {
             let tr = match (travel(j), travel(j + 1)) {
                 (Some(x), Some(y)) => Some((x + y) * T::cst(0.5)),
                 _ => None,
             };
+            let tr_v = tr.map(|t| t.val());
             for k in 0..nv {
                 let k1 = (k + 1) % nv;
                 let quad = [vi(j, k), vi(j, k1), vi(j + 1, k1), vi(j + 1, k)];
@@ -420,8 +538,67 @@ impl ColumnContact {
                     if i0 > i1 || j0 > j1 {
                         continue;
                     }
-                    // Plane and barycentric coefficients in T, about q0.
+                    // The plane z = al + be·x + ga·y (x, y about q0), f64.
                     let (o_x, o_y) = (q[0].x, q[0].y);
+                    let dv_ = nval * (1.0 / nval.z);
+                    let (al, be, ga) = (q[0].z, -dv_.x, -dv_.y);
+                    let plan = [[q[0].x, q[0].y], [q[1].x, q[1].y], [q[2].x, q[2].y]];
+                    // Crushing friction on this face: decide in f64.
+                    let mut crush = false;
+                    if let Some(d3) = tr_v {
+                        let t_ = vv[vi(j + 1, k)] - vv[vi(j, k)];
+                        let th = (t_.x * t_.x + t_.y * t_.y).sqrt();
+                        if th > 0.0 {
+                            let ch = Vec3::new(-t_.y / th, t_.x / th, 0.0);
+                            let kc = crush_weight(ch.dot(d3)) * (ch.dot(d3).signum() * pack.mu_crush);
+                            let nh = nval * (1.0 / nl);
+                            crush = kc != 0.0 && -nh.z > 1e-9 && slope_gate((nh.x * ch.x + nh.y * ch.y) / (-nh.z) * kc.signum()) != 0.0;
+                        }
+                    }
+                    let check_sweep = !cands.is_empty() && boxes.iter().any(|bx| bx[0] <= xhi && bx[1] >= xlo && bx[2] <= yhi && bx[3] >= ylo);
+                    let (mut mo, mut mc) = (Moments::default(), Moments::default());
+                    swept.clear();
+                    for jj in j0..=j1 {
+                        for ii in i0..=i1 {
+                            let (x, y) = cols.centre(ii, jj);
+                            if !inside_cw(&plan, x, y) {
+                                continue;
+                            }
+                            let (xr, yr) = (x - o_x, y - o_y);
+                            let zg = z0(x, y);
+                            let m = reader.get(ii, jj);
+                            if check_sweep {
+                                if let Some(cd) = cands.get(&(ii, jj)) {
+                                    swept.push((ii, jj, x, y, zg, m, Some(*cd)));
+                                    continue;
+                                }
+                            }
+                            if all_dual {
+                                swept.push((ii, jj, x, y, zg, m, None));
+                                continue;
+                            }
+                            let dv = zg - (al + be * xr + ga * yr);
+                            if dv <= m {
+                                continue;
+                            }
+                            let (p, kp) = pressure_slope(pack, dv, m);
+                            mo.add(p, kp, xr, yr);
+                            if crush && p > 0.0 {
+                                let band = pack.crossing(m) - m;
+                                let (chi, dchi) = if band <= 0.0 || dv >= m + band { (1.0, 0.0) } else { ((dv - m) / band, 1.0 / band) };
+                                mc.add(chi * p, chi * kp + dchi * p, xr, yr);
+                            }
+                            if let Some(col) = collect.as_deref_mut() {
+                                col.raises.push((ii, jj, plastic(pack, dv).0));
+                            }
+                            ncols += 1;
+                            max_sink = max_sink.max(dv);
+                        }
+                    }
+                    if mo.s[0] == 0.0 && swept.is_empty() {
+                        continue;
+                    }
+                    // Over T: plane, barycentric coefficients, force direction.
                     let qt = [verts[t3[0]], verts[t3[1]], verts[t3[2]]];
                     let u: [(T, T); 3] = qt.map(|p| (p.x - o_x, p.y - o_y));
                     let nt = (qt[1] - qt[0]).cross(qt[2] - qt[0]);
@@ -438,83 +615,60 @@ impl ColumnContact {
                     let c2_ = (u[1].0 - u[0].0) * inv;
                     let a2 = -(u[0].0 * b2 + u[0].1 * c2_);
                     let lam = [(T::cst(1.0) - a1 - a2, -b1 - b2, -c1 - c2_), (a1, b1, c1), (a2, b2, c2_)];
-                    let plan = [[q[0].x, q[0].y], [q[1].x, q[1].y], [q[2].x, q[2].y]];
-                    let (al, be, ga) = (alpha.val(), beta.val(), gamma.val());
-                    // Crushing friction on this face.
-                    let nhat = nt * (T::cst(1.0) / nt.norm());
-                    let (mut kc, mut gate, mut c_hat) = (T::zero(), T::zero(), Vec3::<T>::zero());
-                    if let Some(d3) = &tr {
-                        let t_ = verts[vi(j + 1, k)] - verts[vi(j, k)];
-                        let th = (t_.x.sq() + t_.y.sq()).sqrt();
-                        if th.val() > 0.0 {
-                            c_hat = Vec3::new(-t_.y / th, t_.x / th, T::zero());
-                            let du = c_hat.dot(*d3);
-                            kc = crush_weight(du) * (du.val().signum() * pack.mu_crush);
-                            if kc.val() != 0.0 && -nhat.z.val() > 1e-9 {
-                                gate = slope_gate((nhat.x * c_hat.x + nhat.y * c_hat.y) / (-nhat.z) * kc.val().signum());
+                    let pert = |v: T| v - T::cst(v.val());
+                    let (da, db, dg) = (pert(alpha), pert(beta), pert(gamma));
+                    let [mut s0, mut sx, mut sy] = mo.lift(da, db, dg);
+                    let [mut k0, mut kx, mut ky] = if crush { mc.lift(da, db, dg) } else { [T::zero(), T::zero(), T::zero()] };
+                    for &(ii, jj, x, y, zg, m, ref cd) in &swept {
+                        let (xr, yr) = (x - o_x, y - o_y);
+                        let delta = T::cst(zg) - (alpha + beta * xr + gamma * yr);
+                        let bt = cd.as_ref().map(|cd| patch(cd, x, y));
+                        let pd = if let Some(bt) = bt.filter(|bt| bt.val() > delta.val()) {
+                            // Swept deeper than the face lies now: reload
+                            // elastically from F(b) (no re-crush by a
+                            // trailing face).
+                            if let Some(col) = collect.as_deref_mut() {
+                                col.raises.push((ii, jj, plastic(pack, bt.val()).0));
                             }
-                        }
-                    }
-                    let crush = gate.val() != 0.0;
-                    let (mut s0, mut sx, mut sy) = (T::zero(), T::zero(), T::zero());
-                    let (mut k0, mut kx, mut ky) = (T::zero(), T::zero(), T::zero());
-                    for jj in j0..=j1 {
-                        for ii in i0..=i1 {
-                            let (x, y) = cols.centre(ii, jj);
-                            if !inside_cw(&plan, x, y) {
+                            (pack.virgin(bt) - (bt - delta) * pack.ke).max_r(T::zero())
+                        } else {
+                            if delta.val() <= m {
                                 continue;
                             }
-                            let (xr, yr) = (x - o_x, y - o_y);
-                            let zg = z0(x, y);
-                            let dv = zg - (al + be * xr + ga * yr);
-                            let m = reader.get(ii, jj);
-                            let cand = if cands.is_empty() { None } else { cands.get_mut(&(ii, jj)) };
-                            let dt_ = || T::cst(zg) - (alpha + beta * xr + gamma * yr);
-                            let pd = match cand {
-                                Some(cd) if cd.b > dv => {
-                                    // Swept deeper than the face lies now:
-                                    // reload elastically from F(b) (no
-                                    // re-crush by a trailing face).
-                                    cd.done = true;
-                                    let (bt, _, _, _) = patch(cd, x, y);
-                                    let delta = dt_();
-                                    if let Some(col) = collect.as_deref_mut() {
-                                        col.raises.push((ii, jj, plastic(pack, cd.b).0));
-                                    }
-                                    (pack.virgin(bt) - (bt - delta) * pack.ke).max_r(T::zero())
-                                }
-                                other => {
-                                    if let Some(cd) = other {
-                                        cd.done = true;
-                                    }
-                                    if dv <= m {
-                                        continue;
-                                    }
-                                    let delta = dt_();
-                                    let pr = pack.pressure(delta, T::cst(m));
-                                    if crush && pr.val() > 0.0 {
-                                        let band = pack.crossing(m) - m;
-                                        let chi = if band <= 0.0 || dv >= m + band { T::cst(1.0) } else { (delta - m) / band };
-                                        let w = chi * pr;
-                                        k0 += w;
-                                        kx += w * xr;
-                                        ky += w * yr;
-                                    }
-                                    if let Some(col) = collect.as_deref_mut() {
-                                        col.raises.push((ii, jj, plastic(pack, dv).0));
-                                    }
-                                    pr
-                                }
-                            };
-                            ncols += 1;
-                            max_sink = max_sink.max(dv);
-                            s0 += pd;
-                            sx += pd * xr;
-                            sy += pd * yr;
-                        }
+                            let pr = pack.pressure(delta, T::cst(m));
+                            if crush && pr.val() > 0.0 {
+                                let band = pack.crossing(m) - m;
+                                let chi = if band <= 0.0 || delta.val() >= m + band { T::cst(1.0) } else { (delta - m) / band };
+                                let w = chi * pr;
+                                k0 += w;
+                                kx += w * xr;
+                                ky += w * yr;
+                            }
+                            if let Some(col) = collect.as_deref_mut() {
+                                col.raises.push((ii, jj, plastic(pack, delta.val()).0));
+                            }
+                            pr
+                        };
+                        ncols += 1;
+                        max_sink = max_sink.max(delta.val());
+                        s0 += pd;
+                        sx += pd * xr;
+                        sy += pd * yr;
                     }
                     if s0.val() == 0.0 && k0.val() == 0.0 {
                         continue;
+                    }
+                    // Crushing friction over T.
+                    let (mut kc, mut gate, mut c_hat) = (T::zero(), T::zero(), Vec3::<T>::zero());
+                    if crush {
+                        let d3 = tr.expect("travel");
+                        let nhat = nt * (T::cst(1.0) / nt.norm());
+                        let t_ = verts[vi(j + 1, k)] - verts[vi(j, k)];
+                        let th = (t_.x.sq() + t_.y.sq()).sqrt();
+                        c_hat = Vec3::new(-t_.y / th, t_.x / th, T::zero());
+                        let du = c_hat.dot(d3);
+                        kc = crush_weight(du) * (du.val().signum() * pack.mu_crush);
+                        gate = slope_gate((nhat.x * c_hat.x + nhat.y * c_hat.y) / (-nhat.z) * kc.val().signum());
                     }
                     let fdir = dir * T::cst(c2);
                     for (m, &(la, lb, lc)) in lam.iter().enumerate() {
@@ -539,14 +693,6 @@ impl ColumnContact {
                         let zbar = alpha * s0 + beta * sx + gamma * sy;
                         first += Vec3::new(sx + s0 * o_x, sy + s0 * o_y, zbar) * area;
                     }
-                }
-            }
-        }
-        // Columns swept but no longer under a face in contact: memory only.
-        if let Some(col) = collect.as_deref_mut() {
-            for (&(ii, jj), cd) in cands.iter() {
-                if !cd.done {
-                    col.raises.push((ii, jj, plastic(pack, cd.b).0));
                 }
             }
         }
@@ -586,12 +732,19 @@ impl ColumnContact {
         if load.val() > 0.0 {
             centroid = first * (T::cst(1.0) / load);
             let nb = if force.val().norm() > 0.0 { force.normalized() } else { Vec3::new(T::zero(), T::zero(), T::cst(1.0)) };
-            let (xa, xb) = (av.x, bv.x);
-            let ab = xb - xa;
-            let w = ((centroid.val() - xa).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
+            // Share of node b, linear along the chord (clamped).
+            let ab = b.x - a.x;
+            let w = (centroid - a.x).dot(ab) / ab.dot(ab);
+            let w = if w.val() < 0.0 {
+                T::zero()
+            } else if w.val() > 1.0 {
+                T::cst(1.0)
+            } else {
+                w
+            };
             let va = a.v + a.w.cross(centroid - a.x);
             let vb = b.v + b.w.cross(centroid - b.x);
-            let vc = va * T::cst(1.0 - w) + vb * T::cst(w);
+            let vc = va * (T::cst(1.0) - w) + vb * w;
             let br = &self.bristles[e];
             let z0b = Vec3::<T>::cst(br.z);
             let tang = |v: Vec3<T>| v - nb * nb.dot(v);
@@ -601,7 +754,7 @@ impl ColumnContact {
             let zn = z_trial.norm();
             let z = if zn.val() > lim { z_trial * (T::cst(lim) / zn) } else { z_trial };
             friction = z * (-load / pack.z_ref);
-            let (fa, fb) = (friction * T::cst(1.0 - w), friction * T::cst(w));
+            let (fa, fb) = (friction * (T::cst(1.0) - w), friction * w);
             out[0].f += fa;
             out[0].t += (centroid - a.x).cross(fa);
             out[1].f += fb;
@@ -615,7 +768,7 @@ impl ColumnContact {
     }
 
     fn term<T: Real>(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
-        let ev = self.eval(i, ctx.snow, &s[0], &s[1], ctx.h, None);
+        let ev = self.eval(i, ctx.snow, &s[0], &s[1], ctx.h, &self.cands[i], &self.boxes[i], None);
         out[0] = ev.out[0];
         out[1] = ev.out[1];
     }
@@ -644,12 +797,24 @@ impl ForceSystem for ColumnContact {
         let n = self.elems[i].node;
         TermBodies::two(self.nodes[n], self.nodes[n + 1])
     }
+    fn begin_step(&mut self, ctx: &EvalCtx, guess: &[BodyState<f64>]) {
+        for e in 0..self.elems.len() {
+            let (a, b) = self.elem_states(e, guess);
+            let (c, bx) = self.scan(e, ctx.snow, &a, &b);
+            self.cands[e] = c;
+            self.boxes[e] = bx;
+        }
+    }
     fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
         let pack = ctx.snow.pack.clone();
         let mut col = Collect::default();
         for e in 0..self.elems.len() {
             let (a, b) = self.elem_states(e, states);
-            let ev = self.eval(e, ctx.snow, &a, &b, ctx.h, Some(&mut col));
+            let (cands, boxes) = self.scan(e, ctx.snow, &a, &b);
+            let ev = self.eval(e, ctx.snow, &a, &b, ctx.h, &cands, &boxes, Some(&mut col));
+            // Every column swept this step keeps its swept depth, in
+            // contact now or not.
+            col.raises.extend(cands.iter().map(|(&(ii, jj), cd)| (ii, jj, plastic(&pack, cd.b).0)));
             let br = &mut self.bristles[e];
             if ev.load <= 0.0 {
                 *br = Bristle::default();

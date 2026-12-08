@@ -50,6 +50,7 @@ fn main() {
     }
     let s = at(0.9e-3, depth);
     let ctx = EvalCtx { t: 0.0, h: 1e-3, snow: &snow };
+    c.begin_step(&ctx, &s);
     let mut worst: f64 = 0.0;
     for i in 0..c.term_count() {
         let ids = c.term_bodies(i);
