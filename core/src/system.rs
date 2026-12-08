@@ -48,7 +48,7 @@ impl TermBodies {
     }
 }
 
-pub trait ForceSystem: Any {
+pub trait ForceSystem: Any + Send + Sync {
     fn name(&self) -> &str;
     fn term_count(&self) -> usize;
     fn term_bodies(&self, i: usize) -> TermBodies;

@@ -631,24 +631,28 @@ impl World {
             let lin = Vec3::new(u[k][0], u[k][1], u[k][2]) * b.mass - p.ph - self.gravity * (b.mass * gh);
             g[k] = [lin.x, lin.y, lin.z, l.x - p.lh.x, l.y - p.lh.y, l.z - p.lh.z];
         }
-        let mut out = [Wrench::<f64>::zero(); 3];
-        for s in &self.systems {
-            for i in 0..s.term_count() {
-                let tb = s.term_bodies(i);
-                let ids = tb.as_slice();
-                let n = ids.len();
-                let mut st = [states[ids[0]]; 3];
-                for (j, &b) in ids.iter().enumerate() {
-                    st[j] = states[b];
-                }
-                s.eval_f64(i, ctx, &st[..n], &mut out[..n]);
-                for (j, &b) in ids.iter().enumerate() {
-                    if let Some(v) = topo.var_of_body[b] {
-                        let w = &out[j];
-                        let c = [w.f.x, w.f.y, w.f.z, w.t.x, w.t.y, w.t.z];
-                        for r in 0..6 {
-                            g[v][r] -= gh * c[r];
-                        }
+        let terms = term_list(&self.systems);
+        let outs = par_map(terms.len(), |t| {
+            let (si, i) = terms[t];
+            let s = &self.systems[si];
+            let tb = s.term_bodies(i);
+            let ids = tb.as_slice();
+            let n = ids.len();
+            let mut st = [states[ids[0]]; 3];
+            for (j, &b) in ids.iter().enumerate() {
+                st[j] = states[b];
+            }
+            let mut out = [Wrench::<f64>::zero(); 3];
+            s.eval_f64(i, ctx, &st[..n], &mut out[..n]);
+            (tb, out)
+        });
+        for (tb, out) in &outs {
+            for (j, &b) in tb.as_slice().iter().enumerate() {
+                if let Some(v) = topo.var_of_body[b] {
+                    let w = &out[j];
+                    let c = [w.f.x, w.f.y, w.f.z, w.t.x, w.t.y, w.t.z];
+                    for r in 0..6 {
+                        g[v][r] -= gh * c[r];
                     }
                 }
             }
@@ -779,6 +783,53 @@ fn seed<const N: usize>(s: &BodyState<f64>, slot: Option<usize>, ax: f64, av: f6
 
 /// Adds `scale`·W to `g` and `scale`·∂W/∂u to the matrix for every term.
 #[allow(clippy::too_many_arguments)]
+/// Every (system, term) pair, in assembly order.
+fn term_list(systems: &[Box<dyn ForceSystem>]) -> Vec<(usize, usize)> {
+    systems.iter().enumerate().flat_map(|(si, s)| (0..s.term_count()).map(move |i| (si, i))).collect()
+}
+
+/// Worker threads for term evaluation: EDGE_THREADS, else the machine's
+/// parallelism (at most 16). Terms are evaluated independently and summed
+/// in a fixed order, so results do not depend on it.
+fn threads() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("EDGE_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(16)))
+            .max(1)
+    })
+}
+
+/// f(0), …, f(n − 1), computed on up to [`threads`] threads (term t on
+/// thread t mod k: neighbouring terms cost alike, so this balances).
+fn par_map<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    let k = threads().min(n);
+    if k <= 1 {
+        return (0..n).map(f).collect();
+    }
+    let f = &f;
+    let mut parts: Vec<Vec<R>> = std::thread::scope(|sc| {
+        let handles: Vec<_> = (1..k).map(|w| sc.spawn(move || (w..n).step_by(k).map(f).collect::<Vec<R>>())).collect();
+        let mut parts = vec![(0..n).step_by(k).map(f).collect::<Vec<R>>()];
+        parts.extend(handles.into_iter().map(|h| h.join().expect("term worker")));
+        parts
+    });
+    let mut iters: Vec<_> = parts.iter_mut().map(|p| std::mem::take(p).into_iter()).collect();
+    (0..n).map(|t| iters[t % k].next().expect("term output")).collect()
+}
+
+/// One term's wrenches on its bodies: values and derivatives (body a,
+/// component r, slot 6·b + c for body b's coordinate c).
+struct TermOut {
+    k: usize,
+    slots: [Option<usize>; 3],
+    val: [[f64; 6]; 3],
+    der: [[[f64; 18]; 6]; 3],
+}
+
+#[allow(clippy::too_many_arguments)]
 fn assemble_forces(
     systems: &[Box<dyn ForceSystem>],
     topo: &Topology,
@@ -790,31 +841,48 @@ fn assemble_forces(
     g: &mut [Vec6],
     mut mat: Option<&mut BlockMatrix>,
 ) {
-    for s in systems {
-        for i in 0..s.term_count() {
-            let tb = s.term_bodies(i);
-            let ids = tb.as_slice();
-            match ids.len() {
-                1 => accumulate::<6>(ids, topo, states, ax, av, scale, g, mat.as_deref_mut(), |st, out| s.eval_d6(i, ctx, st, out)),
-                2 => accumulate::<12>(ids, topo, states, ax, av, scale, g, mat.as_deref_mut(), |st, out| s.eval_d12(i, ctx, st, out)),
-                _ => accumulate::<18>(ids, topo, states, ax, av, scale, g, mat.as_deref_mut(), |st, out| s.eval_d18(i, ctx, st, out)),
+    let terms = term_list(systems);
+    let outs = par_map(terms.len(), |t| {
+        let (si, i) = terms[t];
+        let s = &systems[si];
+        let tb = s.term_bodies(i);
+        let ids = tb.as_slice();
+        match ids.len() {
+            1 => eval_term::<6>(ids, topo, states, ax, av, |st, out| s.eval_d6(i, ctx, st, out)),
+            2 => eval_term::<12>(ids, topo, states, ax, av, |st, out| s.eval_d12(i, ctx, st, out)),
+            _ => eval_term::<18>(ids, topo, states, ax, av, |st, out| s.eval_d18(i, ctx, st, out)),
+        }
+    });
+    for o in &outs {
+        for a in 0..o.k {
+            let Some(va) = o.slots[a] else { continue };
+            for r in 0..6 {
+                g[va][r] += scale * o.val[a][r];
+            }
+            if let Some(m) = mat.as_deref_mut() {
+                for bj in 0..o.k {
+                    let Some(vb) = o.slots[bj] else { continue };
+                    let mut blk = Mat6::ZERO;
+                    for r in 0..6 {
+                        for c in 0..6 {
+                            blk.m[r][c] = scale * o.der[a][r][6 * bj + c];
+                        }
+                    }
+                    m.add(&topo.pattern, va, vb, &blk);
+                }
             }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn accumulate<const N: usize>(
+fn eval_term<const N: usize>(
     ids: &[BodyId],
     topo: &Topology,
     states: &[BodyState<f64>],
     ax: f64,
     av: f64,
-    scale: f64,
-    g: &mut [Vec6],
-    mat: Option<&mut BlockMatrix>,
     eval: impl Fn(&[BodyState<Dual<N>>], &mut [Wrench<Dual<N>>]),
-) {
+) -> TermOut {
     let k = ids.len();
     let mut st = [BodyState::<Dual<N>>::cst(&states[ids[0]]); 3];
     let mut slots: [Option<usize>; 3] = [None; 3];
@@ -824,25 +892,14 @@ fn accumulate<const N: usize>(
     }
     let mut out = [Wrench::<Dual<N>>::zero(); 3];
     eval(&st[..k], &mut out[..k]);
-    let mut mat = mat;
+    let mut o = TermOut { k, slots, val: [[0.0; 6]; 3], der: [[[0.0; 18]; 6]; 3] };
     for a in 0..k {
-        let Some(va) = slots[a] else { continue };
         let w = &out[a];
         let comps = [w.f.x, w.f.y, w.f.z, w.t.x, w.t.y, w.t.z];
         for r in 0..6 {
-            g[va][r] += scale * comps[r].val();
-        }
-        if let Some(m) = mat.as_deref_mut() {
-            for bj in 0..k {
-                let Some(vb) = slots[bj] else { continue };
-                let mut blk = Mat6::ZERO;
-                for r in 0..6 {
-                    for c in 0..6 {
-                        blk.m[r][c] = scale * comps[r].d[6 * bj + c];
-                    }
-                }
-                m.add(&topo.pattern, va, vb, &blk);
-            }
+            o.val[a][r] = comps[r].val();
+            o.der[a][r][..N].copy_from_slice(&comps[r].d);
         }
     }
+    o
 }

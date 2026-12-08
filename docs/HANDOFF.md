@@ -83,10 +83,19 @@ Read first:
   - μ_s, z_ref.
   - All rig constants.
   - Ski torsion modulus and loss factors.
-- **Performance:** one ski on fresh snow is ~13× slower than real time at h = 0.5 ms (6.5 ms/step). On a track full of facets it is far slower: the sledge (two skis, ~10⁴ facets, h = 2 ms) takes 0.4–1.8 s per step, so a 10 s run takes 1–2 h.
-  - Facet evaluation was made 1.8× faster with identical results: exact pruning of dominated lines, a hash map for cells, reused buffers.
-  - Profile now: the cost is spread over `plan`/breakpoints, sorting the sub-interval list (~20 %) and the imprint.
-  - Next: walk the envelope kinetically instead of pairwise intersection; reuse the plan across Newton iterations of one step; do AD in the station's 6 coordinates and chain through J.
+- **Performance:** one ski on fresh snow is ~13× slower than real time at h = 0.5 ms (6.5 ms/step).
+  - Sledge (two skis, 1–3·10⁴ facets, h = 1 ms), GS, first 100 run steps: 1386 ms/step on 2026-12-08 before these changes; 366 ms/step on one thread now, 244 on two. Settle: 254 → 46 s.
+  - Results are bit-identical on the cornering bench and the sledge settle: plan cache per pose, imprint bucketing, envelope walk, hashed tiles, tan(slope) kept, δ_p looked up once per breakpoint window, parallel terms.
+  - The strip-end fix (0007, 2026-12-08 b) is the one change to results.
+  - Terms (contact stations, rods, joints) are evaluated on `EDGE_THREADS` threads (default: all cores, at most 16) and summed in a fixed order, so results do not depend on the thread count. Set `EDGE_THREADS=1` per job when running several jobs at once.
+  - Profile now: breakpoints ~35 %, plane lookups ~20 %, add_facet ~9 % (sample grid), terms 6 %. Serial at commit: the imprint (stations share cells, so it stays in order).
+  - Next if needed: an exact pre-filter for the envelope walk's crossing search; split the imprint into a parallel geometry phase and an ordered apply; loosening the Newton tolerance (≈15 % fewer iterations) would be a decision-0001 change, not an optimization.
+- **Solver stalls at contact-force discontinuities.**
+  - Newton stalls on some steps (descent probe ≪ 0 at ε = 10⁻⁸; the jump report points at a contact station), and the half-step retry usually rescues them.
+  - CA settle: 11 rescues with the old strip ends, 1 with the fixed ones.
+  - At μ_k 0.088 the CA settle still failed at step 26 of a chunk. Nudging μ_k by 10⁻⁶ relative passes, so this is chance along the trajectory, not a regime.
+  - Suspect: δ_p may jump at a strip's fixed end (the fixed vertex is the current section shifted back, rotation ignored). The jump term then switches faces with a different slope factor (1/dn) as that line crosses a section vertex.
+  - Possible remedy: pass the strip's plane through the memory's δ_p at the fixed end at w0, so there is no jump to first order. A model change: re-run the gradient and Jacobian checks and the gates.
 - **Large worlds:** the Newton tolerance floor is 64 ulps of position per step, so it grows with distance from the origin (10⁻⁹ m/s at 1 km). Positions must be kept local (origin rebasing or per-region frames) before the terrain milestone.
 - **Energy accounting:** the rig's energy total omits the friction bristle's stored energy, so with friction it can rise by ~10⁻⁵ J in a step. Frictionless it never rises.
 - **`World::solve_static` has no friction** (the bristle advances with the step's velocity). Static checks run dynamically.
@@ -97,3 +106,4 @@ Read first:
 - `settle` (env SNOW, NOFRIC, DUR; arg h): drop the rig, report force, sinkage, energy rise, wall time.
 - `lateral_shear` (args e_mm, edge_deg): Mössner's shear test across memory cell sizes.
 - `touchdown`, `rigcheck`, `jaccheck`: earlier rig and Jacobian checks.
+- `sledge_turn` env NTRACE=k prints the Newton iterates of every k-th step; NEWTON_TRACE and RETRY_LOG trace failed and retried steps.
