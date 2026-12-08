@@ -4,9 +4,11 @@
 //! the turn it makes on a planar slope is the skis' and the snow's alone.
 //!
 //! The frame is one rigid body; each ski hangs from it by the toe and heel
-//! binding joints of [`crate::rig`] (the paper's spherical boot-sole joints
-//! plus toe bracket and heel slide amount to the same stiff attachment with
-//! a heel free along the ski). Both skis are placed edged on the slope
+//! binding joints of [`crate::rig`], with the heel free along the ski (the
+//! paper's heel slide) and, at both, the pitch free (their spherical
+//! boot-sole joints, [`SledgeSpec::pitch_kr`]): the ski bends under the
+//! boot. Clamped there instead, a GS ski on their hard snow keeps its
+//! centre off the snow and turns at ~44 m, not the measured ~25 m. Both skis are placed edged on the slope
 //! before the frame is fixed to them, so the frame's legs have whatever
 //! lengths that takes. Air drag acts at the frame's centre of mass.
 //!
@@ -22,8 +24,12 @@ use edge_core::snow::{Snow, Snowpack, Terrain};
 use edge_core::system::{EvalCtx, ForceSystem, TermBodies};
 use edge_core::world::{SystemId, World};
 
-/// Half-step retries allowed per step ([`World::step_retry`]): down to h/8.
-pub const RETRY_DEPTH: u32 = 3;
+/// Half-step retries allowed per step ([`World::step_retry`]): down to h/32.
+/// The steps that fail are the step sweep's (0003 e): its bridges switch
+/// as the swept hull changes topology, and its crush flux also loads the
+/// friction. At h/32 the across travel per step falls under SWEEP_RAMP,
+/// where the sweep blends out.
+pub const RETRY_DEPTH: u32 = 5;
 
 /// Quadratic air drag F = −½ρC_dA|v|v at a body's centre of mass.
 #[derive(Clone, Debug)]
@@ -109,6 +115,11 @@ pub struct SledgeSpec {
     pub com_lateral: f64,
     /// ½ρC_dA (kg/m).
     pub drag: f64,
+    /// Rotational stiffness of each binding joint about the ski's lateral
+    /// axis (N·m/rad). Their model joins boot sole and binding with
+    /// spherical joints (Mössner et al. 2014), so 0: the ski bends freely
+    /// between toe and heel. [`BINDING_KR`] clamps it straight there.
+    pub pitch_kr: f64,
     pub h: f64,
     pub disc: Discretization,
     pub contact: ContactSettings,
@@ -180,7 +191,9 @@ impl Sledge {
         let states = world.states();
         let kb = |kx: f64| [kx, BINDING_K, BINDING_K, BINDING_KR, BINDING_KR, BINDING_KR];
         let cb = |k: [f64; 6]| k.map(|x| x * BINDING_BETA);
-        let (toe_k, heel_k) = (kb(BINDING_K), kb(HEEL_K_LONG));
+        let (mut toe_k, mut heel_k) = (kb(BINDING_K), kb(HEEL_K_LONG));
+        toe_k[4] = spec.pitch_kr;
+        heel_k[4] = spec.pitch_kr;
         let mut binding = Vec::new();
         for ski in &skis {
             let (toe, heel) = (ski.toe.expect("binding"), ski.heel.expect("binding"));

@@ -12,10 +12,11 @@
 //!
 //! Usage: sledge_turn gs|ca
 //! Env: H (ms, default 1), HV (N/mm³, overrides Table 1), MU_K (bristle
-//! μ_k), MU_CRUSH, STANCE, COM_H (m), COM_LAT (fraction), T_MAX (s),
-//! TRACE (path CSV to this file).
+//! μ_k), MU_CRUSH, STANCE, COM_H (m), COM_LAT (fraction), PITCH_KR
+//! (binding pitch stiffness, N·m/rad), T_MAX (s), TRACE (path CSV to this
+//! file), PROFILE (station loads), STEPLOG, RETRY_LOG.
 use edge_bench::sledge::{RETRY_DEPTH, Sledge, SledgeSpec};
-use edge_core::math::Vec3;
+use edge_core::math::{Vec3, det};
 use edge_core::ski::{ContactSettings, Discretization, EdgeTune, Plate, SkiDesign, SkiProfile, base};
 use edge_core::snow::Snowpack;
 use std::io::Write;
@@ -181,6 +182,12 @@ fn env(k: &str) -> Option<f64> {
     std::env::var(k).ok().and_then(|s| s.parse().ok())
 }
 
+/// Distance between two points (m).
+fn dist(p: (f64, f64), q: (f64, f64)) -> f64 {
+    let (dx, dy) = (p.0 - q.0, p.1 - q.1);
+    (dx * dx + dy * dy).sqrt()
+}
+
 /// Distance from p to the polyline.
 fn dist_to_path(p: (f64, f64), path: &[(f64, f64)]) -> f64 {
     path.windows(2)
@@ -189,14 +196,14 @@ fn dist_to_path(p: (f64, f64), path: &[(f64, f64)]) -> f64 {
             let (dx, dy) = (b.0 - a.0, b.1 - a.1);
             let l2 = dx * dx + dy * dy;
             let t = if l2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
-            ((p.0 - a.0 - t * dx).powi(2) + (p.1 - a.1 - t * dy).powi(2)).sqrt()
+            dist((p.0 - a.0 - t * dx, p.1 - a.1 - t * dy), (0.0, 0.0))
         })
         .fold(f64::INFINITY, f64::min)
 }
 
 /// Radius of the circle through three points (m).
 fn radius3(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
-    let d = |p: (f64, f64), q: (f64, f64)| ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
+    let d = dist;
     let area2 = ((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)).abs();
     d(a, b) * d(b, c) * d(c, a) / (2.0 * area2)
 }
@@ -228,6 +235,7 @@ fn main() {
         com_height: env("COM_H").unwrap_or(0.40),
         com_lateral: env("COM_LAT").unwrap_or(0.5),
         drag: 0.5 * 1.064 * 0.7 * 0.187,
+        pitch_kr: env("PITCH_KR").unwrap_or(0.0),
         h,
         disc: Discretization::default(),
         contact: ContactSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ..ContactSettings::default() },
@@ -237,7 +245,7 @@ fn main() {
     println!(
         "sledge turn {which}: sidecut radius {:.1} m (pure carve r·cos35 = {:.1} m), H {hv:.3} N/mm³ (Table 1 {:.3} ± {:.3}), μ_k {}, μ_c {}, h {} ms",
         prof.sidecut_radius(),
-        prof.sidecut_radius() * 35f64.to_radians().cos(),
+        prof.sidecut_radius() * det::cos(35f64.to_radians()),
         r.hv.0,
         r.hv.1,
         sl.world.snow.pack.mu_kinetic,
@@ -274,12 +282,13 @@ fn main() {
     }
     let load = |sl: &Sledge, k: usize| sl.contact(k).reports().iter().map(|s| s.load).sum::<f64>();
     println!("  settle: {settle_retries} steps retried in half steps");
-    println!("  settled in {:.0} s wall: N_out {:.0} N, N_in {:.0} N (weight {:.0} N), facets {}", wall.elapsed().as_secs_f64(), load(&sl, 0), load(&sl, 1), 76.2 * 9.81 * 13f64.to_radians().cos(), sl.world.snow.memory.facet_count());
+    println!("  settled in {:.0} s wall: N_out {:.0} N, N_in {:.0} N (weight {:.0} N), facets {}", wall.elapsed().as_secs_f64(), load(&sl, 0), load(&sl, 1), 76.2 * 9.81 * det::cos(13f64.to_radians()), sl.world.snow.memory.facet_count());
     {
         let v = sl.world.bodies[sl.frame].v;
         let lat = sl.normal.cross(sl.forward);
         println!("  frame velocity after settle (mm/s): along {:+.2}, left {:+.2}, normal {:+.2}", v.dot(sl.forward) * 1e3, v.dot(lat) * 1e3, v.dot(sl.normal) * 1e3);
     }
+    profile(&sl);
     if env("SETTLE_ONLY").is_some() {
         return;
     }
@@ -312,8 +321,7 @@ fn main() {
                 retried += usize::from(k > 1);
                 if std::env::var("STEPLOG").is_ok() {
                     let load = |k: usize| sl.contact(k).reports().iter().map(|s| s.load).sum::<f64>();
-                    let fc = |k: usize| sl.world.snow.memory.facet_count() + 0 * k;
-                    println!("    step {i}: it {} line {} reg {} nd {} corr {:.1e} N_out {:.0} N_in {:.0} facets {}", st.iterations, st.line_evals, st.regularized, st.non_descent, st.last_correction, load(0), load(1), fc(0));
+                    println!("    step {i}: it {} line {} reg {} nd {} corr {:.1e} N_out {:.0} N_in {:.0} facets {}", st.iterations, st.line_evals, st.regularized, st.non_descent, st.last_correction, load(0), load(1), sl.world.snow.memory.facet_count());
                 }
             }
             Err(e) => {
@@ -326,7 +334,7 @@ fn main() {
         let (q, rot) = sl.mount_pose(0);
         let p = plane(q);
         let last = *path.last().unwrap();
-        let ds = ((p.0 - last.0).powi(2) + (p.1 - last.1).powi(2)).sqrt();
+        let ds = dist(p, last);
         if ds >= 0.05 {
             arc += ds;
             path.push(p);
@@ -340,8 +348,8 @@ fn main() {
             let vp = v - nz * v.dot(nz);
             let ax = rot.col(0);
             let ax = ax - nz * ax.dot(nz);
-            let head = (vp.dot(dn) / vp.norm()).clamp(-1.0, 1.0).acos().to_degrees() * if -vp.y < 0.0 { -1.0 } else { 1.0 };
-            let slip = (ax.cross(vp).dot(nz) / (ax.norm() * vp.norm())).asin().to_degrees();
+            let head = det::acos((vp.dot(dn) / vp.norm()).clamp(-1.0, 1.0)).to_degrees() * if -vp.y < 0.0 { -1.0 } else { 1.0 };
+            let slip = det::asin(ax.cross(vp).dot(nz) / (ax.norm() * vp.norm())).to_degrees();
             let load = |k: usize| sl.contact(k).reports().iter().map(|s| s.load).sum::<f64>();
             let rep = sl.contact(0).reports();
             let sm = sl.skis[0].profile.s_mount();
@@ -358,10 +366,11 @@ fn main() {
                 dmax * 1e3
             );
         }
-        if let Some(f) = trace.as_mut() {
-            if i % 10 == 0 {
-                writeln!(f, "{t:.3},{:.4},{:.4}", p.0, p.1).unwrap();
-            }
+        if i % every == 0 {
+            profile(&sl);
+        }
+        if let Some(f) = trace.as_mut().filter(|_| i % 10 == 0) {
+            writeln!(f, "{t:.3},{:.4},{:.4}", p.0, p.1).unwrap();
         }
         if t_arc.is_some() && arc >= r.s_track + 2.0 {
             break;
@@ -382,7 +391,7 @@ fn main() {
     // Turn radius along the path: circle through points ±3 m of arc apart.
     let mut cum = vec![0.0];
     for w in path.windows(2) {
-        cum.push(cum.last().unwrap() + ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt());
+        cum.push(cum.last().unwrap() + dist(w[1], w[0]));
     }
     let at = |s: f64| path[cum.partition_point(|&c| c < s).min(path.len() - 1)];
     let mut rs = Vec::new();
@@ -392,4 +401,16 @@ fn main() {
         s += 5.0;
     }
     println!("  turn radius (m) at arc s: {}", rs.iter().map(|(s, r)| format!("{s:.0}:{r:.1}")).collect::<Vec<_>>().join(" "));
+}
+
+/// With env PROFILE: load (N) and sinkage (mm) per contact station, both skis.
+fn profile(sl: &Sledge) {
+    if std::env::var("PROFILE").is_err() {
+        return;
+    }
+    for i in 0..2 {
+        let c = sl.contact(i);
+        let row: Vec<String> = c.stations().iter().zip(c.reports()).filter(|(_, r)| r.load > 0.5 || r.max_sinkage > 0.0).map(|(st, r)| format!("{:.2}:{:.0}/{:.2}", st.s, r.load, r.max_sinkage * 1e3)).collect();
+        println!("      ski {i} s:N/δmm  {}", row.join(" "));
+    }
 }
