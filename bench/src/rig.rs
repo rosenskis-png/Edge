@@ -65,7 +65,7 @@ impl Rig {
     pub fn build(spec: &RigSpec) -> Self {
         let mut world = World::new(spec.h);
         // Snow plane through the origin, fall line −x.
-        let terrain = Terrain::Slope { origin: Vec3::ZERO, slope: spec.slope, waves: vec![] };
+        let terrain = Terrain::slope(Vec3::ZERO, spec.slope, vec![]);
         // Ski frame: along the heading in the slope plane, rolled by the
         // edge angle about its own axis.
         let tilt = Mat3::exp_rot(Vec3::new(0.0, -spec.slope, 0.0));

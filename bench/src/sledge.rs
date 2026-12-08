@@ -142,7 +142,7 @@ pub struct Sledge {
 impl Sledge {
     pub fn build(spec: &SledgeSpec) -> Self {
         let mut world = World::new(spec.h);
-        let terrain = Terrain::Slope { origin: Vec3::ZERO, slope: spec.slope, waves: vec![] };
+        let terrain = Terrain::slope(Vec3::ZERO, spec.slope, vec![]);
         let tilt = Mat3::exp_rot(Vec3::new(0.0, -spec.slope, 0.0));
         let normal = tilt.mul_vec(Vec3::Z);
         let downhill = tilt.mul_vec(Vec3::new(-1.0, 0.0, 0.0));

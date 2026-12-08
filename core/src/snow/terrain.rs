@@ -18,13 +18,18 @@ pub enum Terrain {
     /// No snow anywhere (contact disabled).
     None,
     /// A plane through `origin` with fall line along −x tilted down by
-    /// `slope` (rad), plus optional undulations for uneven snow.
-    Slope { origin: Vec3, slope: f64, waves: Vec<Wave> },
+    /// `slope` (rad), plus optional undulations for uneven snow. `grade`
+    /// is tan(slope), kept so the hot paths need not recompute it: build
+    /// with [`Terrain::slope`].
+    Slope { origin: Vec3, slope: f64, grade: f64, waves: Vec<Wave> },
 }
 
 impl Terrain {
     pub fn flat(z: f64) -> Self {
-        Terrain::Slope { origin: Vec3::new(0.0, 0.0, z), slope: 0.0, waves: Vec::new() }
+        Self::slope(Vec3::new(0.0, 0.0, z), 0.0, Vec::new())
+    }
+    pub fn slope(origin: Vec3, slope: f64, waves: Vec<Wave>) -> Self {
+        Terrain::Slope { origin, slope, grade: det::tan(slope), waves }
     }
     pub fn is_none(&self) -> bool {
         matches!(self, Terrain::None)
@@ -33,8 +38,8 @@ impl Terrain {
     pub fn height<T: Real>(&self, x: T, y: T) -> T {
         match self {
             Terrain::None => T::cst(f64::NEG_INFINITY),
-            Terrain::Slope { origin, slope, waves } => {
-                let mut z = T::cst(origin.z) + (x - origin.x) * det::tan(*slope);
+            Terrain::Slope { origin, grade, waves, .. } => {
+                let mut z = T::cst(origin.z) + (x - origin.x) * *grade;
                 for w in waves {
                     z += (x * w.kx + y * w.ky + w.phase).sin() * w.amplitude;
                 }
@@ -46,8 +51,8 @@ impl Terrain {
     pub fn gradient<T: Real>(&self, x: T, y: T) -> (T, T) {
         match self {
             Terrain::None => (T::zero(), T::zero()),
-            Terrain::Slope { slope, waves, .. } => {
-                let mut gx = T::cst(det::tan(*slope));
+            Terrain::Slope { grade, waves, .. } => {
+                let mut gx = T::cst(*grade);
                 let mut gy = T::zero();
                 for w in waves {
                     let c = (x * w.kx + y * w.ky + w.phase).cos() * w.amplitude;
@@ -71,8 +76,8 @@ impl Terrain {
     pub fn normal(&self, x: f64, y: f64) -> Vec3 {
         match self {
             Terrain::None => Vec3::Z,
-            Terrain::Slope { slope, waves, .. } => {
-                let mut gx = det::tan(*slope);
+            Terrain::Slope { grade, waves, .. } => {
+                let mut gx = *grade;
                 let mut gy = 0.0;
                 for w in waves {
                     let c = det::cos(x * w.kx + y * w.ky + w.phase) * w.amplitude;

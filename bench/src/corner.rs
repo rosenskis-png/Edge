@@ -126,7 +126,7 @@ pub struct Corner {
 impl Corner {
     pub fn build(spec: &CornerSpec) -> Self {
         let mut world = World::new(spec.h);
-        let terrain = Terrain::Slope { origin: Vec3::ZERO, slope: 0.0, waves: vec![] };
+        let terrain = Terrain::slope(Vec3::ZERO, 0.0, vec![]);
         let rot = Mat3::exp_rot(Vec3::new(spec.edge_angle, 0.0, 0.0));
         let profile = SkiProfile::new(spec.ski.clone());
         let s_mount = profile.s_mount();

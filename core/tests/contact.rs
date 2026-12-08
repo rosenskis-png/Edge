@@ -57,7 +57,7 @@ fn gradient_check(mut pack: Snowpack) {
     let st = &st;
     let (p, _) = st.pose(&states[m.bodies[st.node]], &states[m.bodies[st.node + 1]]);
     // Plane slope through the station, then lower it until the edge is 3 mm in.
-    let mk = |z: f64| Terrain::Slope { origin: Vec3::new(p.x, p.y, z), slope: 0.3, waves: vec![] };
+    let mk = |z: f64| Terrain::slope(Vec3::new(p.x, p.y, z), 0.3, vec![]);
     let d0 = depth(&c, k, &states, &m.bodies, &mk(p.z));
     let terrain = mk(p.z - d0 + 3e-3);
     let mut snow = Snow::new(terrain, pack);
@@ -178,7 +178,7 @@ fn jacobian_check(pack: Snowpack, sweep: bool) {
     let k = c.stations().len() / 2;
     let st = c.stations()[k].clone();
     let (p, _) = st.pose(&states[m.bodies[st.node]], &states[m.bodies[st.node + 1]]);
-    let mk = |z: f64| Terrain::Slope { origin: Vec3::new(p.x, p.y, z), slope: 0.3, waves: vec![] };
+    let mk = |z: f64| Terrain::slope(Vec3::new(p.x, p.y, z), 0.3, vec![]);
     let d0 = depth(&c, k, &states, &m.bodies, &mk(p.z));
     let mut snow = Snow::new(mk(p.z - d0 + 3e-3), pack);
     let mut shifted = states.clone();

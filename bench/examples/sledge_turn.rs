@@ -15,7 +15,8 @@
 //! Env: H (ms, default 1), HV (N/mm³, overrides Table 1), MU_K (bristle
 //! μ_k), MU_CRUSH, STANCE, COM_H (m), COM_LAT (fraction), PITCH_KR
 //! (binding pitch stiffness, N·m/rad), CAMBER (m), T_MAX (s), TRACE (path CSV to this
-//! file), PROFILE (station loads), STEPLOG, RETRY_LOG.
+//! file), PROFILE (station loads), STEPLOG, RETRY_LOG, NTRACE (Newton
+//! iterates of every NTRACE-th step).
 use edge_bench::sledge::{RETRY_DEPTH, Sledge, SledgeSpec, mossner_ski};
 use edge_core::math::{Vec3, det};
 use edge_core::ski::{ContactSettings, Discretization, SkiDesign, SkiProfile};
@@ -241,8 +242,18 @@ fn main() {
     let wall = std::time::Instant::now();
     let (mut newton, mut steps, mut retried) = (0usize, 0usize, 0usize);
     println!("     t(s)   x(m)    y(m)   v(m/s)  head(°)  slip(°)  N_out(N)  N_in(N)  δ_mount(mm)  δ_max(mm)");
+    let ntrace = env("NTRACE").map(|k| (k as usize).max(1));
     for i in 1..=n {
+        let traced = ntrace.is_some_and(|k| i % k == 0);
+        if traced {
+            sl.world.newton_trace = Some(Vec::new());
+        }
         let step = sl.world.step_retry(RETRY_DEPTH);
+        if traced {
+            for r in sl.world.newton_trace.take().unwrap_or_default() {
+                println!("    newton step {i}: r0 {:.3e} α {:.4} r {:.3e} |d| {:.3e}", r[0], r[1], r[2], r[3]);
+            }
+        }
         sl.print_retries();
         match step {
             Ok((st, k)) => {
