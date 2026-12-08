@@ -1,23 +1,28 @@
-# Handoff: state at 2026-12-07 (end of the snow-contact thread)
+# Handoff: state at 2026-12-08
 
 Read first:
 - `docs/references.md` lists every source, what we take from it and where.
 - `docs/provenance.md` gives the status of each mechanism: measured, physics or assumption.
 - `docs/constants.md` lists the values.
-- Decision 0003 (results b–d) covers the latest contact work.
+- Decision 0003 (results b–e) covers the latest contact work; (e) is the continuous memory field.
+- Branch `claude/confident-carson-fyu2wi` is abandoned: never merge it.
 
 ## Built and verified
 - **Core.**
   - Deterministic Rust (libm math, enforced by clippy) with forward-mode AD Jacobians.
   - Flexible-rod ski.
   - BDF2 with converged Newton and a line search on the incremental potential (0001).
+  - When the Newton direction is not a descent direction, Levenberg–Marquardt regularization (J + λ|diag J|, λ = 10⁻³…10⁴) before the ‖G‖ fallback. Convergence is judged on the unregularized correction.
+  - `World::step_retry(depth)` halves a failed step down to h/2^depth. `retry_log` records why a step failed (Newton trace, largest jumps).
   - Call `reset_history()` after a teleport or kick.
 - **Snow column law (0002, 0006 P6).**
   - L5 crush front: elastic k_e up to σ_b, then σ_b + h·(δ − δ_e).
   - Federolf piste states (soft/average/hard), with k_e = `KE_SURFACE` 10¹⁰ Pa/m (Theile, near-surface). The Mössner presets are kept for tests.
   - Plastic memory: 2 mm raster plus facet memory for edge cuts.
+  - The memory field is continuous across cell borders (0003 e): each cell takes the max of its own terms and its neighbours' terms tapered by `HALO_SLOPE`. Before this, δ_p jumped at borders and Newton stalled.
   - Contact force is the exact gradient of the column work; the Jacobian is consistent.
 - **Step sweep (0003 c).** Incremental plastic update within a step: bridges plus a crush-work flux, ramped over `SWEEP_RAMP`. A straight cut is exact at any step.
+  - It is the one discontinuity left in the contact: bridges switch with the swept hull's topology, and the flux loads the friction. Under friction a few steps per run fail and are retried in half steps (sledge: `RETRY_DEPTH` 5). `SWEEP=0` gives no retries.
 - **Friction.**
   - Station bristle (μ_s, μ_k = 0.04).
   - Crushing friction μ_c = 0.15 (0003 d, Tada 2014):
@@ -69,9 +74,10 @@ Read first:
   - μ_s, z_ref.
   - All rig constants.
   - Ski torsion modulus and loss factors.
-- **Performance:** one ski is ~13× slower than real time at h = 0.5 ms (6.5 ms/step).
-  - Profile: kink roots in `plan` 43 %, memory BTreeMap lookups 25 %, Dual<12> station evaluation 22 %.
-  - Plan: cache tiles per piece, do AD in the station's 6 coordinates and chain through J, remove allocations in `plan`. Do it after the snow model settles.
+- **Performance:** one ski on fresh snow is ~13× slower than real time at h = 0.5 ms (6.5 ms/step). On a track full of facets it is far slower: the sledge (two skis, ~10⁴ facets, h = 2 ms) takes 0.4–1.8 s per step, so a 10 s run takes 1–2 h.
+  - Facet evaluation was made 1.8× faster with identical results: exact pruning of dominated lines, a hash map for cells, reused buffers.
+  - Profile now: the cost is spread over `plan`/breakpoints, sorting the sub-interval list (~20 %) and the imprint.
+  - Next: walk the envelope kinetically instead of pairwise intersection; reuse the plan across Newton iterations of one step; do AD in the station's 6 coordinates and chain through J.
 - **Large worlds:** the Newton tolerance floor is 64 ulps of position per step, so it grows with distance from the origin (10⁻⁹ m/s at 1 km). Positions must be kept local (origin rebasing or per-region frames) before the terrain milestone.
 - **Energy accounting:** the rig's energy total omits the friction bristle's stored energy, so with friction it can rise by ~10⁻⁵ J in a step. Frictionless it never rises.
 - **`World::solve_static` has no friction** (the bristle advances with the step's velocity). Static checks run dynamically.
