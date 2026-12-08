@@ -134,10 +134,15 @@ impl Cand {
     }
 }
 
-/// Which mesh edges the step sweep scans (env `SWEEP_EDGES`): `lines`
-/// (default; along the ski only), `all` (every edge of a downward
-/// triangle: the reference), `sil` (those on the silhouette against the
-/// motion).
+/// Which mesh edges the step sweep scans (env `SWEEP_EDGES`): `sil-lines`
+/// (default: lines along the ski on the silhouette against the motion),
+/// `sil` (every silhouette edge), `all` (every edge of a downward
+/// triangle: the reference), `lines` (every downward line along the ski).
+/// Edges across the ski and the quads' diagonals join faces that differ by
+/// ≈ ring spacing / bending radius (≈ 5·10⁻⁴ rad), so their patches cut at
+/// most ≈ that angle × travel / 4 (≈ 2 µm at 16 mm per step) below the
+/// start and end poses: a tenth of the elastic limit. The sharp creases
+/// (edge corner, bevel, sidewall) all run along the ski.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SweepEdges {
     Lines,
@@ -162,8 +167,8 @@ fn sweep_edges() -> SweepEdges {
     *MODE.get_or_init(|| match std::env::var("SWEEP_EDGES").as_deref() {
         Ok("all") => SweepEdges::All,
         Ok("sil") => SweepEdges::Silhouette,
-        Ok("sil-lines") => SweepEdges::SilLines,
-        _ => SweepEdges::Lines,
+        Ok("lines") => SweepEdges::Lines,
+        _ => SweepEdges::SilLines,
     })
 }
 
