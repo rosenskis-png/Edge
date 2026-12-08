@@ -70,6 +70,12 @@ This is the single list of sources. The detail lives where each source is used: 
 |---|---|---|---|
 | Wu Q., Andreopoulos Y., Weinbaum S. (2004). *Phys. Rev. Lett.* 93; Wu Q., Andreopoulos Y., Xanthos S. (2005). *J. Fluid Mech.* | C | **ctx.** Pore-air load support in fresh powder; dynamic compression at 10–30 m/s. | 0005 B3 |
 
+## Skier biomechanics
+| Source | Access | What we take | Where |
+|---|---|---|---|
+| Heinrich D., van den Bogert A.J., Nachbauer W. (2022). Estimation of joint moments during turning maneuvers in alpine skiing using a three dimensional musculoskeletal skier model and a forward dynamics optimization framework. *Front. Bioeng. Biotechnol.* 10:894568, doi:10.3389/fbioe.2022.894568 | R | **gate (bound), ctx.** One skier at ~14 m/s, minimum radius ~16 m, Mössner-type ski–snow contact. Peak internal rotation moments: hip −0.17…+0.06 (outside leg) and −0.02…+0.23 N·m/kg (inside); knee −0.08…+0.22 (outside, alternating) and 0.05–0.28 N·m/kg (inside). A leg routinely supplies 10–20 N·m of rotation in a turn, the scale against which a carve's yaw-torque demand is judged. Lumbar, hip, knee and ankle peaks for a future skier model. | 0010 (low-angle carving); provenance |
+| Hildebrandt C., Müller L., Heisse C., Raschner C. (2017). Trunk strength characteristics of elite alpine skiers. *J. Hum. Kinet.* 57:51–59, doi:10.1515/hukin-2017-0046 | R | **ctx.** Concentric trunk flexion/extension peak torque at 150°/s: male racers 2.44 / 4.53 N·m/kg, female 2.05 / 3.55 N·m/kg. | future skier model |
+
 ## Real-time terramechanics and positioning (for a paper)
 | Source | Access | What we take | Where |
 |---|---|---|---|

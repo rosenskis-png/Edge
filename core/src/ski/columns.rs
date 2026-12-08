@@ -300,6 +300,9 @@ pub struct ColumnContact {
     pending: Vec<(i64, i64, f64)>,
     /// Plan outline at the last commit: each ring's two widest points.
     outline: Vec<[f64; 2]>,
+    /// Distance from the binding to the farther ski end (m): how far a ski
+    /// end can swing from the outline in a pivot, or the ski slide back.
+    reach: f64,
     /// Per element: the step's sweep candidates (set in `begin_step`).
     sweeps: Vec<Sweep>,
     /// Per element: its last f64 pass, reused by later evaluations at the
@@ -444,6 +447,7 @@ impl ColumnContact {
             ring_last: vec![None; nr],
             pending: Vec::new(),
             outline: Vec::new(),
+            reach: model.profile.s_mount().max(l - model.profile.s_mount()),
             sweeps: vec![Sweep::default(); ne],
             passes: (0..ne).map(|_| Mutex::new(Pass::default())).collect(),
             t: 0.0,
@@ -1363,7 +1367,7 @@ impl ForceSystem for ColumnContact {
         for &(i, j, v) in &self.pending {
             snow.columns.raise(i, j, v);
         }
-        snow.columns.keep(self.t, &self.outline);
+        snow.columns.keep(self.t, &self.outline, self.reach);
         snow.columns.forget();
     }
     crate::forward_terms!();

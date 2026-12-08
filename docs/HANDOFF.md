@@ -9,11 +9,11 @@ Read first:
 - Branch `claude/confident-carson-fyu2wi` is abandoned: never merge it.
 
 ## Column contact (0010), state at 2026-12-08
-- **What it is.** The ski surface is rings of section vertices every 10 mm, ruled into triangles. The snow is a grid of 0.25 mm columns, each holding its own plastic depth δ_p, stored in 64×64 tiles that are forgotten once outside the hull of the skis' outlines (this step and the last). Work Π = c²Σψ(δ, δ_p); force and Jacobian are its exact derivatives.
+- **What it is.** The ski surface is rings of section vertices every 10 mm, ruled into triangles. The snow is a grid of 0.25 mm columns, each holding its own plastic depth δ_p, stored in 64×64 tiles that are forgotten once farther than the binding-to-ski-end reach from the hull of the skis' outlines (this step and the last). Work Π = c²Σψ(δ, δ_p); force and Jacobian are its exact derivatives.
 - **Cost** (35°, one ski, 4 threads, `TOL=1e-4`): 2.6 ms per 2 ms step at 0.5 mm cells, 4.0 at 0.25 mm. The station contact takes 60.6. Single-threaded breakdown in 0010.
 - **Verified:** Jacobian (`coljac`); cell convergence at 35° (R_path 24.2 m at 0.5 / 0.25 / 0.125 mm); machining (`colmachining`, table in 0010); Howe at 35–55°.
 - **Open, in order:**
-  1. Low edge angles (15°, 25°) spin out on the free-yaw carriage. Converged in h and cell, so not discretization: the yaw stiffness is near neutral. Measure the yaw stiffness on the loaded carve, then decide whether a free-yaw carriage is the right gate below 30° (a skier's legs resist yaw).
+  1. Howe gate demand: the push F = −0.6·tan θ·m·g asks more lateral grip than tan θ below 30°, which is why 15° and 25° spun out. With F = 0 the free-yaw ski carves at 15° and 25° (ω/(v/R_e) 1.00, slip < 0.1°). Redefine the push to stay within the edge's hold (0010 Open).
   2. Lateral-force aliasing at section creases: per-face pieces for columns that straddle a crease (the crease filter was withdrawn).
      Edge radius checked (2026-12-08): R_path 23.2 / 24.2 / 34.8 m at 0.015 / 0.05 / 0.2 mm, identical at 0.5 and 0.25 mm cells. That is edge sharpness in the model, not sampling; whether its size is right is open (no data yet). Ring spacing 10 / 20 / 40 mm all give 24.2 m.
   3. R_path moves ~2 % per halving of h at 35–45°.

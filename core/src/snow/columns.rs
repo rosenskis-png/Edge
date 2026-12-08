@@ -9,11 +9,15 @@
 //!
 //! The field is transient. It exists so that what one ski left is felt by
 //! the same ski's tail and by the other ski. Each step every body in
-//! contact registers its plan outline ([`Columns::keep`]); a tile outside
-//! the convex hull of this step's and the previous step's outlines returns
-//! to undisturbed snow ([`Columns::forget`]). For two skis the hull is about
-//! a ski length by the stance: the only snow either ski can reach without
-//! going back over its own track. The rule is in distance, not time, so
+//! contact registers its plan outline and a reach ([`Columns::keep`]); a
+//! tile farther than the reach from the convex hull of this step's and the
+//! previous step's outlines returns to undisturbed snow
+//! ([`Columns::forget`]). For two skis the hull is about a ski length by the
+//! stance. Seen from the skis, snow moves through it in a straight line
+//! while they translate, so the hull alone keeps everything either ski can
+//! meet again at any speed. The reach covers rotation and reversal: a ski
+//! pivoting about its binding sweeps its ends on circles of that radius,
+//! and a ski can slide back as far. The rule is in distance, not time, so
 //! the memory held does not grow with speed. Long-term tracks are not
 //! modelled (they belong to the terrain, at a coarser scale).
 
@@ -57,10 +61,10 @@ struct Tile {
 pub struct Columns {
     cell: f64,
     tiles: TileMap,
-    /// This step's outline hull vertices (step time, points).
-    kept: (f64, Vec<[f64; 2]>),
-    /// The previous step's.
-    prev: Vec<[f64; 2]>,
+    /// This step's outline hull vertices (step time, points, largest reach).
+    kept: (f64, Vec<[f64; 2]>, f64),
+    /// The previous step's (points, largest reach).
+    prev: (Vec<[f64; 2]>, f64),
 }
 
 fn split(i: i64) -> (i64, usize) {
@@ -69,7 +73,7 @@ fn split(i: i64) -> (i64, usize) {
 
 impl Columns {
     pub fn new(cell: f64) -> Self {
-        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new()), prev: Vec::new() }
+        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0) }
     }
     pub fn cell(&self) -> f64 {
         self.cell
@@ -116,29 +120,30 @@ impl Columns {
             *c = v;
         }
     }
-    /// Register a body's plan outline (any points; their hull is kept) for
-    /// the step ending at `t`. The first call at a new `t` moves the
-    /// outlines held so far to the previous step's.
-    pub fn keep(&mut self, t: f64, pts: &[[f64; 2]]) {
+    /// Register a body's plan outline (any points; their hull is kept) and
+    /// its reach (m) for the step ending at `t`. The first call at a new `t`
+    /// moves the outlines held so far to the previous step's.
+    pub fn keep(&mut self, t: f64, pts: &[[f64; 2]], reach: f64) {
         if self.kept.0 != t {
-            self.prev = hull(std::mem::take(&mut self.kept.1));
-            self.kept.0 = t;
+            self.prev = (hull(std::mem::take(&mut self.kept.1)), self.kept.2);
+            self.kept = (t, Vec::new(), 0.0);
         }
         self.kept.1.extend(hull(pts.to_vec()));
+        self.kept.2 = self.kept.2.max(reach);
     }
-    /// Forget every tile that lies wholly outside the convex hull of this
-    /// step's and the previous step's outlines. The previous step's covers
-    /// the travel within a step at any speed. Nothing is forgotten before
-    /// an outline is registered.
+    /// Forget every tile wholly farther than the largest reach from the
+    /// convex hull of this step's and the previous step's outlines. The
+    /// previous step's covers the travel within a step at any speed.
+    /// Nothing is forgotten before an outline is registered.
     pub fn forget(&mut self) {
-        let h = hull(self.kept.1.iter().chain(&self.prev).copied().collect());
+        let h = hull(self.kept.1.iter().chain(&self.prev.0).copied().collect());
         if h.is_empty() {
             return;
         }
         let side = TILE as f64 * self.cell;
         // A tile whose centre is within half its diagonal of the hull may
         // overlap it; `outside` never exceeds the true distance.
-        let reach = 0.5 * std::f64::consts::SQRT_2 * side;
+        let reach = 0.5 * std::f64::consts::SQRT_2 * side + self.kept.2.max(self.prev.1);
         self.tiles.retain(|&(ti, tj), _| outside(&h, [(ti as f64 + 0.5) * side, (tj as f64 + 0.5) * side]) <= reach);
     }
 }
@@ -223,22 +228,24 @@ mod tests {
         assert_eq!(c.get(500, 0), 1e-3, "nothing forgotten before an outline is registered");
         // A body over column (−1, 70); tile (7, 0) is 0.45 m away.
         let here = [[-0.01, 0.06], [0.01, 0.06], [0.0, 0.08], [0.0, 0.07]];
-        c.keep(0.0, &here);
+        c.keep(0.0, &here, 0.0);
         c.forget();
         assert_eq!(c.get(-1, 70), 2e-3, "under the outline");
         assert_eq!(c.get(500, 0), 0.0, "outside the hull");
         // The body moves on: the previous step's outline still holds it.
         let there = [[1.0, 1.0], [1.01, 1.0], [1.0, 1.01]];
-        c.keep(0.001, &there);
+        c.keep(0.001, &there, 0.0);
         c.forget();
         assert_eq!(c.get(-1, 70), 2e-3, "inside the previous step's outline");
-        c.keep(0.002, &there);
+        c.raise(400, 400, 1e-3);
+        c.keep(0.002, &there, 0.6);
         c.forget();
+        assert_eq!(c.get(400, 400), 1e-3, "within reach (0.6 m) of the hull");
         assert_eq!(c.get(-1, 70), 0.0, "left behind");
         // Two bodies: the snow between them is kept.
         c.raise(0, 0, 1e-3);
-        c.keep(0.003, &[[-0.3, -0.01], [-0.3, 0.01]]);
-        c.keep(0.003, &[[0.3, -0.01], [0.3, 0.01]]);
+        c.keep(0.003, &[[-0.3, -0.01], [-0.3, 0.01]], 0.0);
+        c.keep(0.003, &[[0.3, -0.01], [0.3, 0.01]], 0.0);
         c.forget();
         assert_eq!(c.get(0, 0), 1e-3, "between two outlines");
         assert_eq!(hull(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5], [0.5, 0.0]]).len(), 4);
