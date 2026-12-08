@@ -35,10 +35,24 @@
 //! with F(b) = b − p_v(b)/k_e. Both are continuous at b = δ, so Π is C¹
 //! whatever the sweep's geometry does. The swept surface of each crease
 //! segment is the bilinear patch between its positions at the last commit
-//! and now (rotation within a step ignored).
+//! and now (rotation within a step ignored). Which columns are swept, and
+//! where on their patch, is found once per step at the solver's initial
+//! guess (`begin_step`) and kept for the step, the commit included; b
+//! itself is evaluated at the current pose. Re-finding them at every
+//! evaluation made the force jump between Newton iterates.
 //!
 //! **Friction.** One bristle per element at the centroid of face-normal
 //! pressure, as in [`super::contact`]; crushing friction μ_c per face.
+//!
+//! **Cost.** Per element and pose, an f64 pass finds the lower triangles
+//! in contact and sums their plain columns' pressure moments (Σp, Σp·x,
+//! Σp·y and the stiffness moments); the derivatives follow from the
+//! moments by the plane's dual parts (`Moments::lift`), so columns never
+//! carry dual numbers. Only swept columns are evaluated over T. The pass is
+//! cached by pose: the Newton Jacobian at a line-search point and the
+//! commit reuse the residual's. Over T a ring's pose is its value plus its
+//! Jacobian applied to the nodes' increments, and rings without contact
+//! get no T geometry.
 
 use super::contact::{Bristle, JacobianSeeds, MAX_SWEEP, StationReport, crush_weight, slope_gate, station_jacobian_with};
 use super::model::{SkiModel, Station};

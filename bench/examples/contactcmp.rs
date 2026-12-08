@@ -10,7 +10,9 @@
 //! Env: DEPTH (mm, lowest point below the surface; 1), R (m; circle of
 //! that radius, left turn; straight if unset), V (m/s, 8), H (ms, 2),
 //! STEPS (150), CELL (column cell, mm; 0.25), MEM (memory cell, mm; 2),
-//! MU_CRUSH (0), SWEEP=0, BINS (8).
+//! MU_CRUSH (0), SWEEP=0, BINS (8), SLIP (deg, the ski yawed about the
+//! mount against its path for the whole run, tip into the turn positive),
+//! KICK (deg, a further yaw at the final pose only: out of its own groove).
 
 use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::mossner_ski;
@@ -60,6 +62,16 @@ fn main() {
         let (t, hl) = (ski.toe.expect("binding"), ski.heel.expect("binding"));
         (base[ski.bodies[t.node]].point(t.local) + base[ski.bodies[hl.node]].point(hl.local)) * 0.5
     };
+    // Yaw by `deg` about the vertical through `p`.
+    let yaw = |s: &mut Vec<BodyState<f64>>, p: Vec3, deg: f64| {
+        let rz = Mat3::exp_rot(Vec3::new(0.0, 0.0, deg.to_radians()));
+        for &b in &ski.bodies {
+            s[b].x = p + rz.mul_vec(s[b].x - p);
+            s[b].r = rz.mul(&s[b].r);
+        }
+    };
+    let (slip, kick) = (env("SLIP").unwrap_or(0.0), env("KICK").unwrap_or(0.0));
+    yaw(&mut base, mount, slip);
     let radius = env("R");
     // Rigid motion after travel u along the path: (states, mount, heading).
     let at = |u: f64| -> (Vec<BodyState<f64>>, Vec3, Vec3) {
@@ -97,10 +109,11 @@ fn main() {
         col.commit(&ctx_c, &s);
         col.imprint(&s, &mut snow_col);
     }
-    let (s, m0, head) = at(v * h * steps as f64);
+    let (mut s, m0, head) = at(v * h * steps as f64);
+    yaw(&mut s, m0, kick);
     let side = Vec3::new(-head.y, head.x, 0.0);
     println!(
-        "contact comparison: edge {edge}°, depth {:.2} mm, {}, {} steps of {:.1} mm, sweep {sweep}, μ_c {}  ({:.1} s)",
+        "contact comparison: edge {edge}°, depth {:.2} mm, {}, {} steps of {:.1} mm, sweep {sweep}, μ_c {}, slip {slip}°, kick {kick}°  ({:.1} s)",
         depth * 1e3,
         radius.map_or("straight".to_string(), |r| format!("circle R {r} m")),
         steps,
