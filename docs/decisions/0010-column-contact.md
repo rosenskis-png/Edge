@@ -102,5 +102,6 @@ Single-threaded at 0.5 mm the step costs ~4.4 ms:
 ## Open
 - Low-angle yaw: measure the bench's yaw stiffness dM_z/dslip on the loaded carve, and decide whether a free-yaw carriage is the right gate below 30°. A skier supplies a few N·m of yaw torque without effort.
 - Per-face pieces for columns that straddle a crease (lattice noise at the edge).
+- **Sub-cell edge shape moves the carve.** Replacing each 8-facet rounded edge corner (r = 0.05 mm) by one chamfer, a change of ≈ 0.015 mm, moved R_path at 35° from 24.2 to 25.3 m and Newton iterations from 1.9 to 3.3 per step, at the same cost (2026-12-08). The cell tests held the corner fixed, so they cannot see this. Vary the tune radius (0.015 / 0.05 / 0.2 mm) at two cells: a smooth trend that converges in the cell is physics (edge sharpness), a jump means the edge tip needs per-face pieces.
 - Re-run the remaining 0008 gates (speed limit, static hold, halving) with columns, then decide whether columns become the default.
 - The step-size trend at 35–45° (≈ 2 % per halving).

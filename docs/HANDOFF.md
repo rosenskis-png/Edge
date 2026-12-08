@@ -15,6 +15,7 @@ Read first:
 - **Open, in order:**
   1. Low edge angles (15°, 25°) spin out on the free-yaw carriage. Converged in h and cell, so not discretization: the yaw stiffness is near neutral. Measure the yaw stiffness on the loaded carve, then decide whether a free-yaw carriage is the right gate below 30° (a skier's legs resist yaw).
   2. Lateral-force aliasing at section creases: per-face pieces for columns that straddle a crease (the crease filter was withdrawn).
+     Related: a 0.015 mm change to the edge corner's shape (8 facets → 1 chamfer) moved R_path at 35° from 24.2 to 25.3 m. Vary the tune radius at two cells to tell edge-sharpness physics from sampling (0010 Open).
   3. R_path moves ~2 % per halving of h at 35–45°.
   4. Re-run the remaining 0008 gates (static hold, speed limit, carve → skid) on columns.
 - **Benches:** `cornering gs` with `CONTACT=columns` (env CELL mm, RING mm, LOCK, PITCH_FREE, TOL), `colmachining`, `coljac`, `contactcmp` (env SLIP, KICK).
