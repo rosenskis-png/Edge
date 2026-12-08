@@ -252,6 +252,34 @@ fn mass_properties(p: &SkiProfile, a: f64, b: f64, points: &[(f64, Vec3)], frame
     (m, com, inertia_local)
 }
 
+/// A station at chord coordinate `s` in element `i` (nodes i, i + 1),
+/// standing for `tributary` of ski.
+fn make_station(profile: &SkiProfile, node_s: &[f64], node_point: &[Vec3], i: usize, s: f64, tributary: f64) -> Station {
+    let w = (s - node_s[i]) / (node_s[i + 1] - node_s[i]);
+    let arc = profile.integrate(node_s[i], node_s[i + 1], |x| profile.arc_factor(x));
+    // Rest interpolation in ski coordinates.
+    let (pa, pb) = (neutral_point(profile, node_s[i]), neutral_point(profile, node_s[i + 1]));
+    let (fa, fb) = (tangent_frame(profile, node_s[i]), tangent_frame(profile, node_s[i + 1]));
+    let ph = hermite(pa, fa.col(0) * arc, pb, fb.col(0) * arc, w);
+    let rw = fa.mul(&exp_rot(fa.transpose().mul(&fb).log_rot() * w));
+    let base = Vec3::new(s, 0.0, profile.base_height(s));
+    let c_off = rw.tmul_vec(base - ph);
+    let c_rot = rw.transpose().mul(&tangent_frame(profile, s));
+    Station {
+        s,
+        tributary,
+        node: i,
+        w,
+        la: node_point[i],
+        lb: node_point[i + 1],
+        arc,
+        c_off,
+        c_rot,
+        half_width: 0.5 * profile.width(s),
+        thickness: profile.thickness(s),
+    }
+}
+
 /// 4-point Gauss–Legendre nodes and weights on [−1, 1].
 const GAUSS4: [(f64, f64); 4] = [
     (-0.861_136_311_594_052_6, 0.347_854_845_137_453_9),
@@ -383,29 +411,7 @@ impl SkiModel {
         for k in 0..ns {
             let s = (k as f64 + 0.5) * ds;
             let i = (0..nn - 1).find(|&i| s >= node_s[i] && s <= node_s[i + 1]).expect("station inside the ski");
-            let w = (s - node_s[i]) / (node_s[i + 1] - node_s[i]);
-            let arc = profile.integrate(node_s[i], node_s[i + 1], |x| profile.arc_factor(x));
-            // Rest interpolation in ski coordinates.
-            let (pa, pb) = (neutral_point(&profile, node_s[i]), neutral_point(&profile, node_s[i + 1]));
-            let (fa, fb) = (frames[i], frames[i + 1]);
-            let ph = hermite(pa, fa.col(0) * arc, pb, fb.col(0) * arc, w);
-            let rw = fa.mul(&exp_rot(fa.transpose().mul(&fb).log_rot() * w));
-            let base = Vec3::new(s, 0.0, profile.base_height(s));
-            let c_off = rw.tmul_vec(base - ph);
-            let c_rot = rw.transpose().mul(&tangent_frame(&profile, s));
-            stations.push(Station {
-                s,
-                tributary: ds,
-                node: i,
-                w,
-                la: node_point[i],
-                lb: node_point[i + 1],
-                arc,
-                c_off,
-                c_rot,
-                half_width: 0.5 * profile.width(s),
-                thickness: profile.thickness(s),
-            });
+            stations.push(make_station(&profile, &node_s, &node_point, i, s, ds));
         }
         // Binding attachments at boot-sole level, in node frames.
         let attach = |node: usize| {
@@ -426,6 +432,11 @@ impl SkiModel {
             omegas,
             placement,
         }
+    }
+
+    /// A station at chord coordinate `s` in element `i` (nodes i, i + 1).
+    pub fn station_at(&self, i: usize, s: f64, tributary: f64) -> Station {
+        make_station(&self.profile, &self.node_s, &self.node_point, i, s, tributary)
     }
 
     /// World pose of a station's base centre (see [`Station::pose`]).

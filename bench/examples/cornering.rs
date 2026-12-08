@@ -18,8 +18,8 @@
 use edge_bench::corner::{Corner, CornerSpec, Drive};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
-use edge_core::ski::{ContactSettings, Discretization};
-use edge_core::snow::{Memory, Snowpack};
+use edge_core::ski::{ColumnSettings, ContactSettings, Discretization};
+use edge_core::snow::{Columns, Memory, Snowpack};
 
 /// Per report row: path radius, ω/(v/R_e), slip, R_e.
 type Row = (f64, f64, f64, f64);
@@ -50,10 +50,19 @@ fn main() {
         h,
         disc: Discretization::default(),
         contact: ContactSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ..ContactSettings::default() },
+        columns: (std::env::var("CONTACT").as_deref() == Ok("columns")).then(|| ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3) }),
     };
     let mut c = Corner::build(&spec);
     if let Some(cell) = env("CELL") {
         c.world.snow.memory = Memory::new(cell * 1e-3);
+        c.world.snow.columns = Columns::new(cell * 1e-3);
+    }
+    if let Some(tol) = env("TOL") {
+        c.world.newton.tol_velocity = tol;
+        c.world.newton.tol_residual = tol;
+    }
+    if c.columns {
+        println!("  column contact: cell {} mm, {} rings", c.world.snow.columns.cell() * 1e3, c.contact().stations().len());
     }
     println!("cornering {which}: H {hv} N/mm³, load {load} kg, edge {edge}°, v {speed} m/s, side force {f_side:+} N, h {} ms", h * 1e3);
     let r_sc = edge_core::ski::SkiProfile::new(spec.ski.clone()).sidecut_radius();
@@ -111,8 +120,22 @@ fn main() {
             let u = d.yaw_dir;
             d.yaw_dir = Vec3::new(u.x * det::cos(a) - u.y * det::sin(a), u.x * det::sin(a) + u.y * det::cos(a), 0.0);
         }
+        if std::env::var("NTRACE").is_ok() {
+            c.world.newton_trace = Some(Vec::new());
+            c.world.jump_report = Some(Vec::new());
+        }
         if let Err(e) = c.world.step_retry(RETRY_DEPTH) {
             println!("  step {i} failed: {e:?}");
+            if let Some(t) = c.world.newton_trace.take() {
+                for r in t.iter().take(60) {
+                    println!("    |G| {:.3e}  α {:.3}  |G'| {:.3e}  |d| {:.3e}  probe {:+.3} {:+.3}", r[0], r[1], r[2], r[3], r[4], r[5]);
+                }
+            }
+            if let Some(j) = c.world.jump_report.take() {
+                for l in j {
+                    println!("    {l}");
+                }
+            }
             break;
         }
         if i % every == 0 {
@@ -171,6 +194,10 @@ fn main() {
         mean(&|r| r.2),
         wall.elapsed().as_secs_f64()
     );
-    let (cells, pieces, lines) = c.world.snow.memory.mesh_counts();
-    println!("  memory: {} kinks, {cells} cells with pieces ({pieces} pieces, {lines} lines)", c.world.snow.memory.kink_count());
+    if c.columns {
+        println!("  columns: {} disturbed in {} tiles", c.world.snow.columns.disturbed(), c.world.snow.columns.tile_count());
+    } else {
+        let (cells, pieces, lines) = c.world.snow.memory.mesh_counts();
+        println!("  memory: {} kinks, {cells} cells with pieces ({pieces} pieces, {lines} lines)", c.world.snow.memory.kink_count());
+    }
 }

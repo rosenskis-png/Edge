@@ -85,6 +85,25 @@ impl Default for ContactSettings {
     }
 }
 
+/// What benches and viewers read from either contact model.
+pub trait ContactView {
+    fn stations(&self) -> &[Station];
+    fn sections(&self) -> &[Section];
+    fn reports(&self) -> &[StationReport];
+}
+
+impl ContactView for SkiContact {
+    fn stations(&self) -> &[Station] {
+        &self.stations
+    }
+    fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+    fn reports(&self) -> &[StationReport] {
+        &self.reports
+    }
+}
+
 /// Friction state of a station.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bristle {
@@ -157,7 +176,7 @@ fn pose_key(p: Vec3, r: &Mat3) -> PoseKey {
 
 /// Longest station travel between commits treated as one continuous sweep
 /// (m); anything longer is a reset and is not swept.
-const MAX_SWEEP: f64 = 0.05;
+pub(crate) const MAX_SWEEP: f64 = 0.05;
 
 /// Sideways travel of a vertex within a step over which its sweep
 /// (`Bridge`: swept floor and crush-work flux) blends in (m): off below
@@ -168,7 +187,7 @@ const MAX_SWEEP: f64 = 0.05;
 /// the memory is frozen within the step as before, whose error (≈ travel ×
 /// tan Ψ / depth) is then negligible. A numerical regularisation like the
 /// bristle's z_ref; assumption, ≪ any contact width.
-const SWEEP_RAMP: f64 = 1e-5;
+pub(crate) const SWEEP_RAMP: f64 = 1e-5;
 
 /// Blend weight of a sweep for sideways travel `du` (see [`SWEEP_RAMP`]).
 fn sweep_weight<T: Real>(du: T) -> T {
@@ -188,10 +207,10 @@ fn sweep_weight<T: Real>(du: T) -> T {
 /// crushing friction acts in full: tan 15°, the lowest edge angle Tada
 /// (2014) measured. A flat face crushes nothing as it slides across, so
 /// μ_c is off there; between the two it blends in (an assumption).
-const CRUSH_SLOPE: f64 = 0.267_949_192_431_122_7;
+pub(crate) const CRUSH_SLOPE: f64 = 0.267_949_192_431_122_7;
 
 /// C² gate 0 → 1 on the face slope s over [0, CRUSH_SLOPE].
-fn slope_gate<T: Real>(s: T) -> T {
+pub(crate) fn slope_gate<T: Real>(s: T) -> T {
     let x = s.val() / CRUSH_SLOPE;
     if x <= 0.0 {
         T::zero()
@@ -205,7 +224,7 @@ fn slope_gate<T: Real>(s: T) -> T {
 
 /// Blend-in of crushing friction over the same travel as [`sweep_weight`],
 /// but C²: smootherstep 6t⁵ − 15t⁴ + 10t³.
-fn crush_weight<T: Real>(du: T) -> T {
+pub(crate) fn crush_weight<T: Real>(du: T) -> T {
     let x = du.val().abs() / SWEEP_RAMP - 1.0;
     if x <= 0.0 {
         T::zero()
@@ -645,7 +664,7 @@ fn root(g: impl Fn(f64) -> f64, mut a: f64, mut b: f64, mut ga: f64, mut gb: f64
 
 /// Jacobian of the station map at the current configuration: rows are the
 /// station point velocity and angular velocity, columns (v_a, ω_a, v_b, ω_b).
-fn station_jacobian(st: &Station, a: &BodyState<f64>, b: &BodyState<f64>) -> [[f64; 12]; 6] {
+pub(crate) fn station_jacobian(st: &Station, a: &BodyState<f64>, b: &BodyState<f64>) -> [[f64; 12]; 6] {
     let var = |k: usize| Dual::<12>::var(0.0, k);
     let seed = |s: &BodyState<f64>, o: usize| BodyState::<Dual<12>> {
         x: Vec3::cst(s.x) + Vec3::new(var(o), var(o + 1), var(o + 2)),

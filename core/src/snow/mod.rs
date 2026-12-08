@@ -21,11 +21,13 @@
 //!   matter. It requires k_e > sup p_col', asserted in [`Snowpack::new`].
 
 pub mod column;
+pub mod columns;
 pub mod flow;
 pub mod memory;
 pub mod terrain;
 
 pub use column::{ColumnLaw, Layer};
+pub use columns::{COLUMN_CELL, Columns};
 pub use flow::{Edge, Edges, FlowLayer, StepReport};
 pub use memory::{Breakpoint, GridLine, Memory, Part};
 pub use terrain::{Terrain, Wave};
@@ -281,15 +283,17 @@ pub struct Snow {
     pub terrain: Terrain,
     pub pack: Snowpack,
     pub memory: Memory,
+    /// Short-term plastic memory as columns (decision 0010).
+    pub columns: Columns,
 }
 
 impl Snow {
     /// No snow: contact is disabled.
     pub fn none() -> Self {
-        Self { terrain: Terrain::None, pack: Snowpack::groomed(), memory: Memory::new(MEMORY_CELL) }
+        Self { terrain: Terrain::None, pack: Snowpack::groomed(), memory: Memory::new(MEMORY_CELL), columns: Columns::new(COLUMN_CELL) }
     }
     pub fn new(terrain: Terrain, pack: Snowpack) -> Self {
-        Self { terrain, pack, memory: Memory::new(MEMORY_CELL) }
+        Self { terrain, pack, memory: Memory::new(MEMORY_CELL), columns: Columns::new(COLUMN_CELL) }
     }
     /// Current surface height: undisturbed surface minus plastic sinkage.
     pub fn surface(&self, x: f64, y: f64) -> f64 {

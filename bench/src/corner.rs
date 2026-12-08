@@ -13,7 +13,7 @@ use crate::rig::{BINDING_BETA, BINDING_K, BINDING_KR, BOOT_SOLE, HEEL_K_LONG};
 use edge_core::body::{Body, BodyId, BodyState, Wrench};
 use edge_core::joint::{Joint6, Joints};
 use edge_core::math::{Mat3, Quat, Real, Vec3, det};
-use edge_core::ski::{ContactSettings, Discretization, Placement, SkiContact, SkiDesign, SkiModel, SkiProfile};
+use edge_core::ski::{ColumnContact, ColumnSettings, ContactSettings, ContactView, Discretization, Placement, SkiContact, SkiDesign, SkiModel, SkiProfile};
 use edge_core::snow::{Snow, Snowpack, Terrain};
 use edge_core::system::{EvalCtx, ForceSystem, TermBodies};
 use edge_core::world::{SystemId, World};
@@ -100,6 +100,21 @@ impl ForceSystem for Drive {
     edge_core::forward_terms!();
 }
 
+/// Either contact model, as built (before it joins the world).
+trait ContactSys: ContactView {
+    fn into_system(self: Box<Self>) -> Box<dyn edge_core::system::ForceSystem>;
+}
+impl ContactSys for SkiContact {
+    fn into_system(self: Box<Self>) -> Box<dyn edge_core::system::ForceSystem> {
+        self
+    }
+}
+impl ContactSys for ColumnContact {
+    fn into_system(self: Box<Self>) -> Box<dyn edge_core::system::ForceSystem> {
+        self
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CornerSpec {
     pub ski: SkiDesign,
@@ -113,6 +128,8 @@ pub struct CornerSpec {
     pub h: f64,
     pub disc: Discretization,
     pub contact: ContactSettings,
+    /// Use the column contact (decision 0010) instead.
+    pub columns: Option<ColumnSettings>,
 }
 
 pub struct Corner {
@@ -121,6 +138,7 @@ pub struct Corner {
     pub contact: SystemId,
     pub carriage: BodyId,
     pub drive: SystemId,
+    pub columns: bool,
 }
 
 impl Corner {
@@ -132,7 +150,10 @@ impl Corner {
         let s_mount = profile.s_mount();
         let origin = rot.mul_vec(Vec3::new(-s_mount, 0.0, 0.0)) + Vec3::new(0.0, 0.0, 0.05);
         let ski = SkiModel::build(&mut world, profile, spec.disc, Placement { origin, rot }, Some(BOOT_SOLE));
-        let contact = SkiContact::new(&ski, spec.contact);
+        let contact: Box<dyn ContactSys> = match spec.columns {
+            Some(cs) => Box::new(ColumnContact::new(&ski, cs)),
+            None => Box::new(SkiContact::new(&ski, spec.contact)),
+        };
         // Lower until the lowest section vertex is 10 µm above the snow.
         let states = world.states();
         let mut gap = f64::INFINITY;
@@ -166,14 +187,14 @@ impl Corner {
             Joint6::at_rest(carriage, &states[carriage], bh, &states[bh], heel_w, &rot, heel_k, cb(heel_k)),
         ];
         world.add_system(Box::new(Joints::new("binding", binding)));
-        let contact = world.add_system(Box::new(contact));
+        let contact = world.add_system(contact.into_system());
         let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, k_r: 2.0e5, c_r: 2.0e5 * 2.0e-3, pitch_free: false, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
         world.snow = Snow::new(terrain, spec.pack.clone());
-        Self { world, ski, contact, carriage, drive }
+        Self { world, ski, contact, carriage, drive, columns: spec.columns.is_some() }
     }
 
-    pub fn contact(&self) -> &SkiContact {
-        self.world.system::<SkiContact>(self.contact)
+    pub fn contact(&self) -> &dyn ContactView {
+        if self.columns { self.world.system::<ColumnContact>(self.contact) } else { self.world.system::<SkiContact>(self.contact) }
     }
 
     pub fn drive_mut(&mut self) -> &mut Drive {
@@ -207,7 +228,7 @@ impl Corner {
 /// loaded station (load > 0.5 N), in the plane normal to `n`, least squares
 /// (Kåsa). Positive when its centre lies toward `inside`. NaN with fewer
 /// than three loaded stations.
-pub fn edge_line_radius(world: &World, ski: &SkiModel, c: &SkiContact, n: Vec3, inside: Vec3) -> f64 {
+pub fn edge_line_radius(world: &World, ski: &SkiModel, c: &dyn ContactView, n: Vec3, inside: Vec3) -> f64 {
     let states = world.states();
     let a = if n.x.abs() < 0.9 { n.cross(Vec3::X) } else { n.cross(Vec3::Y) };
     let a = a * (1.0 / a.norm());
