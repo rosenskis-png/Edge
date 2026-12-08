@@ -433,6 +433,20 @@ fn profile(sl: &Sledge) {
             })
             .collect();
         println!("      ski {i} s:v_lat(mm/s)  {}", lat.join(" "));
+        // Lateral force per station (N, same axis), total and its friction part.
+        let fl: Vec<String> = c
+            .stations()
+            .iter()
+            .zip(c.reports())
+            .filter(|(_, r)| r.load > 0.5)
+            .map(|(st, r)| {
+                let (_, rot) = st.pose(&states[sl.skis[i].bodies[st.node]], &states[sl.skis[i].bodies[st.node + 1]]);
+                let y = rot.col(1);
+                let y = (y - sl.normal * y.dot(sl.normal)) * (1.0 / (y - sl.normal * y.dot(sl.normal)).norm());
+                format!("{:.2}:{:+.0}/{:+.0}", st.s, r.force.dot(y), r.friction.dot(y))
+            })
+            .collect();
+        println!("      ski {i} s:F_lat/fric(N)  {}", fl.join(" "));
     }
 }
 
@@ -482,5 +496,14 @@ fn edge_radius(sl: &Sledge, i: usize) -> f64 {
         }
         *x = det3(&mj) / dt;
     }
-    (0.25 * (sol[0] * sol[0] + sol[1] * sol[1]) - sol[2]).sqrt()
+    // Centre (−D/2, −E/2) in centred coordinates; + when it lies on the
+    // side of ski 1 (the turn's inside).
+    let inside = {
+        let (q0, _) = sl.mount_pose(0);
+        let (q1, _) = sl.mount_pose(1);
+        let w = q1 - q0;
+        (w.dot(a), w.dot(d))
+    };
+    let side = (-0.5 * sol[0]) * inside.0 + (-0.5 * sol[1]) * inside.1;
+    (0.25 * (sol[0] * sol[0] + sol[1] * sol[1]) - sol[2]).sqrt() * side.signum()
 }
