@@ -116,10 +116,46 @@ struct ElemEval<T: Real> {
 #[derive(Clone, Copy, Debug)]
 struct Cand {
     b: f64,
-    ring: usize,
-    vert: usize,
+    /// The swept edge, from (ring, vertex) `(ja, ka)` to `(jb, kb)` of the
+    /// element.
+    ja: usize,
+    ka: usize,
+    jb: usize,
+    kb: usize,
     sigma: f64,
     tau: f64,
+}
+
+impl Cand {
+    /// Along the ski between neighbouring rings: the only edges the crease
+    /// filter's lift applies to.
+    fn is_line(&self) -> bool {
+        self.ka == self.kb && self.jb == self.ja + 1
+    }
+}
+
+/// Which mesh edges the step sweep scans (env `SWEEP_EDGES`): `lines`
+/// (default; along the ski only), `all` (every edge of a downward
+/// triangle: the reference), `sil` (those on the silhouette against the
+/// motion).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SweepEdges {
+    Lines,
+    All,
+    Silhouette,
+}
+
+/// A mesh edge for the sweep: its two (ring, vertex) ends and its adjacent
+/// triangles as (quad index, triangle 0 or 1).
+type SweptEdge = ((usize, usize), (usize, usize), [Option<(usize, usize)>; 2]);
+
+fn sweep_edges() -> SweepEdges {
+    static MODE: std::sync::OnceLock<SweepEdges> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("SWEEP_EDGES").as_deref() {
+        Ok("all") => SweepEdges::All,
+        Ok("sil") => SweepEdges::Silhouette,
+        _ => SweepEdges::Lines,
+    })
 }
 
 /// A triangle's sums over its columns, in f64: the pressure moments
@@ -552,64 +588,88 @@ impl ColumnContact {
                 outn.push(rv.mul_vec(Vec3::new(0.0, n[0], n[1])));
             }
         }
-        static SIL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let silhouette = *SIL.get_or_init(|| std::env::var("SIL").as_deref() == Ok("1"));
         let vi = |r: usize, k: usize| r * nv + k;
-        let mut ng = vec![Vec3::ZERO; nv];
-        let mut ns = vec![Vec3::ZERO; nv];
-        let mut sil = vec![false; nv];
+        let ri0 = el.rings.start;
+        let at0 = |r: usize, k: usize| self.start[ri0 + r].as_ref().unwrap()[k];
+        // Outward normals of the two triangles of each quad (j, k), as the
+        // f64 pass splits it ([A, B, C], [A, C, D] with A = (j, k),
+        // B = (j, k+1), C = (j+1, k+1), D = (j+1, k)), at the guess and at
+        // the start.
+        let mut tn = vec![[[Vec3::ZERO; 2]; 2]; (nr - 1) * nv];
         for j in 0..nr - 1 {
-            let (s0, s1) = (self.start[el.rings.start + j].as_ref().unwrap(), self.start[el.rings.start + j + 1].as_ref().unwrap());
-            // Outward normals of the strip's ruled faces (sidecut flare
-            // included) at the guess and at the start.
             for k in 0..nv {
                 let k1 = (k + 1) % nv;
-                let quad = |q: &dyn Fn(usize, usize) -> Vec3| (q(0, k1) - q(0, k) + q(1, k1) - q(1, k)).cross(q(1, k) - q(0, k) + q(1, k1) - q(0, k1));
-                let g = quad(&|r, m| vv[vi(j + r, m)]);
-                ng[k] = if g.dot(outn[vi(j, k)]) < 0.0 { -g } else { g };
-                let st = quad(&|r, m| if r == 0 { s0[m] } else { s1[m] });
-                ns[k] = if st.dot(ng[k]) < 0.0 { -st } else { st };
+                let o = outn[vi(j, k)];
+                let orient = |n: Vec3| if n.dot(o) < 0.0 { -n } else { n };
+                for (w, q) in [(0, &(|r: usize, m: usize| vv[vi(r, m)]) as &dyn Fn(usize, usize) -> Vec3), (1, &at0)] {
+                    let (a_, b_, c_, d_) = (q(j, k), q(j, k1), q(j + 1, k1), q(j + 1, k));
+                    tn[j * nv + k][w] = [orient((b_ - a_).cross(c_ - a_)), orient((c_ - a_).cross(d_ - a_))];
+                }
             }
-            // Only a silhouette line against the motion (its two faces on
-            // opposite sides of it, at the start or the guess) traces the
-            // bottom of the swept volume; the rest of that bottom is the
-            // start pose (in memory) and the end pose (plain columns). Its
-            // neighbours are scanned too, for the strip's rotation and its
-            // two ends' different motions.
+        }
+        // The swept edges: every mesh edge (along the ski, across it on a
+        // ring, the quad diagonals) with its adjacent triangles. The bottom
+        // of the swept volume is the start pose (in memory), the end pose
+        // (plain columns) and the patches these edges sweep. Under
+        // translation only an edge whose two triangles lie on opposite
+        // sides of the motion (a silhouette) can be on that bottom.
+        let mode = sweep_edges();
+        let mut edges: Vec<SweptEdge> = Vec::new();
+        for j in 0..nr {
             for k in 0..nv {
-                let km = (k + nv - 1) % nv;
-                let m = (s0[k] - vv[vi(j, k)]) + (s1[k] - vv[vi(j + 1, k)]);
-                sil[k] = ng[km].dot(m) * ng[k].dot(m) <= 0.0 || ns[km].dot(m) * ns[k].dot(m) <= 0.0;
-            }
-            for k in 0..nv {
-                let km = (k + nv - 1) % nv;
-                if !(lower[vi(j, k)] || lower[vi(j, km)]) {
-                    continue;
-                }
-                if silhouette && !(sil[km] || sil[k] || sil[(k + 1) % nv]) {
-                    continue;
-                }
-                let (a0, b0, a1, b1) = (s0[k], s1[k], vv[vi(j, k)], vv[vi(j + 1, k)]);
-                let corners = [a0, b0, a1, b1];
-                if corners.iter().all(|q| z0(q.x, q.y) - q.z + slack * 1e-2 <= pack.elastic_limit()) {
-                    continue;
-                }
-                let pl = |q: Vec3| [q.x, q.y];
-                let pts = [pl(a0), pl(b0), pl(a1), pl(b1)];
-                hull_cells(&pts, cols, |ii, jj| {
-                    let (x, y) = cols.centre(ii, jj);
-                    let Some((s, t)) = invert_bilinear(pts[0], pts[1], pts[2], pts[3], x, y) else { return };
-                    let z = (1.0 - s) * (1.0 - t) * a0.z + s * (1.0 - t) * b0.z + (1.0 - s) * t * a1.z + s * t * b1.z;
-                    let bd = z0(x, y) - z;
-                    if plastic(pack, bd) <= reader.get(ii, jj) {
-                        return;
+                let (k1, km) = ((k + 1) % nv, (k + nv - 1) % nv);
+                let strip = |jj: usize, kk: usize, t: usize| Some((jj * nv + kk, t));
+                if j + 1 < nr {
+                    edges.push(((j, k), (j + 1, k), [strip(j, k, 1), strip(j, km, 0)]));
+                    if mode != SweepEdges::Lines {
+                        edges.push(((j, k), (j + 1, k1), [strip(j, k, 0), strip(j, k, 1)]));
                     }
-                    let ent = cands.entry((ii, jj)).or_insert(Cand { b: f64::NEG_INFINITY, ring: j, vert: k, sigma: s, tau: t });
-                    if bd > ent.b {
-                        *ent = Cand { b: bd, ring: j, vert: k, sigma: s, tau: t };
-                    }
-                });
+                }
+                if mode != SweepEdges::Lines {
+                    let below = if j > 0 { strip(j - 1, k, 1) } else { None };
+                    let above = if j + 1 < nr { strip(j, k, 0) } else { None };
+                    edges.push(((j, k), (j, k1), [above, below]));
+                }
             }
+        }
+        for &((ja, ka), (jb, kb), adj) in &edges {
+            let tris: Vec<[Vec3; 2]> = adj.iter().flatten().map(|&(q, t)| [tn[q][0][t], tn[q][1][t]]).collect();
+            // Only edges of triangles facing down (at the guess or start).
+            if mode == SweepEdges::Lines {
+                if !(lower[vi(ja, ka)] || lower[vi(ja, (ka + nv - 1) % nv)]) {
+                    continue;
+                }
+            } else if !tris.iter().any(|n| n[0].z < 0.0 || n[1].z < 0.0) {
+                continue;
+            }
+            let (a0, b0, a1, b1) = (at0(ja, ka), at0(jb, kb), vv[vi(ja, ka)], vv[vi(jb, kb)]);
+            if mode == SweepEdges::Silhouette && tris.len() == 2 {
+                let m = (a1 - a0) + (b1 - b0);
+                let side = |w: usize| tris[0][w].dot(m) * tris[1][w].dot(m) <= 0.0;
+                if !side(0) && !side(1) {
+                    continue;
+                }
+            }
+            let corners = [a0, b0, a1, b1];
+            if corners.iter().all(|q| z0(q.x, q.y) - q.z + slack * 1e-2 <= pack.elastic_limit()) {
+                continue;
+            }
+            let pl = |q: Vec3| [q.x, q.y];
+            let pts = [pl(a0), pl(b0), pl(a1), pl(b1)];
+            hull_cells(&pts, cols, |ii, jj| {
+                let (x, y) = cols.centre(ii, jj);
+                let Some((s, t)) = invert_bilinear(pts[0], pts[1], pts[2], pts[3], x, y) else { return };
+                let z = (1.0 - s) * (1.0 - t) * a0.z + s * (1.0 - t) * b0.z + (1.0 - s) * t * a1.z + s * t * b1.z;
+                let bd = z0(x, y) - z;
+                if plastic(pack, bd) <= reader.get(ii, jj) {
+                    return;
+                }
+                let cand = Cand { b: bd, ja, ka, jb, kb, sigma: s, tau: t };
+                let ent = cands.entry((ii, jj)).or_insert(Cand { b: f64::NEG_INFINITY, ..cand });
+                if bd > ent.b {
+                    *ent = cand;
+                }
+            });
         }
         // Dense by row: runs of consecutive columns.
         let mut keys: Vec<(i64, i64)> = cands.keys().map(|&(ii, jj)| (jj, ii)).collect();
@@ -906,10 +966,10 @@ impl ColumnContact {
         // The swept depth b at column (x, y) of a candidate, over T.
         let start = &self.start;
         let patch = |verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64| -> T {
-            let (j, k, s, t) = (cd.ring, cd.vert, cd.sigma, cd.tau);
-            let a0 = Vec3::<T>::cst(start[first_ring + j].as_ref().unwrap()[k]);
-            let b0 = Vec3::<T>::cst(start[first_ring + j + 1].as_ref().unwrap()[k]);
-            let (a1, b1) = (verts[vi(j, k)], verts[vi(j + 1, k)]);
+            let (s, t) = (cd.sigma, cd.tau);
+            let a0 = Vec3::<T>::cst(start[first_ring + cd.ja].as_ref().unwrap()[cd.ka]);
+            let b0 = Vec3::<T>::cst(start[first_ring + cd.jb].as_ref().unwrap()[cd.kb]);
+            let (a1, b1) = (verts[vi(cd.ja, cd.ka)], verts[vi(cd.jb, cd.kb)]);
             let p = a0 * T::cst((1.0 - s) * (1.0 - t)) + b0 * T::cst(s * (1.0 - t)) + a1 * T::cst((1.0 - s) * t) + b1 * T::cst(s * t);
             let ps_ = (b0 - a0) * T::cst(1.0 - t) + (b1 - a1) * T::cst(t);
             let pt_ = (a1 - a0) * T::cst(1.0 - s) + (b1 - b0) * T::cst(s);
@@ -1009,8 +1069,8 @@ impl ColumnContact {
             ensure!(j + 1);
             for w in swept {
                 if let Some(cd) = &w.cand {
-                    ensure!(cd.ring);
-                    ensure!(cd.ring + 1);
+                    ensure!(cd.ja);
+                    ensure!(cd.jb);
                 }
             }
             let qt = [verts[t3[0]], verts[t3[1]], verts[t3[2]]];
@@ -1073,11 +1133,14 @@ impl ColumnContact {
                 let zbar = alpha + beta * xr + gamma * yr + zc;
                 let delta = T::cst(zg) - zbar;
                 let bt = w.cand.as_ref().map(|cd| {
-                    let js = cd.ring;
+                    let js = cd.ja;
+                    if !cd.is_line() {
+                        return patch(&verts, cd, x, y);
+                    }
                     if creases_t[js].is_none() {
                         creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
                     }
-                    patch(&verts, cd, x, y) - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.vert)
+                    patch(&verts, cd, x, y) - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka)
                 });
                 let mut crush_w = T::zero();
                 let pd = if let Some(bt) = bt.filter(|bt| bt.val() > delta.val()) {
@@ -1246,11 +1309,15 @@ impl ColumnContact {
             // Every column swept this step keeps its swept depth (filtered
             // as the surface is), in contact now or not.
             for ((ii, jj), cd) in sw.iter() {
-                let js = cd.ring;
-                if creases_t[js].is_none() {
-                    creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
-                }
-                let b = cd.b - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.vert).val();
+                let js = cd.ja;
+                let b = if cd.is_line() {
+                    if creases_t[js].is_none() {
+                        creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
+                    }
+                    cd.b - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka).val()
+                } else {
+                    cd.b
+                };
                 col.raises.push((ii, jj, plastic(pack, b)));
             }
             col.max_sinkage = col.max_sinkage.max(max_sink);

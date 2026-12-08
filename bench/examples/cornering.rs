@@ -18,6 +18,8 @@
 //! CONTACT=columns: the column contact (0010); then CELL is the column cell
 //! (mm), RING the ring spacing (mm), FILTER the crease filter. TOL: Newton
 //! tolerance (m/s and N·s). EDGE_R: steel edge corner radius (mm; 0.05).
+//! DEMAND=k: replaces F by the push that makes the lateral demand on the
+//! snow k·tan θ of the vertical load (a carve needs k < 1).
 use edge_bench::corner::{Corner, CornerSpec, Drive};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
@@ -88,6 +90,16 @@ fn main() {
     let r0 = c.edge_radius();
     let load_n = |c: &Corner| c.contact().reports().iter().map(|s| s.load).sum::<f64>();
     println!("  settled in {:.0} s: load {:.0} N, edge line radius {r0:.1} m", wall.elapsed().as_secs_f64(), load_n(&c));
+    // DEMAND = k: the push that makes the lateral demand on the snow,
+    // (m·v²/R − F)/(m·g), equal to k·tan θ at the settled edge-line radius.
+    let f_side = match env("DEMAND") {
+        Some(k) => {
+            let f = load * (speed * speed / r0 - k * 9.81 * det::tan(edge.to_radians()));
+            println!("  DEMAND {k}·tan θ: side force {f:+.1} N");
+            f
+        }
+        None => f_side,
+    };
     {
         let d = c.drive_mut();
         d.c_lat = 0.0;
