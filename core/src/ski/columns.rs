@@ -143,7 +143,15 @@ enum SweepEdges {
     Lines,
     All,
     Silhouette,
+    /// Lines along the ski on the silhouette.
+    SilLines,
 }
+
+/// Depth (m) below which a face's travel along its own normal within a
+/// step counts as tangent for the silhouette test: the most a skipped edge
+/// can cut below the start and end poses. Well below the 5–10 µm a first
+/// load leaves in hard snow (Theile et al. 2009).
+const SIL_TOL: f64 = 1e-6;
 
 /// A mesh edge for the sweep: its two (ring, vertex) ends and its adjacent
 /// triangles as (quad index, triangle 0 or 1).
@@ -154,6 +162,7 @@ fn sweep_edges() -> SweepEdges {
     *MODE.get_or_init(|| match std::env::var("SWEEP_EDGES").as_deref() {
         Ok("all") => SweepEdges::All,
         Ok("sil") => SweepEdges::Silhouette,
+        Ok("sil-lines") => SweepEdges::SilLines,
         _ => SweepEdges::Lines,
     })
 }
@@ -621,11 +630,11 @@ impl ColumnContact {
                 let strip = |jj: usize, kk: usize, t: usize| Some((jj * nv + kk, t));
                 if j + 1 < nr {
                     edges.push(((j, k), (j + 1, k), [strip(j, k, 1), strip(j, km, 0)]));
-                    if mode != SweepEdges::Lines {
+                    if matches!(mode, SweepEdges::All | SweepEdges::Silhouette) {
                         edges.push(((j, k), (j + 1, k1), [strip(j, k, 0), strip(j, k, 1)]));
                     }
                 }
-                if mode != SweepEdges::Lines {
+                if matches!(mode, SweepEdges::All | SweepEdges::Silhouette) {
                     let below = if j > 0 { strip(j - 1, k, 1) } else { None };
                     let above = if j + 1 < nr { strip(j, k, 0) } else { None };
                     edges.push(((j, k), (j, k1), [above, below]));
@@ -643,9 +652,17 @@ impl ColumnContact {
                 continue;
             }
             let (a0, b0, a1, b1) = (at0(ja, ka), at0(jb, kb), vv[vi(ja, ka)], vv[vi(jb, kb)]);
-            if mode == SweepEdges::Silhouette && tris.len() == 2 {
-                let m = (a1 - a0) + (b1 - b0);
-                let side = |w: usize| tris[0][w].dot(m) * tris[1][w].dot(m) <= 0.0;
+            if matches!(mode, SweepEdges::Silhouette | SweepEdges::SilLines) && tris.len() == 2 {
+                // Each face's travel along its own normal: a face moving
+                // within `SIL_TOL` of its own plane is tangent to the
+                // motion, and the edge between it and any other face cuts
+                // no deeper than that below the start and end poses.
+                let m = ((a1 - a0) + (b1 - b0)) * 0.5;
+                let along = |n: Vec3| n.dot(m) / n.norm().max(1e-300);
+                let side = |w: usize| {
+                    let (d0, d1) = (along(tris[0][w]), along(tris[1][w]));
+                    (d0 > SIL_TOL && d1 < -SIL_TOL) || (d0 < -SIL_TOL && d1 > SIL_TOL)
+                };
                 if !side(0) && !side(1) {
                     continue;
                 }
