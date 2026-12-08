@@ -856,7 +856,7 @@ impl Memory {
         }
         let c = self.cell;
         let (dx, dy) = (xb - xa, yb - ya);
-        let Scratch { ts, terms, lines, groups, own_ends, spare, sub } = sc;
+        let Scratch { ts, terms, lines, groups, own_ends, spare } = sc;
         ts.clear();
         ts.extend([Breakpoint::fixed(0.0), Breakpoint::fixed(1.0)]);
         for ((la, lb), (a, b)) in [((1.0, 0.0), (xa, xb)), ((0.0, 1.0), (ya, yb)), ((1.0, -1.0), (xa - ya, xb - yb))] {
@@ -942,57 +942,72 @@ impl Memory {
                 single(lines[0].2, &mut prev, out);
                 continue;
             }
-            // The active plane at t, chosen as [`Terms::active`] does.
-            let active = |t: f64| -> [f64; 3] {
-                let (mut best, mut v) = (0, f64::NEG_INFINITY);
+            // The envelope's active plane can change only where it crosses
+            // another plane: walk from crossing to crossing of the active
+            // one. At a crossing (and at g0) the plane active just after it
+            // is the one [`Terms::active`] picks at any point before the
+            // next crossing: within a group the lowest value, then the
+            // lowest slope; across groups the highest, then the highest
+            // slope (values equal to rounding count as ties).
+            let tie = |v: f64| 1e-12 * (1.0 + v.abs());
+            let pick = |t: f64| -> usize {
+                let mut best: Option<(usize, f64, f64)> = None;
                 for &(s, e) in groups.iter() {
-                    let (mut k, mut fv) = (s, f64::INFINITY);
+                    let mut low: Option<(usize, f64, f64)> = None;
                     for (i, l) in lines.iter().enumerate().take(e).skip(s) {
                         let u = l.0 + l.1 * t;
-                        if u < fv {
-                            (k, fv) = (i, u);
+                        if low.is_none_or(|(_, v, sl)| u < v - tie(v) || (u <= v + tie(v) && l.1 < sl)) {
+                            low = Some((i, u, l.1));
                         }
                     }
-                    if fv > v {
-                        (best, v) = (k, fv);
+                    let Some((k, v, sl)) = low else { continue };
+                    if best.is_none_or(|(_, bv, bs)| v > bv + tie(bv) || (v >= bv - tie(bv) && sl > bs)) {
+                        best = Some((k, v, sl));
                     }
                 }
-                lines[best].2
+                best.map_or(0, |b| b.0)
             };
-            sub.clear();
-            sub.push((g0, usize::MAX, usize::MAX));
-            for i in 0..lines.len() {
-                for j in i + 1..lines.len() {
-                    let ds = lines[j].1 - lines[i].1;
+            let mut cur = pick(g0);
+            if prev.is_some_and(|q| !same(&q, &lines[cur].2)) {
+                out.push(w[0]);
+            }
+            prev = Some(lines[cur].2);
+            let mut lo = g0;
+            loop {
+                // The first crossing of `cur` after lo, computed as for an
+                // ordered pair (a < b) so its value does not depend on
+                // which of the two is active.
+                let mut next: Option<(f64, usize, usize)> = None;
+                for j in 0..lines.len() {
+                    if j == cur {
+                        continue;
+                    }
+                    let (a, b) = (cur.min(j), cur.max(j));
+                    let ds = lines[b].1 - lines[a].1;
                     if ds == 0.0 {
                         continue;
                     }
-                    let t = (lines[i].0 - lines[j].0) / ds;
-                    if t > g0 + 1e-12 && t < g1 - 1e-12 {
-                        let (p, q) = (lines[i].2, lines[j].2);
+                    let t = (lines[a].0 - lines[b].0) / ds;
+                    if t > lo + 1e-12 && t < g1 - 1e-12 && next.is_none_or(|n| t < n.0) {
+                        let (p, q) = (lines[a].2, lines[b].2);
                         let (ga, gb) = (p[1] - q[1], p[2] - q[2]);
                         if ga * ga + gb * gb >= 1e-24 {
-                            sub.push((t, i, j));
+                            next = Some((t, a, b));
                         }
                     }
                 }
-            }
-            sub.sort_by(|p, q| p.0.total_cmp(&q.0));
-            sub.dedup_by(|p, q| (p.0 - q.0).abs() < 1e-12);
-            for k in 0..sub.len() {
-                let t1 = sub.get(k + 1).map_or(g1, |n| n.0);
-                let pl = active(0.5 * (sub[k].0 + t1));
+                let Some((t, a, b)) = next else { break };
+                let new = pick(t);
+                let pl = lines[new].2;
                 if prev.is_some_and(|q| !same(&q, &pl)) {
-                    out.push(if k == 0 {
-                        w[0]
-                    } else {
-                        let (p, q) = (lines[sub[k].1].2, lines[sub[k].2].2);
-                        let (a, b) = (p[1] - q[1], p[2] - q[2]);
-                        let norm = (a * a + b * b).sqrt();
-                        Breakpoint::on(sub[k].0, GridLine { a: a / norm, b: b / norm, level: (q[0] - p[0]) / norm })
-                    });
+                    let (p, q) = (lines[a].2, lines[b].2);
+                    let (ga, gb) = (p[1] - q[1], p[2] - q[2]);
+                    let norm = (ga * ga + gb * gb).sqrt();
+                    out.push(Breakpoint::on(t, GridLine { a: ga / norm, b: gb / norm, level: (q[0] - p[0]) / norm }));
                 }
                 prev = Some(pl);
+                cur = new;
+                lo = t;
             }
         }
         out.push(Breakpoint::fixed(1.0));
@@ -1060,7 +1075,6 @@ struct Scratch {
     groups: Vec<(usize, usize)>,
     own_ends: Vec<(f64, f64)>,
     spare: Spare,
-    sub: Vec<(f64, usize, usize)>,
 }
 
 thread_local! {

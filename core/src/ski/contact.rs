@@ -127,6 +127,30 @@ pub struct SkiContact {
     /// imprint sweeps the section between them (facets, decision 0003).
     last_commit: Vec<Option<Vec3>>,
     sweep_from: Vec<Option<Vec3>>,
+    /// Each station's last plan and the pose it was made at (exact bits).
+    /// A plan depends only on the pose, the memory and the last commit, so
+    /// within a step it is reused wherever the solver evaluates the same
+    /// configuration again (the line search's accepted trial is the next
+    /// Jacobian's point, and the commit re-evaluates the converged one).
+    /// Cleared at commit and imprint, when the last commit and the memory
+    /// change.
+    plan_cache: std::sync::Mutex<Vec<Option<(PoseKey, Option<std::sync::Arc<Plan>>)>>>,
+}
+
+/// A station pose as exact bits (position, then the frame row by row).
+type PoseKey = [u64; 12];
+
+fn pose_key(p: Vec3, r: &Mat3) -> PoseKey {
+    let mut k = [0u64; 12];
+    k[0] = p.x.to_bits();
+    k[1] = p.y.to_bits();
+    k[2] = p.z.to_bits();
+    for i in 0..3 {
+        for j in 0..3 {
+            k[3 + 3 * i + j] = r.m[i][j].to_bits();
+        }
+    }
+    k
 }
 
 /// Longest station travel between commits treated as one continuous sweep
@@ -645,6 +669,7 @@ impl SkiContact {
             reports: vec![StationReport::default(); n],
             last_commit: vec![None; n],
             sweep_from: vec![None; n],
+            plan_cache: std::sync::Mutex::new(vec![None; n]),
         }
     }
 
@@ -668,6 +693,65 @@ impl SkiContact {
     /// Lower faces (outward normal pointing down) for frame `r`.
     fn lower(sec: &Section, r: &Mat3) -> Vec<bool> {
         sec.normals.iter().map(|n| r.m[2][1] * n[0] + r.m[2][2] * n[1] < 0.0).collect()
+    }
+
+    fn commit_stations(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
+        let pack = &ctx.snow.pack;
+        for k in 0..self.stations.len() {
+            let (a, b) = self.node_states(k, states);
+            let st = &self.stations[k];
+            let (p, r) = st.pose(&a, &b);
+            // Evaluated against the step's sweep, as in the solve, before
+            // the position is recorded.
+            let plan = self.plan_cached(k, ctx.snow, p, &r);
+            self.sweep_from[k] = self.last_commit[k];
+            self.last_commit[k] = Some(p);
+            let Some(plan) = plan else {
+                self.bristles[k] = Bristle::default();
+                self.reports[k] = StationReport { centroid: p, ..Default::default() };
+                continue;
+            };
+            let jac = station_jacobian(st, &a, &b);
+            let e = self.evaluate(k, ctx.snow, &plan, &jac, ctx.h, &a, &b);
+            let br = &mut self.bristles[k];
+            if e.load <= 0.0 {
+                *br = Bristle::default();
+            } else {
+                let zn = e.z_trial.norm();
+                let (ls, lk) = (pack.mu_static * pack.z_ref, pack.mu_kinetic * pack.z_ref);
+                if br.sliding {
+                    if zn <= lk * (1.0 + 1e-12) {
+                        br.sliding = false;
+                        br.z = e.z_trial;
+                    } else {
+                        br.z = e.z_trial * (lk / zn);
+                    }
+                } else if zn > ls {
+                    br.sliding = true;
+                    br.z = e.z_trial * (lk / zn);
+                } else {
+                    br.z = e.z_trial;
+                }
+            }
+            self.reports[k] = StationReport { load: e.load, force: e.f, friction: e.friction, centroid: e.centroid, max_sinkage: e.max_sinkage, sliding: br.sliding };
+        }
+    }
+
+    /// [`SkiContact::plan`] through the per-station cache (see `plan_cache`).
+    fn plan_cached(&self, k: usize, snow: &Snow, p: Vec3, r: &Mat3) -> Option<std::sync::Arc<Plan>> {
+        let key = pose_key(p, r);
+        if let Some((kk, plan)) = &self.plan_cache.lock().expect("plan cache")[k] {
+            if *kk == key {
+                return plan.clone();
+            }
+        }
+        let plan = self.plan(k, snow, p, r).map(std::sync::Arc::new);
+        self.plan_cache.lock().expect("plan cache")[k] = Some((key, plan.clone()));
+        plan
+    }
+
+    fn clear_plans(&self) {
+        self.plan_cache.lock().expect("plan cache").iter_mut().for_each(|c| *c = None);
     }
 
     fn plan(&self, k: usize, snow: &Snow, p: Vec3, r: &Mat3) -> Option<Plan> {
@@ -1009,7 +1093,7 @@ impl SkiContact {
         let (av, bv) = (s[0].val(), s[1].val());
         let st = &self.stations[i];
         let (p, r) = st.pose(&av, &bv);
-        let Some(plan) = self.plan(i, ctx.snow, p, &r) else { return };
+        let Some(plan) = self.plan_cached(i, ctx.snow, p, &r) else { return };
         let jac = station_jacobian(st, &av, &bv);
         let e = self.evaluate(i, ctx.snow, &plan, &jac, ctx.h, &s[0], &s[1]);
         Self::to_nodes(&jac, e.f, e.m, out);
@@ -1188,12 +1272,16 @@ impl SkiContact {
         let c = snow.memory.cell();
         let cell_of = |q: Vec3| ((q.x / c).floor() as i64, (q.y / c).floor() as i64);
         let steps = ((2.0 * half / (0.125 * c)).ceil() as usize).max(1);
-        let mut cells = std::collections::BTreeSet::new();
+        // Each line sample's cell and depth, kept as the deepest per cell.
+        let mut deepest: std::collections::HashMap<(i64, i64), f64> = std::collections::HashMap::new();
         for &(q0, t) in &lines {
             for i in 0..=steps {
-                cells.insert(cell_of(q0 + t * (-half + 2.0 * half * i as f64 / steps as f64)));
+                let q = q0 + t * (-half + 2.0 * half * i as f64 / steps as f64);
+                let d = depth(q.x, q.y);
+                deepest.entry(cell_of(q)).and_modify(|m| *m = m.max(d)).or_insert(d);
             }
         }
+        let mut cells: std::collections::BTreeSet<(i64, i64)> = deepest.keys().copied().collect();
         for &(ci, cj) in &cells {
             snow.memory.make_detailed(ci, cj);
         }
@@ -1211,13 +1299,8 @@ impl SkiContact {
             let corners = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)].map(|(dx, dy)| (xc + dx * c, yc + dy * c));
             // Deepest point in the cell: a corner or where a line crosses it.
             let mut dl = corners.iter().map(|&(x, y)| depth(x, y)).fold(f64::NEG_INFINITY, f64::max);
-            for &(q0, t) in &lines {
-                for i in 0..=steps {
-                    let q = q0 + t * (-half + 2.0 * half * i as f64 / steps as f64);
-                    if cell_of(q) == (ci, cj) {
-                        dl = dl.max(depth(q.x, q.y));
-                    }
-                }
+            if let Some(&d) = deepest.get(&(ci, cj)) {
+                dl = dl.max(d);
             }
             let de = snow.pack.elastic_limit();
             if dl <= de {
@@ -1254,48 +1337,13 @@ impl ForceSystem for SkiContact {
     crate::forward_terms!();
 
     fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
-        let pack = &ctx.snow.pack;
-        for k in 0..self.stations.len() {
-            let (a, b) = self.node_states(k, states);
-            let st = &self.stations[k];
-            let (p, r) = st.pose(&a, &b);
-            // Evaluated against the step's sweep, as in the solve, before
-            // the position is recorded.
-            let plan = self.plan(k, ctx.snow, p, &r);
-            self.sweep_from[k] = self.last_commit[k];
-            self.last_commit[k] = Some(p);
-            let Some(plan) = plan else {
-                self.bristles[k] = Bristle::default();
-                self.reports[k] = StationReport { centroid: p, ..Default::default() };
-                continue;
-            };
-            let jac = station_jacobian(st, &a, &b);
-            let e = self.evaluate(k, ctx.snow, &plan, &jac, ctx.h, &a, &b);
-            let br = &mut self.bristles[k];
-            if e.load <= 0.0 {
-                *br = Bristle::default();
-            } else {
-                let zn = e.z_trial.norm();
-                let (ls, lk) = (pack.mu_static * pack.z_ref, pack.mu_kinetic * pack.z_ref);
-                if br.sliding {
-                    if zn <= lk * (1.0 + 1e-12) {
-                        br.sliding = false;
-                        br.z = e.z_trial;
-                    } else {
-                        br.z = e.z_trial * (lk / zn);
-                    }
-                } else if zn > ls {
-                    br.sliding = true;
-                    br.z = e.z_trial * (lk / zn);
-                } else {
-                    br.z = e.z_trial;
-                }
-            }
-            self.reports[k] = StationReport { load: e.load, force: e.f, friction: e.friction, centroid: e.centroid, max_sinkage: e.max_sinkage, sliding: br.sliding };
-        }
+        self.commit_stations(ctx, states);
+        // The last commit moved: every cached plan's sweep is stale.
+        self.clear_plans();
     }
 
     fn imprint(&self, states: &[BodyState<f64>], snow: &mut Snow) {
+        self.clear_plans();
         if snow.terrain.is_none() {
             return;
         }
