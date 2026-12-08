@@ -110,6 +110,8 @@ fn main() {
     let every = (0.1 / h).round() as usize;
     let n = (env("T").unwrap_or(2.0) / h).round() as usize;
     let (mut last_head, mut last_pos) = (heading(&c), c.world.bodies[c.carriage].x);
+    let (mut n_it, mut n_line, mut n_solves, mut n_reg) = (0usize, 0usize, 0usize, 0usize);
+    let run_wall = std::time::Instant::now();
     let start = last_pos;
     let mut rows = Vec::new();
     println!("     t(s)   v(m/s)  R_path(m)  R_e(m)  ω/(v/R_e)  slip(°)  load(N)  F_fore  F_aft   M_fore  M_aft  τ_lock (N, N·m)  x_N   x_F (m)  drift (mm)");
@@ -124,7 +126,14 @@ fn main() {
             c.world.newton_trace = Some(Vec::new());
             c.world.jump_report = Some(Vec::new());
         }
-        if let Err(e) = c.world.step_retry(RETRY_DEPTH) {
+        let res = c.world.step_retry(RETRY_DEPTH);
+        if let Ok((st, ns)) = &res {
+            n_it += st.iterations;
+            n_line += st.line_evals;
+            n_solves += ns;
+            n_reg += st.regularized;
+        }
+        if let Err(e) = res {
             println!("  step {i} failed: {e:?}");
             if let Some(t) = c.world.newton_trace.take() {
                 for r in t.iter().take(60) {
@@ -187,6 +196,10 @@ fn main() {
     let m = half.len() as f64;
     let mean = |f: &dyn Fn(&Row) -> f64| half.iter().map(f).sum::<f64>() / m;
     println!(
+        "  run: {} steps, {:.1} ms/step wall, {} solves, Newton its (last solve) {:.2}/step, line evals {:.2}/step, regularized {}",
+        n, run_wall.elapsed().as_secs_f64() * 1e3 / n as f64, n_solves, n_it as f64 / n as f64, n_line as f64 / n as f64, n_reg
+    );
+    println!(
         "  second half: R_path {:.1} m, R_e {:.1} m, ω/(v/R_e) {:.2}, slip {:.2}°  ({:.0} s wall)",
         m / half.iter().map(|r| 1.0 / r.0).sum::<f64>(),
         mean(&|r| r.3),
@@ -195,7 +208,7 @@ fn main() {
         wall.elapsed().as_secs_f64()
     );
     if c.columns {
-        println!("  columns: {} disturbed in {} tiles", c.world.snow.columns.disturbed(), c.world.snow.columns.tile_count());
+        println!("  columns: {} disturbed in {} tiles, {} in contact", c.world.snow.columns.disturbed(), c.world.snow.columns.tile_count(), c.column_count());
     } else {
         let (cells, pieces, lines) = c.world.snow.memory.mesh_counts();
         println!("  memory: {} kinks, {cells} cells with pieces ({pieces} pieces, {lines} lines)", c.world.snow.memory.kink_count());

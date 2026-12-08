@@ -300,7 +300,11 @@ impl World {
                 u.push([b.v.x, b.v.y, b.v.z, b.w.x, b.w.y, b.w.z]);
             }
         }
+        let guess = self.states_from_u(topo, &pred, &u, gh);
         let ctx = EvalCtx { t: self.t + h, h, snow: &self.snow };
+        for s in self.systems.iter_mut() {
+            s.begin_step(&ctx, &guess);
+        }
         let mut mat = topo.matrix.clone();
         let mut g = vec![[0.0; 6]; nv];
         let mut d = vec![[0.0; 6]; nv];

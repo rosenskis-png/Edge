@@ -197,6 +197,11 @@ impl Corner {
         if self.columns { self.world.system::<ColumnContact>(self.contact) } else { self.world.system::<SkiContact>(self.contact) }
     }
 
+    /// Columns in contact at the last commit (column contact only).
+    pub fn column_count(&self) -> usize {
+        if self.columns { self.world.system::<ColumnContact>(self.contact).last_columns } else { 0 }
+    }
+
     pub fn drive_mut(&mut self) -> &mut Drive {
         self.world.system_mut::<Drive>(self.drive)
     }
