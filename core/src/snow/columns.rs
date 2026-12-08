@@ -22,9 +22,9 @@
 //! modelled (they belong to the terrain, at a coarser scale).
 //!
 //! Snow a ski swept through within a step is recorded as the swept patch
-//! itself ([`Columns::sweep`]), not column by column. A tile's patches are
-//! written into its columns only when a body is about to stand over it
-//! ([`Columns::settle`]); until then a read evaluates them at the column
+//! itself ([`Columns::sweep`]), not column by column. A patch is written
+//! into its columns only when a body is about to stand near it
+//! ([`Columns::settle`]); until then a read evaluates it at the column
 //! ([`Reader`]), so the values are the same either way. A fast skid
 //! leaves a strip ≈ v·h wide per step that nothing reads again before it
 //! is forgotten, and its columns are never computed.
@@ -176,9 +176,9 @@ impl Columns {
             }
         }
     }
-    /// Write the recorded patches into the columns of every tile within
+    /// Write into its columns each recorded patch that comes within
     /// `margin` of the convex hull of any of `regions` (where bodies will
-    /// stand next).
+    /// stand next). The others stay pending.
     pub fn settle(&mut self, regions: &[Vec<[f64; 2]>], margin: f64, mem: PatchMemory) {
         if self.tiles.values().all(|t| t.swept.is_empty()) {
             return;
@@ -203,20 +203,29 @@ impl Columns {
             if !hs.iter().any(|(h, b)| c[0] >= b[0] && c[0] <= b[1] && c[1] >= b[2] && c[1] <= b[3] && outside(h, c) <= reach) {
                 continue;
             }
-            // Over the patch's bounds, by the reader's own test (`patch_at`),
-            // so that a column reads the same before and after.
+            // Over the hull of the patch's corners, which holds its plan
+            // (a bilinear patch lies in its corners' hull), grown past
+            // round-off, by the reader's own test (`patch_at`), so that a
+            // column reads the same before and after.
+            let clamp = [ti * TILE, ti * TILE + TILE - 1, tj * TILE, tj * TILE + TILE - 1];
+            let mut keep = Vec::new();
             for p in std::mem::take(&mut tile.swept) {
-                let lo = |a: usize| p.iter().fold(f64::INFINITY, |m, q| m.min(q[a]));
-                let hi = |a: usize| p.iter().fold(f64::NEG_INFINITY, |m, q| m.max(q[a]));
-                let ((i0, i1), (j0, j1)) = (range(cell, lo(0), hi(0)), range(cell, lo(1), hi(1)));
-                for j in j0.max(tj * TILE)..=j1.min(tj * TILE + TILE - 1) {
-                    for i in i0.max(ti * TILE)..=i1.min(ti * TILE + TILE - 1) {
-                        if let Some(v) = patch_at(&p, (i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell, mem) {
-                            tile.raise(split(j).1 * TILE as usize + split(i).1, v);
-                        }
-                    }
+                let corners = p.map(|q| [q[0], q[1]]);
+                // Only a patch that comes within the margin of a region;
+                // the rest stays pending (the reader evaluates it).
+                let ph = hull(corners.to_vec());
+                if !hs.iter().any(|(h, _)| near(&ph, h, margin)) {
+                    keep.push(p);
+                    continue;
                 }
+                let tol = 1e-6 * cell + corners.iter().fold(0.0_f64, |m, q| m.max(q[0].abs()).max(q[1].abs())) * 1e-12;
+                hull_cells_tol(&corners, cell, Some(clamp), tol, |i, j| {
+                    if let Some(v) = patch_at(&p, (i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell, mem) {
+                        tile.raise(split(j).1 * TILE as usize + split(i).1, v);
+                    }
+                });
             }
+            tile.swept = keep;
         }
     }
     /// Register a body's plan outline (any points; their hull is kept) and
@@ -266,16 +275,24 @@ fn range(cell: f64, lo: f64, hi: f64) -> (i64, i64) {
 /// The columns whose centres lie in the convex hull of `pts`, scanned in
 /// lines across the hull's shorter extent, within `clamp` (i₀, i₁, j₀, j₁)
 /// if given.
-pub fn hull_cells(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, mut f: impl FnMut(i64, i64)) {
+pub fn hull_cells(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, f: impl FnMut(i64, i64)) {
+    hull_cells_tol(pts, cell, clamp, 0.0, f);
+}
+
+/// [`hull_cells`] with the hull grown by `tol` (m) in each axis' span, so
+/// that a centre on its boundary is kept despite round-off.
+pub fn hull_cells_tol(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, tol: f64, mut f: impl FnMut(i64, i64)) {
     let lo = |a: usize| pts.iter().fold(f64::INFINITY, |m, p| m.min(p[a]));
     let hi = |a: usize| pts.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p[a]));
     let o = if hi(0) - lo(0) <= hi(1) - lo(1) { 0 } else { 1 };
     let w_ = 1 - o;
     let cl = clamp.unwrap_or([i64::MIN, i64::MAX, i64::MIN, i64::MAX]);
     let (lmin, lmax, smin, smax) = if o == 0 { (cl[0], cl[1], cl[2], cl[3]) } else { (cl[2], cl[3], cl[0], cl[1]) };
-    let (r0, r1) = range(cell, lo(o), hi(o));
+    let (r0, r1) = range(cell, lo(o) - tol, hi(o) + tol);
     for line in r0.max(lmin)..=r1.min(lmax) {
-        let w = (line as f64 + 0.5) * cell;
+        // A line just outside the hull (within `tol`) takes the span at its
+        // extreme.
+        let w = ((line as f64 + 0.5) * cell).clamp(lo(o), hi(o));
         let (mut vlo, mut vhi) = (f64::INFINITY, f64::NEG_INFINITY);
         for p in 0..pts.len() {
             for q in p + 1..pts.len() {
@@ -297,7 +314,7 @@ pub fn hull_cells(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, mut f: i
         if vlo > vhi {
             continue;
         }
-        let (s0, s1) = range(cell, vlo, vhi);
+        let (s0, s1) = range(cell, vlo - tol, vhi + tol);
         for s in s0.max(smin)..=s1.min(smax) {
             if o == 0 { f(line, s) } else { f(s, line) }
         }
@@ -381,6 +398,46 @@ pub fn hull(mut p: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 /// How far `q` lies outside the convex hull `h` (≤ 0 inside). For three or
 /// more vertices, the largest signed distance past an edge line, which
 /// never exceeds the true distance.
+/// Whether convex hulls `a` and `b` (counter-clockwise, as [`hull`] gives
+/// them) may lie within `margin` of each other: no edge normal of either
+/// (nor, for a segment, its direction) separates them by more. Errs toward
+/// true near corners.
+fn near(a: &[[f64; 2]], b: &[[f64; 2]], margin: f64) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a.len() == 1 && b.len() == 1 {
+        let (dx, dy) = (a[0][0] - b[0][0], a[0][1] - b[0][1]);
+        return dx * dx + dy * dy <= margin * margin;
+    }
+    let separated = |ax: [f64; 2]| {
+        let proj = |h: &[[f64; 2]]| h.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| {
+            let d = q[0] * ax[0] + q[1] * ax[1];
+            (lo.min(d), hi.max(d))
+        });
+        let ((alo, ahi), (blo, bhi)) = (proj(a), proj(b));
+        ahi + margin < blo || bhi + margin < alo
+    };
+    for h in [a, b] {
+        let n = h.len();
+        if n < 2 {
+            continue;
+        }
+        for k in 0..n {
+            let (p, q) = (h[k], h[(k + 1) % n]);
+            let (ex, ey) = (q[0] - p[0], q[1] - p[1]);
+            let l = (ex * ex + ey * ey).sqrt();
+            if l == 0.0 {
+                continue;
+            }
+            if separated([ey / l, -ex / l]) || (n == 2 && separated([ex / l, ey / l])) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn outside(h: &[[f64; 2]], q: [f64; 2]) -> f64 {
     let seg = |a: [f64; 2], b: [f64; 2]| {
         let (ex, ey) = (b[0] - a[0], b[1] - a[1]);

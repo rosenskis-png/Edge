@@ -152,11 +152,11 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 
 **Steady skid** (`DRIVE=path SLIP=β`: speed held along the path, heading held at slip β from it, launched at that slip; F = 0; 35°, hard snow H 0.67 N/mm³, μ_k 0.04, μ_c 0.15; 0.5 mm cells, h = 2 ms, T = 0.5 s, second half). The snow's force (pressure and friction) per unit of its vertical part, in the path frame and the ski frame:
 
-| v | slip | drag | side | across the ski | along the ski | ms per step (2 threads) |
+| v | slip | drag | side | across the ski | along the ski | ms per step (2 threads), before / after settle by patch |
 |---|---|---|---|---|---|---|
-| 45 m/s | −10° | 0.165 | 0.660 | 0.679 | −0.048 | 91 |
-| 45 m/s | −30° | 0.391 | 0.588 | 0.705 | −0.045 | 20 |
-| 45 m/s | −60° | 0.643 | 0.337 | 0.725 | −0.030 | 16 |
+| 45 m/s | −10° | 0.165 | 0.660 | 0.679 | −0.048 | 91 / 15.9 |
+| 45 m/s | −30° | 0.391 | 0.588 | 0.705 | −0.045 | 20 / 17.5 |
+| 45 m/s | −60° | 0.643 | 0.337 | 0.725 | −0.030 | 16 / 18.6 |
 | 40 m/s | −30° | 0.391 | 0.588 | 0.705 | −0.045 | 27 |
 | 10 m/s | −30° | 0.386 | 0.590 | 0.704 | −0.039 | |
 
@@ -164,7 +164,11 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 - **Speed:** the forces do not depend on it (10, 40, 45 m/s agree within 0.005). The column law is rate-independent, and nothing in the contact carries snow inertia or spray. Whether real snow stiffens or lightens at 45 m/s is unsourced.
 - **Across the ski:** 0.68–0.73·N, close to tan θ (0.70), from the edge's crush reaction plus μ_c.
 - **Along the ski:** −0.03 to −0.05·N, which is μ_k (the bristle friction opposes the velocity).
-- **Cost:** it rises sharply at small slip, 91 ms per step at −10° against 16–20 at −30° and −60°, and that is not yet explained (Open).
+- **Cost at small slip** was the memory. At −10° the ski runs almost along itself, so its forebody's swept strips lie in the band the afterbody will stand on, and they must be written. A line along the ski that moves 88 mm along itself per step sweeps patches from consecutive 10 mm segments that overlap about nine times. `settle` (70 % of the step) wrote every pending patch of a tile near the band, over the patch's bounding box, inverting the bilinear map at each column.
+- Two changes, results bit-identical (the reader evaluates pending patches itself):
+  - each patch is rasterised over its corners' convex hull, grown by 10⁻⁶ cell past round-off, not its bounds;
+  - only patches within the margin of the band are written (separating-axis test), and the rest stay pending.
+- 91 → 15.9 ms per step at −10°. The 8 m/s carve also gains: 2.8–3.1 → 2.4–2.7 ms per step on 4 threads, A/B back to back.
 
 **Howe with a push the edge can hold** (`DEMAND=k`: F = m·(v²/r₀ − k·g·tan θ), r₀ the settled edge-line radius, so the lateral demand is k·tan θ; V = 8, h = 2 ms, 0.5 mm cells):
 
@@ -206,7 +210,7 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 ## Open
 - **Columns bend tighter than Howe at 8 m/s** (8–20 %, Results), not at 40 m/s, and tighter than the station contact. Measured tracks should decide (the sledge gate, 0007, later).
 - **Per-face pieces for columns that straddle a crease** (lattice noise at the edge). Machining's cell dependence cannot come from fresh snow (Results), so this is the likeliest place.
-- **Skid cost at small slip.** A steady skid at 45 m/s costs 91 ms per 2 ms step at −10° slip, 16–20 at −30° and −60° (Results). Profile it before the game's frame budget is set.
+- **Skid cost against the frame budget.** A steady skid at 45 m/s costs 16–19 ms per 2 ms step on 2 threads, the carve 2.4–2.7 on 4. In a fast skid the next costs are the f64 pass, the dual columns and reads through pending patches (`invert_bilinear`). The overlap of patches from consecutive segments of one line (≈ 9× at 45 m/s) could be removed by sweeping each line as one surface.
 - **Edge sharpness:** the model's grip depends strongly on the steel edge radius (Results). Is the size of that dependence right? No data found yet on edge radius against grip or turn radius.
 - Re-run the remaining 0008 gates (speed limit, static hold, halving) with columns, then decide whether columns become the default.
 - The step-size trend at 35–45° (≈ 2 % per halving).
