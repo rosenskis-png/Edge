@@ -150,8 +150,11 @@ mod tests {
         assert_eq!(c.reader().get(-1, 70), 2e-3);
         assert_eq!(c.get(0, 70), 0.0);
         c.raise(500, 0, 1e-3, 1.5);
+        // A press that raises nothing still counts as a touch (t = 0.5).
         c.forget(2.4);
-        assert_eq!(c.get(-1, 70), 0.0, "forgotten after 2 s");
+        assert_eq!(c.get(-1, 70), 2e-3, "touched 1.9 s ago");
+        c.forget(2.6);
+        assert_eq!(c.get(-1, 70), 0.0, "forgotten 2 s after the last touch");
         assert_eq!(c.get(500, 0), 1e-3);
         let (a, b) = c.range(0.0, 2.0e-3);
         assert_eq!((a, b), (0, 1));

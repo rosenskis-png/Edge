@@ -664,7 +664,7 @@ impl ColumnContact {
                         nval
                     };
                     let nl = nval.norm();
-                    if !(nval.z < -1e-9 * nl) {
+                    if nval.z >= -1e-9 * nl || nval.z.is_nan() {
                         continue;
                     }
                     let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
@@ -1085,7 +1085,7 @@ impl ColumnContact {
                         let l = la + lb * xr + lc * yr;
                         let mut fk = dbar * (w * l);
                         if crush {
-                            fk = fk - c_hat * (kc * gate * crush_w * (l * c2));
+                            fk -= c_hat * (kc * gate * crush_w * (l * c2));
                         }
                         if let Some(col) = collect.as_deref_mut() {
                             if col.face.len() < nv {
@@ -1114,7 +1114,7 @@ impl ColumnContact {
                 let wsum = la * s0 + lb * sx + lc * sy;
                 let mut fk = fdir * wsum;
                 if crush {
-                    fk = fk - c_hat * (kc * gate * (la * k0 + lb * kx + lc * ky) * c2);
+                    fk -= c_hat * (kc * gate * (la * k0 + lb * kx + lc * ky) * c2);
                 }
                 if let Some(col) = collect.as_deref_mut() {
                     if col.face.len() < nv {
