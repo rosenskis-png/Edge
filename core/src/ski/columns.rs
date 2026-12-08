@@ -265,6 +265,7 @@ struct Pass {
     tris: Vec<TriRec>,
     swept: Vec<SweptCol>,
     rel: Vec<usize>,
+    /// Plain columns in contact and their sinkage δ.
     raises: Vec<(i64, i64, f64)>,
     ncols: usize,
     max_sink: f64,
@@ -385,9 +386,9 @@ fn crease_bump<T: Real>(s: T, rho: f64) -> (T, T) {
 }
 
 /// F(b) = b − p_v(b)/k_e and its slope (f64).
-fn plastic(pack: &Snowpack, b: f64) -> (f64, f64) {
-    let (f, slope) = pack.plastic_raw(b);
-    (f.max(0.0), if f > 0.0 { slope } else { 0.0 })
+/// The plastic sinkage a column keeps after being pushed to `b`.
+fn plastic(pack: &Snowpack, b: f64) -> f64 {
+    pack.plastic_after(b)
 }
 
 impl ColumnContact {
@@ -550,7 +551,7 @@ impl ColumnContact {
                     let Some((s, t)) = invert_bilinear(pts[0], pts[1], pts[2], pts[3], x, y) else { return };
                     let z = (1.0 - s) * (1.0 - t) * a0.z + s * (1.0 - t) * b0.z + (1.0 - s) * t * a1.z + s * t * b1.z;
                     let bd = z0(x, y) - z;
-                    if plastic(pack, bd).0 <= reader.get(ii, jj) {
+                    if plastic(pack, bd) <= reader.get(ii, jj) {
                         return;
                     }
                     let ent = cands.entry((ii, jj)).or_insert(Cand { b: f64::NEG_INFINITY, ring: j, vert: k, sigma: s, tau: t });
@@ -776,7 +777,7 @@ impl ColumnContact {
                                 let (chi, dchi) = if band <= 0.0 || dv >= m + band { (1.0, 0.0) } else { ((dv - m) / band, 1.0 / band) };
                                 mc.add(chi * p, chi * kp + dchi * p, xr, yr);
                             }
-                            out.raises.push((ii, jj, plastic(pack, dv).0));
+                            out.raises.push((ii, jj, dv));
                             out.ncols += 1;
                             out.max_sink = out.max_sink.max(dv);
                         }
@@ -947,7 +948,7 @@ impl ColumnContact {
         let mut ncols = *pncols;
         let mut max_sink = *pmax;
         if let Some(col) = collect.as_deref_mut() {
-            col.raises.extend_from_slice(praises);
+            col.raises.extend(praises.iter().map(|&(ii, jj, dv)| (ii, jj, plastic(pack, dv))));
         }
         for rec in tris.iter() {
             let TriRec { j, k, t3, o: [o_x, o_y], crush, mo, mc, .. } = *rec;
@@ -1034,7 +1035,7 @@ impl ColumnContact {
                     // elastically from F(b) (no re-crush by a
                     // trailing face).
                     if let Some(col) = collect.as_deref_mut() {
-                        col.raises.push((ii, jj, plastic(pack, bt.val()).0));
+                        col.raises.push((ii, jj, plastic(pack, bt.val())));
                     }
                     (pack.virgin(bt) - (bt - delta) * pack.ke).max_r(T::zero())
                 } else {
@@ -1055,7 +1056,7 @@ impl ColumnContact {
                         }
                     }
                     if let Some(col) = collect.as_deref_mut() {
-                        col.raises.push((ii, jj, plastic(pack, delta.val()).0));
+                        col.raises.push((ii, jj, plastic(pack, delta.val())));
                     }
                     pr
                 };
@@ -1200,7 +1201,7 @@ impl ColumnContact {
                     creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
                 }
                 let b = cd.b - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.vert).val();
-                col.raises.push((ii, jj, plastic(pack, b).0));
+                col.raises.push((ii, jj, plastic(pack, b)));
             }
             col.max_sinkage = col.max_sinkage.max(max_sink);
             col.columns += ncols;
