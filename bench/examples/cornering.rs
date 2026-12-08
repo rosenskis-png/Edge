@@ -8,10 +8,15 @@
 //! Env: F (side force toward the inside, N; default 0), V (m/s, 3), LOAD
 //! (kg, 43), HV (N/mm³, Table 1), EDGE (deg, 35), T (s after launch, 2),
 //! H (ms, 2), PITCH_KR (N·m/rad, 0), CELL (memory cell, mm; 2), MU_K,
-//! MU_CRUSH, SWEEP.
-use edge_bench::corner::{Corner, CornerSpec};
+//! MU_CRUSH, SWEEP, LOCK (1: yaw locked to rotate at v/R_e, a forced pure
+//! carve; τ_lock is then the yaw torque the snow fails to supply, + into
+//! the turn). Snow yaw moment (M) and side force (F) about the carriage,
+//! split fore/aft of it, + into the turn. PITCH_FREE=1: the drive holds
+//! roll only. x_N, x_F: load and side-force centroids ahead of the
+//! carriage (m).
+use edge_bench::corner::{Corner, CornerSpec, Drive};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
-use edge_core::math::det;
+use edge_core::math::{Vec3, det};
 use edge_core::ski::{ContactSettings, Discretization};
 use edge_core::snow::{Memory, Snowpack};
 
@@ -65,9 +70,18 @@ fn main() {
         d.c_lat = 0.0;
         d.lateral = f_side;
         d.speed = speed;
+        d.pitch_free = env("PITCH_FREE") == Some(1.0);
     }
     c.launch(speed, speed / r0);
     c.world.t = 0.0;
+    let lock = env("LOCK") == Some(1.0);
+    if lock {
+        let st = c.world.bodies[c.carriage].state();
+        let d = c.drive_mut();
+        let x = st.r.col(0);
+        d.yaw_dir = Vec3::new(x.x, x.y, 0.0) * (1.0 / (x.x * x.x + x.y * x.y).sqrt());
+        (d.yaw_k, d.yaw_c, d.yaw_rate) = (2.0e4, 300.0, speed / r0);
+    }
     let heading = |c: &Corner| {
         let v = c.world.bodies[c.carriage].v;
         det::atan2(v.y, v.x)
@@ -76,8 +90,14 @@ fn main() {
     let n = (env("T").unwrap_or(2.0) / h).round() as usize;
     let (mut last_head, mut last_pos) = (heading(&c), c.world.bodies[c.carriage].x);
     let mut rows = Vec::new();
-    println!("     t(s)   v(m/s)  R_path(m)  R_e(m)  ω/(v/R_e)  slip(°)  load(N)  F_snow,side(N)");
+    println!("     t(s)   v(m/s)  R_path(m)  R_e(m)  ω/(v/R_e)  slip(°)  load(N)  F_fore  F_aft   M_fore  M_aft  τ_lock (N, N·m)  x_N   x_F (m)");
     for i in 1..=n {
+        if lock {
+            let d = c.drive_mut();
+            let a = d.yaw_rate * h;
+            let u = d.yaw_dir;
+            d.yaw_dir = Vec3::new(u.x * det::cos(a) - u.y * det::sin(a), u.x * det::sin(a) + u.y * det::cos(a), 0.0);
+        }
         if let Err(e) = c.world.step_retry(RETRY_DEPTH) {
             println!("  step {i} failed: {e:?}");
             break;
@@ -97,9 +117,30 @@ fn main() {
                 let l = (y.x * y.x + y.y * y.y).sqrt();
                 (y.x / l, y.y / l)
             };
-            let side: f64 = c.contact().reports().iter().map(|s| s.force.x * yh.0 + s.force.y * yh.1).sum();
+            let (mut f2, mut m2, mut xn) = ([0.0; 2], [0.0; 2], 0.0);
+            for s in c.contact().reports() {
+                let r = s.centroid - x;
+                xn += s.load * (r.x * ax.x + r.y * ax.y);
+                let k = usize::from(r.x * ax.x + r.y * ax.y < 0.0);
+                f2[k] += s.force.x * yh.0 + s.force.y * yh.1;
+                m2[k] += r.x * s.force.y - r.y * s.force.x;
+            }
             let ratio = w / (vh / re);
-            println!("  {:7.2} {vh:8.2} {r_path:10.1} {re:7.1} {ratio:10.2} {slip:8.2} {:8.0} {side:+11.0}", i as f64 * h, load_n(&c));
+            let tau = c.world.system::<Drive>(c.drive).yaw_torque(&b.state());
+            println!(
+                "  {:7.2} {vh:8.2} {r_path:10.1} {re:7.1} {ratio:10.2} {slip:8.2} {:8.0} {:+7.0} {:+6.0} {:+7.1} {:+6.1} {tau:+7.1}  {:+6.3} {:+6.3}",
+                i as f64 * h,
+                load_n(&c),
+                f2[0],
+                f2[1],
+                m2[0],
+                m2[1],
+                xn / load_n(&c),
+                (m2[0] + m2[1]) / (f2[0] + f2[1])
+            );
+            if lock {
+                c.drive_mut().yaw_rate = vh / re;
+            }
             rows.push((r_path, ratio, slip, re));
             last_head = hd;
             last_pos = x;

@@ -51,13 +51,50 @@ The forebody carries almost no sideways force, ±2 N per station on 114 N of loa
 - crushing friction (μ_c = 0: same yaw rate);
 - the step sweep (`SWEEP=0`: same).
 
-**Left: the base contact law.** In a vertical-column world a station cutting fresh snow offers no resistance to a small slip angle, because its swept cross-section does not change. Sideways stiffness comes only from stations that follow a groove cut ahead of them. On hard snow the forebody penetrates ~1 mm under light load, and the loaded afterbody cuts below the forebody's groove. So the front of the ski steers weakly and the back cannot hold the line alone.
+**Left: the base contact law.** *(Superseded by the cornering bench below: the cause was the section's extrusion frame, not the contact law.)* In a vertical-column world a station cutting fresh snow offers no resistance to a small slip angle, because its swept cross-section does not change. Sideways stiffness comes only from stations that follow a groove cut ahead of them. On hard snow the forebody penetrates ~1 mm under light load, and the loaded afterbody cuts below the forebody's groove. So the front of the ski steers weakly and the back cannot hold the line alone.
 
 Mössner's model is different. It has an explicit wall-shear force S·ε per length on every subsegment moving into its wall, and its "hypoplastic" memory is one-dimensional: a follower is in reload whenever its edge is shallower than the deepest point ahead, wherever it sits sideways.
 
 The data side of this is already open in [0006](0006-one-snow.md) P6, item 5. The sideways onset is wall shear τ·e (S_f ≈ 0.13 MPa), a property separate from crush onset, whereas vertical columns give H·e². The gate is now system-level evidence for that item: shear is what holds a carve on hard snow.
 
+## Cornering bench and the outline fix (2026-12-08)
+`cargo run --release -p edge-bench --example cornering gs|ca` (`bench/src/corner.rs`). One Mössner ski on a carriage on flat snow, at 3 m/s, 43 kg and a 35° edge. The drive holds the speed and the edge angle, and pitch unless `PITCH_FREE=1`. It pushes sideways with a set force F (+ toward the inside), standing in for gravity across a slope. Yaw is free, so the snow alone sets the path. R_e is a circle fit to the edge line in the snow. Means are over the second half of 1.5–2 s. A run takes minutes.
+
+**Before the fix.** Every GS case under-rotated:
+
+| GS case | R_path | R_e | ω/(v/R_e) |
+|---|---|---|---|
+| F = 0 | 70.0 m | 23.6 m | 0.33 |
+| F = +50 N, +100 N | 47 m, 36 m | 23 m | 0.49, 0.62 (tighter by skidding, slip +0.4°) |
+| memory cell 1 mm (0.5 mm partial) | 74.6 m | 23.5 m | 0.32 (0.31) |
+| μ_k = μ_c = 0, no step sweep | 53.8 m | 23.2 m | 0.44 |
+| F = −150 N | 400–1000 m | 23 m | ≈ 0.04 |
+
+CA carved at F = 0 (10.0 m on 9.2 m, 0.92), but not at F = −150 N (49 m on 9.3 m, 0.19).
+
+Two diagnostics:
+- **Yaw locked to v/R_e (`LOCK=1`).** The ski then tracks its edge line laterally (R_path ≈ R_e, slip 0.1°). So the snow can hold the line. What it lacks is the moment: the lock had to supply +23 N·m into the turn (+16 N·m with friction and sweep off).
+- **Fore-aft balance.** Freeing the carriage pitch (load centroid within 2 cm of the carriage) changed little.
+
+**Cause: the section's extrusion frame.** A station is a cross-section. The code extruded it along the centreline tangent x̂ over its slab (±tributary/2) when imprinting facets, slid it along x̂ onto its reference line when building the swept hull and bridges, and measured μ_c's across-travel against x̂. A sidecut ski's outline at the edge runs along the edge line, which flares off x̂ by β = dy/ds (≈ s·cosθ/R_sc in a carve, up to ~2° near the GS tip). Three consequences:
+1. Each station's groove widens inward by |β|·half (≈ 0.6 mm mid-forebody on GS), as a flat floor. On hard snow that slack is far wider than the reload band (30–150 µm), so followers get no lateral guidance from the groove.
+2. A carving station appears to slip across its own section by β, so the sweep's D and μ_c push the tip out and the tail in, against the turn.
+3. Slip signs are judged in the centreline frame, so the ski steers at the centreline curvature 1/R_cl = 1/R_e − cosθ/R_sc rather than at the edge line's. For GS (R_sc ≈ 33 m, R_e 23.4 m) that predicts ω/(v/R_e) ≈ 0.41, against 0.33–0.44 measured.
+
+**Fix (`core/src/ski/contact.rs`, `outline`).** Each section vertex j carries (dy_j/ds, dz_j/ds) from its neighbouring sections. Its outline direction is t_j = x̂ + R·(0, dy_j/ds, dz_j/ds). Facets are extruded along t_j, hull and bridge points slide along t_j, facet and bridge planes contain the mean t of their two vertices, and D and μ_c act across the outline. It is pure geometry: no constant changed. A ski without sidecut (the machining tool) is unchanged.
+
+**After the fix:**
+
+| Case | R_path | R_e | ω/(v/R_e) | slip |
+|---|---|---|---|---|
+| GS, F = 0 | 27.3 m | 27.0 m | 0.97 | −0.11° |
+| GS, F = −150 N, pitch free | 25.7 m | 24.7 m | 1.00 | −0.11° |
+| CA, F = −150 N, pitch free | 11.3 m | 9.9 m | 0.88 | −0.76° |
+
+The GS ski now carves on hard snow. The CA ski on soft snow under 150 N of side force carves with some skid.
+
 ## Next
+*(Item 1 done, see above; item 2 reopened as a separate question, since the yaw deficit was not evidence for it.)*
 1. **Cornering bench, before any model change.** One ski on a carriage at a prescribed radius, speed, load and slip angle, on GS snow. It measures sideways force and yaw moment against slip: the ski's cornering characteristic.
    - It takes minutes, where the sledge takes hours.
    - It separates the contact law from the sledge.

@@ -114,6 +114,12 @@ pub struct SkiContact {
     nodes: Vec<BodyId>,
     stations: Vec<Station>,
     sections: Vec<Section>,
+    /// Per station and section vertex, (dy/ds, dz/ds): how the vertex moves
+    /// in the section frame along the ski (sidecut, thickness). With the
+    /// station's tangent it gives the vertex's outline direction, along
+    /// which the section is extruded over its slab and slid onto its
+    /// reference line (see [`outline`]).
+    flare: Vec<Vec<[f64; 2]>>,
     pub settings: ContactSettings,
     bristles: Vec<Bristle>,
     reports: Vec<StationReport>,
@@ -235,12 +241,11 @@ struct Plan {
 }
 
 /// Across-ski frame of a station: u across the ski and w along it (both
-/// horizontal), and the rise of the ski axis per metre of w.
+/// horizontal).
 struct Frame {
     xa: Vec3,
     al: f64,
     w0: f64,
-    rise: f64,
 }
 
 impl Frame {
@@ -248,7 +253,7 @@ impl Frame {
         let xa = r.col(0);
         let al = (xa.x * xa.x + xa.y * xa.y).sqrt();
         (al >= 1e-9).then(|| {
-            let mut f = Self { xa, al, w0: 0.0, rise: xa.z / al };
+            let mut f = Self { xa, al, w0: 0.0 };
             f.w0 = f.along(p);
             f
         })
@@ -259,24 +264,36 @@ impl Frame {
     fn along(&self, q: Vec3) -> f64 {
         (self.xa.x * q.x + self.xa.y * q.y) / self.al
     }
-    /// Slides q along the ski onto the line w = w0.
-    fn to_ref(&self, q: Vec3) -> Vec3 {
-        q + self.xa * ((self.w0 - self.along(q)) / self.al)
+    /// Slides q along direction t (a vertex's outline, see [`outline`])
+    /// onto the line w = w0.
+    fn slide(&self, q: Vec3, t: Vec3) -> Vec3 {
+        q + t * ((self.w0 - self.along(q)) / self.along(t))
     }
-    /// The height plane z = c₀ + c_x·x + c_y·y through (u_a, z_a) on w = w0
-    /// with slope s across the ski, extruded along it.
-    fn plane(&self, ua: f64, za: f64, s: f64) -> [f64; 3] {
-        let (xa, al, rise) = (self.xa, self.al, self.rise);
-        let (cx, cy) = (-s * xa.y / al + rise * xa.x / al, s * xa.x / al + rise * xa.y / al);
-        [za - s * ua - rise * self.w0, cx, cy]
+    /// Height plane z = c₀ + c_x·x + c_y·y through qa that rises by s per
+    /// unit across the ski and contains direction t.
+    fn plane_t(&self, qa: Vec3, s: f64, t: Vec3) -> [f64; 3] {
+        let (ex, ey) = (-self.xa.y / self.al, self.xa.x / self.al);
+        let det = ex * t.y - ey * t.x;
+        let cx = (s * t.y - ey * t.z) / det;
+        let cy = (ex * t.z - s * t.x) / det;
+        [qa.z - cx * qa.x - cy * qa.y, cx, cy]
     }
+}
+
+/// Outline direction of a section vertex: how the ski surface through it
+/// runs along the ski, per unit of chord, t = x̂ + R·(0, dy/ds, dz/ds). A
+/// sidecut edge flares off the centreline by dy/ds; extruding or sliding
+/// along x̂ instead puts a carving edge's trace off its own line by that
+/// angle times the distance (0007).
+fn outline<T: Real>(r: &Mat3<T>, fl: [f64; 2]) -> Vec3<T> {
+    r.col(0) + r.mul_vec(Vec3::new(T::zero(), T::cst(fl[0]), T::cst(fl[1])))
 }
 
 /// Lower convex hull in (u, z) on w = w0 of the section's vertices at p
 /// and, given `shift`, at p + shift (the straight sweep between them;
-/// rotation ignored). Each point: (u, z, world point, 0 at p / 1 shifted,
-/// vertex index).
-fn swept_hull(sec: &Section, p: Vec3, r: &Mat3, fr: &Frame, shift: Option<Vec3>) -> Vec<(f64, f64, Vec3, u8, usize)> {
+/// rotation ignored), each vertex slid along its outline. Each point: (u,
+/// z, world point, 0 at p / 1 shifted, vertex index).
+fn swept_hull(sec: &Section, fl: &[[f64; 2]], p: Vec3, r: &Mat3, fr: &Frame, shift: Option<Vec3>) -> Vec<(f64, f64, Vec3, u8, usize)> {
     let mut pts = Vec::new();
     let shifts: &[Vec3] = match shift {
         Some(d) => &[Vec3::zero(), d],
@@ -284,7 +301,7 @@ fn swept_hull(sec: &Section, p: Vec3, r: &Mat3, fr: &Frame, shift: Option<Vec3>)
     };
     for (tag, &dv) in shifts.iter().enumerate() {
         for (i, v) in sec.verts.iter().enumerate() {
-            let q = fr.to_ref(SkiContact::world_vert(p, r, *v) + dv);
+            let q = fr.slide(SkiContact::world_vert(p, r, *v) + dv, outline(r, fl[i]));
             pts.push((fr.across(q), q.z, q, tag as u8, i));
         }
     }
@@ -368,9 +385,20 @@ impl<T: Real> FrameT<T> {
     fn across(&self, q: Vec3<T>) -> T {
         (-self.xa.y * q.x + self.xa.x * q.y) * self.inv_al
     }
-    fn to_ref(&self, q: Vec3<T>) -> Vec3<T> {
-        let along = (self.xa.x * q.x + self.xa.y * q.y) * self.inv_al;
-        q + self.xa * ((self.w0 - along) * self.inv_al)
+    fn along(&self, q: Vec3<T>) -> T {
+        (self.xa.x * q.x + self.xa.y * q.y) * self.inv_al
+    }
+    /// As [`Frame::slide`].
+    fn slide(&self, q: Vec3<T>, t: Vec3<T>) -> Vec3<T> {
+        q + t * ((self.w0 - self.along(q)) / self.along(t))
+    }
+    /// Unit vector, horizontal, across direction t: the gradient of u after
+    /// sliding along t, û − (û·t / ŵ·t)·ŵ.
+    fn normal_to(&self, t: Vec3<T>) -> Vec3<T> {
+        let beta = self.across(t) / self.along(t);
+        let (a, b) = (-self.xa.y * self.inv_al, self.xa.x * self.inv_al);
+        let (wx, wy) = (self.xa.x * self.inv_al, self.xa.y * self.inv_al);
+        Vec3::new(a - beta * wx, b - beta * wy, T::zero())
     }
 }
 
@@ -379,28 +407,31 @@ impl Sweep {
     /// as given (over any [`Real`]): the floor a vertex swept moves with it,
     /// so the Newton matrix sees the strip's true (small) stiffness rather
     /// than k_e against a floor held fixed.
-    fn planes<T: Real>(&self, p: Vec3<T>, r: &Mat3<T>, vert: impl Fn(usize) -> Vec3<T> + Copy) -> Vec<([T; 3], T)> {
+    fn planes<T: Real>(&self, p: Vec3<T>, r: &Mat3<T>, fl: &[[f64; 2]], vert: impl Fn(usize) -> Vec3<T> + Copy) -> Vec<([T; 3], T)> {
         let fr = FrameT::new(p, r);
-        let (a, b, rise) = (-fr.xa.y * fr.inv_al, fr.xa.x * fr.inv_al, fr.xa.z * fr.inv_al);
+        let (a, b) = (-fr.xa.y * fr.inv_al, fr.xa.x * fr.inv_al);
         self.bridges
             .iter()
             .map(|br| {
-                let (qf, qm) = self.ends(&fr, br, p, vert);
+                let (qf, qm) = self.ends(&fr, br, p, r, fl, vert);
                 let (uf, um) = (fr.across(qf), fr.across(qm));
-                // z = z_f + sl·(u − u_f) + rise·(w − w0) as c₀ + c_x·x + c_y·y.
+                // The plane through q_f rising sl per unit u and containing
+                // the ends' mean outline t, as c₀ + c_x·x + c_y·y.
                 let sl = (qm.z - qf.z) / (um - uf);
-                let c0 = qf.z - sl * uf - rise * fr.w0;
-                let cx = sl * a + rise * fr.xa.x * fr.inv_al;
-                let cy = sl * b + rise * fr.xa.y * fr.inv_al;
+                let t = (outline(r, fl[br.vertex_fixed]) + outline(r, fl[br.vertex])) * T::cst(0.5);
+                let det = a * t.y - b * t.x;
+                let cx = (sl * t.y - b * t.z) / det;
+                let cy = (a * t.z - sl * t.x) / det;
+                let c0 = qf.z - cx * qf.x - cy * qf.y;
                 let k = br.scale;
                 ([(-c0 + (self.hc - self.de)) * k, (-cx + self.tx) * k, (-cy + self.ty) * k], sweep_weight(um - uf))
             })
             .collect()
     }
     /// A bridge's fixed and moving ends on w = w0.
-    fn ends<T: Real>(&self, fr: &FrameT<T>, br: &Bridge, p: Vec3<T>, vert: impl Fn(usize) -> Vec3<T>) -> (Vec3<T>, Vec3<T>) {
+    fn ends<T: Real>(&self, fr: &FrameT<T>, br: &Bridge, p: Vec3<T>, r: &Mat3<T>, fl: &[[f64; 2]], vert: impl Fn(usize) -> Vec3<T>) -> (Vec3<T>, Vec3<T>) {
         let back = Vec3::<T>::cst(self.q0) - p;
-        (fr.to_ref(vert(br.vertex_fixed) + back), fr.to_ref(vert(br.vertex)))
+        (fr.slide(vert(br.vertex_fixed) + back, outline(r, fl[br.vertex_fixed])), fr.slide(vert(br.vertex), outline(r, fl[br.vertex])))
     }
 }
 
@@ -588,13 +619,27 @@ fn station_jacobian(st: &Station, a: &BodyState<f64>, b: &BodyState<f64>) -> [[f
 impl SkiContact {
     pub fn new(model: &SkiModel, settings: ContactSettings) -> Self {
         let tune = model.profile.d.edge;
-        let sections = model.stations.iter().map(|st| Section::new(st.half_width, st.thickness, &tune)).collect();
+        let sections: Vec<Section> = model.stations.iter().map(|st| Section::new(st.half_width, st.thickness, &tune)).collect();
         let n = model.stations.len();
+        // Central differences between neighbouring sections (one-sided at
+        // the ends); zero where their vertex lists do not correspond.
+        let flare = (0..n)
+            .map(|k| {
+                let (a, b) = (k.saturating_sub(1), (k + 1).min(n - 1));
+                let (sa, sb) = (&sections[a], &sections[b]);
+                if a == b || sa.len() != sb.len() || sections[k].len() != sa.len() {
+                    return vec![[0.0; 2]; sections[k].len()];
+                }
+                let ds = model.stations[b].s - model.stations[a].s;
+                sa.verts.iter().zip(&sb.verts).map(|(va, vb)| [(vb[0] - va[0]) / ds, (vb[1] - va[1]) / ds]).collect()
+            })
+            .collect();
         Self {
             name: format!("{} snow contact", model.profile.d.name),
             nodes: model.bodies.clone(),
             stations: model.stations.clone(),
             sections,
+            flare,
             settings,
             bristles: vec![Bristle::default(); n],
             reports: vec![StationReport::default(); n],
@@ -732,7 +777,8 @@ impl SkiContact {
             return none;
         }
         let Some(fr) = Frame::new(p, r) else { return none };
-        let hull = swept_hull(&self.sections[k], p, r, &fr, Some(d));
+        let fl = &self.flare[k];
+        let hull = swept_hull(&self.sections[k], fl, p, r, &fr, Some(d));
         let terrain = &snow.terrain;
         let de = snow.pack.elastic_limit();
         let h0 = terrain.height(p.x, p.y);
@@ -749,7 +795,7 @@ impl SkiContact {
             }
             // δ_p = plastic_after(δ) as in `facet_imprint` (affine past δ_e).
             let scale = snow.pack.plastic_after(dl) / (dl - de);
-            let z = fr.plane(e[0].0, e[0].1, (e[1].1 - e[0].1) / du);
+            let z = fr.plane_t(e[0].2, (e[1].1 - e[0].1) / du, (outline(r, fl[e[0].4]) + outline(r, fl[e[1].4])) * 0.5);
             let plane = [scale * (h0 - tx * p.x - ty * p.y - z[0] - de), scale * (tx - z[1]), scale * (ty - z[2])];
             // Tag 1 is the last commit (fixed), tag 0 the current pose.
             let (f, m) = if e[0].3 == 1 { (e[0], e[1]) } else { (e[1], e[0]) };
@@ -770,22 +816,16 @@ impl SkiContact {
         let pack = &snow.pack;
         let mem = View { mem: &snow.memory, sw: &plan.sweep };
         let vert = |j: usize| p + r.mul_vec(Vec3::new(T::zero(), T::cst(sec.verts[j][0]), T::cst(sec.verts[j][1])));
-        let tb = plan.sweep.planes(p, &r, vert);
+        let fl = &self.flare[k];
+        let tb = plan.sweep.planes(p, &r, fl, vert);
         let sw = &plan.sweep;
         let fr = FrameT::new(p, &r);
-        let (a_t, b_t) = (-fr.xa.y * fr.inv_al, fr.xa.x * fr.inv_al);
         // Crushing friction (μ_c, see [`Snowpack::mu_crush`]) resists the
-        // station's across-ski travel since the last commit (rotation within
-        // a step ignored, as in the sweep), ramped in as the crush-work flux
-        // is. It depends on nothing else, so it stays continuous where the
-        // sweep's bridges appear or vanish.
-        let kc = match plan.from {
-            Some(q0) if (p.val() - q0).norm() <= MAX_SWEEP => {
-                let du = fr.across(p - Vec3::cst(q0));
-                crush_weight(du) * (du.val().signum() * pack.mu_crush)
-            }
-            _ => T::zero(),
-        };
+        // station's travel since the last commit across each face's outline
+        // (rotation within a step ignored, as in the sweep), ramped in as
+        // the crush-work flux is. It depends on nothing else, so it stays
+        // continuous where the sweep's bridges appear or vanish.
+        let travel = plan.from.filter(|q0| (p.val() - *q0).norm() <= MAX_SWEEP).map(|q0| p - Vec3::cst(q0));
         let mut f = Vec3::<T>::zero();
         let mut m = Vec3::<T>::zero();
         let mut load = T::zero();
@@ -803,11 +843,17 @@ impl SkiContact {
             };
             let (s0, s1) = (end_param(&pc.s0, pc.k0, &tb, va, vb), end_param(&pc.s1, pc.k1, &tb, va, vb));
             // Crushing friction acts where the across travel crushes: the
-            // face rises ahead of the motion, slope (n·ĉ)/(−n_z) > 0.
+            // face rises ahead of the motion, slope (n·ĉ)/(−n_z) > 0, with ĉ
+            // across the face's outline.
+            let c_hat = fr.normal_to((outline(&r, fl[j]) + outline(&r, fl[(j + 1) % n])) * T::cst(0.5));
+            let kc = travel.map_or(T::zero(), |d| {
+                let du = c_hat.dot(d);
+                crush_weight(du) * (du.val().signum() * pack.mu_crush)
+            });
             let gate = if kc.val() == 0.0 || foot.val() <= 1e-9 {
                 T::zero()
             } else {
-                slope_gate((nrm.x * a_t + nrm.y * b_t) / foot * kc.val().signum())
+                slope_gate((nrm.x * c_hat.x + nrm.y * c_hat.y) / foot * kc.val().signum())
             };
             for (xi, wg) in GAUSS3 {
                 let s = s0 + (s1 - s0) * (0.5 * (1.0 + xi));
@@ -833,7 +879,7 @@ impl SkiContact {
                 if gate.val() != 0.0 && pr.val() > 0.0 {
                     let band = pack.crossing_r(dp) - dp;
                     let chi = if band.val() <= 0.0 || dl.val() >= dp.val() + band.val() { T::cst(1.0) } else { (dl - dp) / band };
-                    let fe = Vec3::new(a_t, b_t, T::zero()) * (-(kc * gate * chi * phi.z));
+                    let fe = c_hat * (-(kc * gate * chi * phi.z));
                     f += fe;
                     m += (q - p).cross(fe);
                 }
@@ -874,7 +920,7 @@ impl SkiContact {
         // has no such support, and without them the straight cut gives
         // F_c = tan Ψ·N, F_z = N exactly at any step, so they are left out.
         for br in &sw.bridges {
-            let (qf, qm) = sw.ends(&fr, br, p, vert);
+            let (qf, qm) = sw.ends(&fr, br, p, &r, fl, vert);
             let du = fr.across(qm) - fr.across(qf);
             let sg = sweep_weight(du) * du.val().signum();
             if sg.val() == 0.0 {
@@ -892,7 +938,8 @@ impl SkiContact {
             }
             let d_end = pack.energy(dm, old) - pack.virgin(dm).sq() * (0.5 / pack.ke);
             let dw_du = d_end * sg * ds;
-            let fd = Vec3::new(-dw_du * a_t, -dw_du * b_t, T::zero());
+            // ∂u/∂x of the moving end slid along its outline.
+            let fd = fr.normal_to(outline(&r, fl[br.vertex])) * (-dw_du);
             f += fd;
             m += (qm - p).cross(fd);
             // Its normal part on the leading face counts as friction load.
@@ -1074,7 +1121,7 @@ impl SkiContact {
                 }
             }
         }
-        let facets = Self::facet_imprint(sec, self.sweep_from[k], p, &r, half, snow);
+        let facets = Self::facet_imprint(sec, &self.flare[k], self.sweep_from[k], p, &r, half, snow);
         for (gi, gj, v) in marks {
             snow.memory.raise(gi, gj, v);
         }
@@ -1100,11 +1147,16 @@ impl SkiContact {
     /// deepest point sampled (approximation). Terrain is taken as its tangent plane over a
     /// cell.
     #[allow(clippy::type_complexity)]
-    fn facet_imprint(sec: &Section, from: Option<Vec3>, p: Vec3, r: &Mat3, half: f64, snow: &mut Snow) -> Vec<((i64, i64), Vec<[f64; 3]>)> {
+    #[allow(clippy::too_many_arguments)]
+    fn facet_imprint(sec: &Section, fl: &[[f64; 2]], from: Option<Vec3>, p: Vec3, r: &Mat3, half: f64, snow: &mut Snow) -> Vec<((i64, i64), Vec<[f64; 3]>)> {
         let Some(fr) = Frame::new(p, r) else { return Vec::new() };
-        let (xa, across) = (fr.xa, |q: Vec3| fr.across(q));
+        let across = |q: Vec3| fr.across(q);
         let shift = from.filter(|q| (*q - p).norm() <= MAX_SWEEP).map(|q| q - p);
-        let hull = swept_hull(sec, p, r, &fr, shift);
+        let hull = swept_hull(sec, fl, p, r, &fr, shift);
+        // Outline direction at each hull point (see [`outline`]), and how
+        // far a plane's span across the ski drifts over the slab.
+        let t_at = |h: &(f64, f64, Vec3, u8, usize)| outline(r, fl[h.4]);
+        let drift = half * hull.iter().map(|h| (fr.across(t_at(h)) / fr.along(t_at(h))).abs()).fold(0.0, f64::max);
         // Each hull edge as a height plane z = c₀ + c_x·x + c_y·y, with its
         // span across the ski.
         let mut fp: Vec<(f64, f64, [f64; 3])> = Vec::new();
@@ -1113,7 +1165,7 @@ impl SkiContact {
             if du < 1e-12 {
                 continue;
             }
-            fp.push((e[0].0, e[1].0, fr.plane(e[0].0, e[0].1, (e[1].1 - e[0].1) / du)));
+            fp.push((e[0].0, e[1].0, fr.plane_t(e[0].2, (e[1].1 - e[0].1) / du, (t_at(&e[0]) + t_at(&e[1])) * 0.5)));
         }
         if fp.is_empty() {
             return Vec::new();
@@ -1122,24 +1174,24 @@ impl SkiContact {
         let depth = |x: f64, y: f64| terrain.height(x, y) - fp.iter().map(|f| f.2[0] + f.2[1] * x + f.2[2] * y).fold(f64::NEG_INFINITY, f64::max);
         // Lines along the ski that trigger detail: interior hull vertices
         // below the surface, and crossings of the surface between vertices.
-        let mut lines: Vec<Vec3> = Vec::new();
+        let mut lines: Vec<(Vec3, Vec3)> = Vec::new();
         let dz: Vec<f64> = hull.iter().map(|h| terrain.height(h.2.x, h.2.y) - h.2.z).collect();
         for k in 0..hull.len() {
             if k > 0 && k + 1 < hull.len() && dz[k] > 0.0 {
-                lines.push(hull[k].2);
+                lines.push((hull[k].2, t_at(&hull[k])));
             }
             if k + 1 < hull.len() && (dz[k] > 0.0) != (dz[k + 1] > 0.0) {
                 let t = dz[k] / (dz[k] - dz[k + 1]);
-                lines.push(hull[k].2 + (hull[k + 1].2 - hull[k].2) * t);
+                lines.push((hull[k].2 + (hull[k + 1].2 - hull[k].2) * t, (t_at(&hull[k]) + t_at(&hull[k + 1])) * 0.5));
             }
         }
         let c = snow.memory.cell();
         let cell_of = |q: Vec3| ((q.x / c).floor() as i64, (q.y / c).floor() as i64);
         let steps = ((2.0 * half / (0.125 * c)).ceil() as usize).max(1);
         let mut cells = std::collections::BTreeSet::new();
-        for &q0 in &lines {
+        for &(q0, t) in &lines {
             for i in 0..=steps {
-                cells.insert(cell_of(q0 + xa * (-half + 2.0 * half * i as f64 / steps as f64)));
+                cells.insert(cell_of(q0 + t * (-half + 2.0 * half * i as f64 / steps as f64)));
             }
         }
         for &(ci, cj) in &cells {
@@ -1148,7 +1200,7 @@ impl SkiContact {
         // Every detailed cell under the sweep receives the facet.
         let (mut x0, mut x1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
         for h in &hull {
-            for q in [h.2 + xa * half, h.2 - xa * half] {
+            for q in [h.2 + t_at(h) * half, h.2 - t_at(h) * half] {
                 (x0, x1, y0, y1) = (x0.min(q.x), x1.max(q.x), y0.min(q.y), y1.max(q.y));
             }
         }
@@ -1159,9 +1211,9 @@ impl SkiContact {
             let corners = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)].map(|(dx, dy)| (xc + dx * c, yc + dy * c));
             // Deepest point in the cell: a corner or where a line crosses it.
             let mut dl = corners.iter().map(|&(x, y)| depth(x, y)).fold(f64::NEG_INFINITY, f64::max);
-            for &q0 in &lines {
+            for &(q0, t) in &lines {
                 for i in 0..=steps {
-                    let q = q0 + xa * (-half + 2.0 * half * i as f64 / steps as f64);
+                    let q = q0 + t * (-half + 2.0 * half * i as f64 / steps as f64);
                     if cell_of(q) == (ci, cj) {
                         dl = dl.max(depth(q.x, q.y));
                     }
@@ -1176,6 +1228,7 @@ impl SkiContact {
             let (tx, ty) = terrain.gradient(xc, yc);
             let us = corners.map(|(x, y)| across(Vec3::new(x, y, 0.0)));
             let (u0, u1) = us.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &u| (lo.min(u), hi.max(u)));
+            let (u0, u1) = (u0 - drift, u1 + drift);
             let planes: Vec<[f64; 3]> = fp
                 .iter()
                 .filter(|(lo, hi, _)| *hi >= u0 && *lo <= u1)

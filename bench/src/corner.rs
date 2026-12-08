@@ -24,6 +24,12 @@ use edge_core::world::{SystemId, World};
 /// angle is negative), plus damping `c_lat` of the side velocity (for
 /// settling). Attitude: a rotational spring-damper toward the heading frame
 /// rolled by `edge`, with its yaw component removed so yaw stays free.
+/// With `pitch_free` the spring acts about the heading only (roll), so the
+/// carriage pitches freely and the snow's centre of pressure settles under
+/// it, as under a balanced skier.
+/// Yaw lock (diagnostic, off while `yaw_k` is 0): a spring-damper about
+/// `n` toward heading `yaw_dir` and yaw rate `yaw_rate`, to force a pure
+/// carve and read the yaw moment the snow then fails to supply.
 #[derive(Clone, Debug)]
 pub struct Drive {
     pub body: BodyId,
@@ -35,6 +41,11 @@ pub struct Drive {
     pub c_lat: f64,
     pub k_r: f64,
     pub c_r: f64,
+    pub pitch_free: bool,
+    pub yaw_k: f64,
+    pub yaw_c: f64,
+    pub yaw_dir: Vec3,
+    pub yaw_rate: f64,
 }
 
 impl Drive {
@@ -52,13 +63,27 @@ impl Drive {
         for (k, t) in target.iter().enumerate() {
             e += t.cross(st.r.col(k)) * T::cst(0.5);
         }
-        let e = e - n * e.dot(n);
-        let w = st.w - n * st.w.dot(n);
-        let torque = e * T::cst(-self.k_r) + w * T::cst(-self.c_r);
+        let (e, w) = if self.pitch_free { (xh * e.dot(xh), xh * st.w.dot(xh)) } else { (e - n * e.dot(n), st.w - n * st.w.dot(n)) };
+        let mut torque = e * T::cst(-self.k_r) + w * T::cst(-self.c_r);
+        if self.yaw_k > 0.0 {
+            let s = Vec3::cst(self.yaw_dir).cross(xh).dot(n);
+            torque += n * (s * T::cst(-self.yaw_k) - (st.w.dot(n) - T::cst(self.yaw_rate)) * T::cst(self.yaw_c));
+        }
         let v_x = st.v.dot(xh);
         let v_y = st.v.dot(yh);
         let f = xh * ((T::cst(self.speed) - v_x) * T::cst(self.c_v)) + yh * (T::cst(self.lateral) - v_y * T::cst(self.c_lat));
         out[0] = Wrench { f, t: torque };
+    }
+
+    /// Yaw torque (N·m, about `n`) the lock applies at `st`.
+    pub fn yaw_torque(&self, st: &BodyState<f64>) -> f64 {
+        if self.yaw_k == 0.0 {
+            return 0.0;
+        }
+        let x = st.r.col(0);
+        let xh = x - self.n * x.dot(self.n);
+        let xh = xh * (1.0 / xh.norm());
+        -self.yaw_k * self.yaw_dir.cross(xh).dot(self.n) - self.yaw_c * (st.w.dot(self.n) - self.yaw_rate)
     }
 }
 
@@ -142,7 +167,7 @@ impl Corner {
         ];
         world.add_system(Box::new(Joints::new("binding", binding)));
         let contact = world.add_system(Box::new(contact));
-        let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, k_r: 2.0e5, c_r: 2.0e5 * 2.0e-3 }));
+        let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, k_r: 2.0e5, c_r: 2.0e5 * 2.0e-3, pitch_free: false, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
         world.snow = Snow::new(terrain, spec.pack.clone());
         Self { world, ski, contact, carriage, drive }
     }

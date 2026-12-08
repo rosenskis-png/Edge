@@ -37,11 +37,11 @@ Read first:
 - **Flowing layer (0004).** See below.
 
 ## Next, in order
-1. **Sledge gate (0007): built, not passed.**
-   - Carves on soft snow at low speed: CA radius 10.8–12.1 m against 10.5 m measured.
-   - On hard snow, and on soft snow above ~6 m/s, the skis yaw at half their carving rate: GS path ~45 m on a 23 m edge arc. CA Δ = 14.9 m against their 0.70 m at the same snow.
-   - Diagnosis: no restoring yaw moment, and the forebody carries no sideways force. Ruled out: stiffness, binding, camber, μ_c, step sweep.
-   - Next: a single-ski cornering bench (force and yaw moment against slip angle), then decide wall shear as a snow property (0006 P6.5).
+1. **Sledge gate (0007): yaw deficit found and fixed; sledge rerun pending.**
+   - Before: hard-snow skis yawed at about half their carving rate (GS path ~45 m on a 23 m edge arc; CA Δ = 14.9 m against their 0.70 m).
+   - Cornering bench (`cornering`, minutes per run) traced this to the section's extrusion frame. Facets, swept hull, bridges and μ_c used the centreline tangent where a sidecut ski's outline runs along the edge line, so grooves were widened by |β|·half and carving stations appeared to skid.
+   - Fixed by extruding and sliding each section vertex along its own outline (`outline` in contact.rs). The GS bench ski now carves: R_path 27.3 m on R_e 27.0 m at F = 0, 25.7 on 24.7 m at F = −150 N.
+   - Next: sledge Δ with the fix, then friction for the times. Wall shear (0006 P6.5) stays open on its own merits; the yaw deficit no longer argues for it.
 2. **Open contact items (0003 d, b):**
    - steep faces at small attack angle cut 27–39 % lighter in Tada's data (the model is invariant);
    - hard snow at 60° is short of tan Ψ: Theile's rate-dependent reload, which needs the virgin curve indexed by plastic sinkage;
