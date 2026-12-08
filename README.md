@@ -2,7 +2,7 @@
 
 A big-mountain freeride ski game built on real ski–snow physics: a body standing on two flexible skis, on snow that behaves like a layered material. It is not a vehicle driving down a road.
 
-**Status:** pre-Milestone 1. Nothing is built yet. This document is the vision and the rules everything gets measured against.
+**Status:** pre-Milestone 1. The physics core (flexible ski, snow contact with plastic memory, implicit solver) runs on benches; there is no game yet. For the current state, see [docs/HANDOFF.md](docs/HANDOFF.md). This document is the vision and the rules everything gets measured against.
 
 ---
 

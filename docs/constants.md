@@ -58,6 +58,11 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | Memory roundoff tolerances (`straight_tol`, `planar_tol`) | 10⁻¹³ + 10⁻¹²·\|v\| m; 10⁻¹⁴ + 10⁻¹³·\|v\| m | numerical | A value on a chord within `straight_tol` is not a kink; a piece whose vertices lie on one plane within `planar_tol` is one plane, which bounds the field's continuity error across cell borders (0009). |
 | Quadrature `max_piece` | 10 mm | provisional | Set by the contact convergence gate; exact for plane terrain with the linear law. |
 | Edge corner segments | 8 per corner | accepted | Sagitta 0.5 % of the tune radius. |
+| Column cell (`COLUMN_CELL`, column contact, 0010) | 0.25 mm (benches 0.5 mm) | numerical | A resolution, not a property: results must converge as it is halved. Cornering at 35° gives R_path 24.2 m at 0.5, 0.25 and 0.125 mm. Bounded below by the grain scale (sub-millimetre on pistes, an estimate). |
+| `FORGET_AFTER` (column tiles) | 2 s after the last touch | assumption | Memory only has to last until both skis have passed. Any press refreshes a tile, so a slow ski never forgets the snow under itself; 2 s covers the gap between the two skis. No persistence across runs. |
+| `ring_spacing` (column contact) | 10 mm | numerical | Spacing of the ski-surface rings within an element. No effect on the 35° carve (0010). |
+| `EDGE_TOL` (column scanline) | 10⁻⁹ m | numerical | Within this distance of a row span's end the exact edge-function test decides whether a column lies inside a triangle. Roundoff only. |
+| `crease_filter` | 0 (off) | withdrawn default | Rounding the section creases over one cell blunted the cutting edge and broke cell convergence (0010). The proper fix is per-face pieces for columns that straddle a crease. |
 
 ## Flowing snow (core/src/snow/flow.rs, decision 0004)
 | Constant | Value | Status | Source / reasoning |
@@ -73,6 +78,7 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 |---|---|---|---|
 | Step h | 1 ms (bench default) | provisional | Set by the convergence gate. See docs/decisions/0001-solver.md for BDF2 dispersion. |
 | Newton tolerance | 10⁻¹² m/s (floored at 64 ulps of position per step) or 10⁻¹² N·s residual; 40 iterations max | accepted | Converged Newton, line search on the incremental potential (decision 0001). Non-convergence is an error. |
+| Newton tolerance, benches (`TOL`) | 10⁻⁴ m/s on the correction or 10⁻⁴ N·s on the residual | accepted for benches (0010) | A physical tolerance: 10⁻⁴ m/s over a 2 ms step is 0.2 µm of position. Column results agree with the strict tolerance at ~4× lower cost. The world default stays strict. |
 | Line search C2 | 0.25 | accepted | Strong-Wolfe curvature fraction. Efficiency only; the solution does not depend on it. |
 | `element_length` / `max_turn` | 0.09 m / 0.08 rad | accepted | Structural error ≤ 0.25 % vs the continuum (bench) |
 | `station_spacing` | 0.04 m | provisional | Set by the contact convergence gate |

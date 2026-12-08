@@ -51,7 +51,7 @@ Per element and pose:
 | (35°, one ski, 4 threads) | ms per 2 ms step |
 |---|---|
 | station contact (0009 memory) | 60.6 |
-| columns 0.5 mm, first prototype | 13 180 |
+| columns, first prototype (0.25 mm, strict tolerance, 6.4 Newton iterations per step) | 13 180 |
 | columns 0.5 mm, before this pass | 7.6 |
 | columns 0.5 mm now | 2.6 |
 | columns 0.25 mm now | 4.0 |
@@ -82,8 +82,8 @@ Single-threaded at 0.5 mm the step costs ~4.4 ms:
 
 | Snow | 15° | 30° | 45° | 60° |
 |---|---|---|---|---|
-| Average piste | 0.974 / 0.976 / 0.972 | 0.914 / 0.980 / 0.969 | 0.881 / 0.930 / 0.962 | 0.908 / 0.944 / … |
-| Hard piste | … | … / 0.924 / 0.937 | 0.834 / 0.872 / 0.924 | 0.851 / 0.881 / 0.882 |
+| Average piste | 0.974 / 0.976 / 0.972 | 0.914 / 0.980 / 0.969 | 0.880 / 0.929 / 0.962 | 0.907 / 0.944 / 0.941 |
+| Hard piste | 0.887 / 0.916 / 0.935 | 0.788 / 0.922 / 0.937 | 0.833 / 0.870 / 0.921 | 0.851 / 0.880 / 0.881 |
 
 **Cornering bench, Howe** (`cornering gs`, PITCH_FREE=1, V=8, F = −0.6·tan θ·m·g, 0.5 mm cells, T = 2 s, second half), R_path at h = 2 / 1 / 0.5 ms:
 

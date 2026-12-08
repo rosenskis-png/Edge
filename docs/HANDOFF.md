@@ -5,7 +5,20 @@ Read first:
 - `docs/provenance.md` gives the status of each mechanism: measured, physics or assumption.
 - `docs/constants.md` lists the values.
 - Decision 0003 (results b–d) covers the contact work; 0009 is the memory (δ_p stored on shared grid edges, continuous by construction). 0007 is the sledge gate, 0008 the carving gates on the cornering bench.
+- **Decision 0010 is the current contact work** (branch `claude/column-contact`): an Eulerian column contact that replaces stations, edge memory and bridges. Read it before the station sections below, which describe the contact it is meant to replace.
 - Branch `claude/confident-carson-fyu2wi` is abandoned: never merge it.
+
+## Column contact (0010), state at 2026-12-08
+- **What it is.** The ski surface is rings of section vertices every 10 mm, ruled into triangles. The snow is a grid of 0.25 mm columns, each holding its own plastic depth δ_p, stored in 64×64 tiles that are forgotten 2 s after the last touch. Work Π = c²Σψ(δ, δ_p); force and Jacobian are its exact derivatives.
+- **Cost** (35°, one ski, 4 threads, `TOL=1e-4`): 2.6 ms per 2 ms step at 0.5 mm cells, 4.0 at 0.25 mm. The station contact takes 60.6. Single-threaded breakdown in 0010.
+- **Verified:** Jacobian (`coljac`); cell convergence at 35° (R_path 24.2 m at 0.5 / 0.25 / 0.125 mm); machining (`colmachining`, table in 0010); Howe at 35–55°.
+- **Open, in order:**
+  1. Low edge angles (15°, 25°) spin out on the free-yaw carriage. Converged in h and cell, so not discretization: the yaw stiffness is near neutral. Measure the yaw stiffness on the loaded carve, then decide whether a free-yaw carriage is the right gate below 30° (a skier's legs resist yaw).
+  2. Lateral-force aliasing at section creases: per-face pieces for columns that straddle a crease (the crease filter was withdrawn).
+  3. R_path moves ~2 % per halving of h at 35–45°.
+  4. Re-run the remaining 0008 gates (static hold, speed limit, carve → skid) on columns.
+- **Benches:** `cornering gs` with `CONTACT=columns` (env CELL mm, RING mm, LOCK, PITCH_FREE, TOL), `colmachining`, `coljac`, `contactcmp` (env SLIP, KICK).
+- **Tests:** `cargo test --release` passes; clippy is clean (2026-12-08).
 
 ## Built and verified
 - **Core.**

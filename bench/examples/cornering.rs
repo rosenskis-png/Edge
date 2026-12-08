@@ -15,6 +15,9 @@
 //! roll only. x_N, x_F: load and side-force centroids ahead of the
 //! carriage (m). drift: horizontal distance from the launch point (mm);
 //! with V=0 this is the static-hold test (no speed damper along the heading).
+//! CONTACT=columns: the column contact (0010); then CELL is the column cell
+//! (mm), RING the ring spacing (mm), FILTER the crease filter. TOL: Newton
+//! tolerance (m/s and N·s).
 use edge_bench::corner::{Corner, CornerSpec, Drive};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
