@@ -4,7 +4,7 @@
 # reference sweep), for a change to the physics and at milestones. Each run's
 # output goes to $OUT/<name>.txt; the report prints its summary lines beside
 # the value recorded in the docs. Compare by eye: these converge, they are
-# not bit-identical. Takes tens of minutes; run it in the background.
+# not bit-identical. Takes ~10 min; run it in the background.
 # Usage: bench/reference.sh [out-dir]   (default target/reference)
 cd "$(dirname "$0")/.."
 OUT=${1:-target/reference}
@@ -36,16 +36,16 @@ for cell in 0.5 0.25 0.125; do
     run "carve8-cell$cell" "R_path 22.2 m, ratio 1.00 (0.5 mm)" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=$cell $CO gs
 done
 for h in 2 1 0.5; do
-    run "carve8-h$h" "~2 % per halving at 35–45°" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=0.5 H=$h $CO gs
+    run "carve8-h$h" "R_path 22.2 / 22.5 / 22.5 m at h 2 / 1 / 0.5 ms" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=0.5 H=$h $CO gs
 done
 run carve8-sweep-all "R_path 22.2 m (sweep modes agree)" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=0.5 SWEEP_EDGES=all $CO gs
-run carve40 "R_path 27.7 m, ratio 0.86 (Howe 27.1)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 $CO gs
-run carve40-sweep-all "R_path 27.7 m at the strict tolerance (sweep modes agree)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 SWEEP_EDGES=all $CO gs
+run carve40 "R_path 27.7 m, ratio 0.86 (h 2 ms; sil 27.0, all 27.1: 0010 Open)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 $CO gs
+run carve40-sweep-all "R_path 27.1 m (sil-lines 27.7 at h 2 ms: 0010 Open)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 SWEEP_EDGES=all $CO gs
 # Speed limit and static hold (0008, on columns, 0.25 mm, F = 0).
 for v in 8 14; do
-    run "speed$v" "v 8: R_path 22.7, ratio 0.99; v 14: R_path 37.2, ratio 0.61" "second half" V=$v EDGE=35 $CO gs
+    run "speed$v" "v 8: R_path 22.7, ratio 0.99; v 14: R_path 37.1–37.2, ratio 0.61" "second half" V=$v EDGE=35 $CO gs
 done
-run hold170 "drift 0.98 mm at 0.3 s, 1.290–1.292 mm from 1.5 to 3 s" "^ +(0\.30|1\.50|3\.00) " V=0 F=-170 T=3 EDGE=35 $CO gs
+run hold170 "drift 0.997 mm at 0.3 s, 1.328 mm from 1.5 to 3 s at Newton 1e-6 (0.984, 1.290 at 1e-12)" "^ +(0\.30|1\.50|3\.00) " V=0 F=-170 T=3 EDGE=35 $CO gs
 # Steady skid (0010 Results), cell and step ladders and the reference sweep.
 for args in "CELL=0.5 H=2" "CELL=0.25 H=2" "CELL=0.5 H=1" "CELL=0.5 H=2 SWEEP_EDGES=all"; do
     run "skid45-$(echo $args | tr ' =' '_-')" "drag 0.391, side +0.588 (−30°, 45 m/s)" "snow force|second half" $args V=45 EDGE=35 DRIVE=path SLIP=-30 PITCH_FREE=1 T=0.5 $CO gs

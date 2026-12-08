@@ -5,7 +5,7 @@ The checks that keep the physics honest are slow: the reference settings (cells 
 | Tier | Command | Time | Run it |
 |---|---|---|---|
 | Quick | `cargo test --release --workspace` and `bench/golden.sh` | ~20 s plus the build (`threads`: ~45 s) | after every change |
-| Reference | `bench/reference.sh [out-dir]` | tens of minutes, in the background | after a physics change, and at milestones |
+| Reference | `bench/reference.sh [out-dir]` | ~10 min (585 s), in the background | after a physics change, and at milestones |
 
 ## Quick: golden digests
 `bench/golden.sh` runs four short scenarios at fast settings (`edge_bench::golden`) and hashes them bit for bit: every step's Newton statistics, every body's final state, the contact reports, and the snow columns or memory over the track. It compares the result with `bench/golden.txt`.
@@ -41,4 +41,10 @@ The defaults are fast because they have converged: 0.5 mm cells against 0.25 and
 
 Each run's output goes to `<out-dir>/<name>.txt`. `<out-dir>/report.txt` sets each run's summary lines beside the value recorded in the docs. Comparison is by eye against the recorded spread. A change in a converged quantity beyond that spread is a finding; record it in the decision it belongs to.
 
-Duration and the first full run: see the end of this file.
+## First full run (2026-12-08)
+The run took 585 s on this machine; `carve40-sweep-all` was 200 s of it. Everything matched its record except three things, all now in the docs:
+- **The 40 m/s carve had been recorded at the bench tolerance `TOL=1e-4`, which isn't converged there.** At that tolerance R_path is 27.1 m; from 10⁻⁵ to 10⁻¹² it is 27.7 m (0010, constants).
+- **`sil-lines` drifts from the reference sweep at 40 m/s with 2 ms steps.** It gives 27.7 m against 27.1 m. The edges it skips cut ≈ 10 µm at 80 mm per step (0010 Open).
+- **The static hold drifts 3 % more at the column Newton tolerance:** 1.328 against 1.290 mm (constants).
+
+The 8 m/s carve ladders, the speed limit, the steady skid ladders, Tada, the rig skid bench and native/WASM identity all matched. One record was missing a setting, not wrong: the Howe table was measured pitch free, which its header didn't say.
