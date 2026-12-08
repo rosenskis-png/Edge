@@ -537,6 +537,7 @@ impl ColumnContact {
         let nv = self.sections[el.rings.start].len();
         let mut vv = Vec::with_capacity(nr * nv);
         let mut lower = Vec::with_capacity(nr * nv);
+        let mut outn = Vec::with_capacity(nr * nv);
         for ri in el.rings.clone() {
             let (p, r) = self.rings[ri].pose(a, b);
             let rv = r.val();
@@ -544,13 +545,44 @@ impl ColumnContact {
             for (v, n) in sec.verts.iter().zip(&sec.normals) {
                 vv.push(p + r.mul_vec(Vec3::new(0.0, v[0], v[1])));
                 lower.push(rv.m[2][1] * n[0] + rv.m[2][2] * n[1] < 0.0);
+                outn.push(rv.mul_vec(Vec3::new(0.0, n[0], n[1])));
             }
         }
+        static SIL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let silhouette = *SIL.get_or_init(|| std::env::var("SIL").as_deref() == Ok("1"));
         let vi = |r: usize, k: usize| r * nv + k;
+        let mut ng = vec![Vec3::ZERO; nv];
+        let mut ns = vec![Vec3::ZERO; nv];
+        let mut sil = vec![false; nv];
         for j in 0..nr - 1 {
             let (s0, s1) = (self.start[el.rings.start + j].as_ref().unwrap(), self.start[el.rings.start + j + 1].as_ref().unwrap());
+            // Outward normals of the strip's ruled faces (sidecut flare
+            // included) at the guess and at the start.
             for k in 0..nv {
-                if !(lower[vi(j, k)] || lower[vi(j, (k + nv - 1) % nv)]) {
+                let k1 = (k + 1) % nv;
+                let quad = |q: &dyn Fn(usize, usize) -> Vec3| (q(0, k1) - q(0, k) + q(1, k1) - q(1, k)).cross(q(1, k) - q(0, k) + q(1, k1) - q(0, k1));
+                let g = quad(&|r, m| vv[vi(j + r, m)]);
+                ng[k] = if g.dot(outn[vi(j, k)]) < 0.0 { -g } else { g };
+                let st = quad(&|r, m| if r == 0 { s0[m] } else { s1[m] });
+                ns[k] = if st.dot(ng[k]) < 0.0 { -st } else { st };
+            }
+            // Only a silhouette line against the motion (its two faces on
+            // opposite sides of it, at the start or the guess) traces the
+            // bottom of the swept volume; the rest of that bottom is the
+            // start pose (in memory) and the end pose (plain columns). Its
+            // neighbours are scanned too, for the strip's rotation and its
+            // two ends' different motions.
+            for k in 0..nv {
+                let km = (k + nv - 1) % nv;
+                let m = (s0[k] - vv[vi(j, k)]) + (s1[k] - vv[vi(j + 1, k)]);
+                sil[k] = ng[km].dot(m) * ng[k].dot(m) <= 0.0 || ns[km].dot(m) * ns[k].dot(m) <= 0.0;
+            }
+            for k in 0..nv {
+                let km = (k + nv - 1) % nv;
+                if !(lower[vi(j, k)] || lower[vi(j, km)]) {
+                    continue;
+                }
+                if silhouette && !(sil[km] || sil[k] || sil[(k + 1) % nv]) {
                     continue;
                 }
                 let (a0, b0, a1, b1) = (s0[k], s1[k], vv[vi(j, k)], vv[vi(j + 1, k)]);
