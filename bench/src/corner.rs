@@ -27,6 +27,12 @@ use edge_core::world::{SystemId, World};
 /// With `pitch_free` the spring acts about the heading only (roll), so the
 /// carriage pitches freely and the snow's centre of pressure settles under
 /// it, as under a balanced skier.
+/// With `path` the speed damper and the side force act along and across
+/// the carriage's horizontal velocity instead of its heading, so a skidding
+/// ski keeps its speed and the push stays normal to the path. With
+/// `slip` (rad) as well, the yaw spring-damper (`yaw_k`, `yaw_c`) holds the
+/// heading at that slip from the path (the report's sign: the velocity's
+/// angle from the heading), for a steady skid.
 /// Yaw lock (diagnostic, off while `yaw_k` is 0): a spring-damper about
 /// `n` toward heading `yaw_dir` and yaw rate `yaw_rate`, to force a pure
 /// carve and read the yaw moment the snow then fails to supply.
@@ -42,6 +48,8 @@ pub struct Drive {
     pub k_r: f64,
     pub c_r: f64,
     pub pitch_free: bool,
+    pub path: bool,
+    pub slip: Option<f64>,
     pub yaw_k: f64,
     pub yaw_c: f64,
     pub yaw_dir: Vec3,
@@ -65,10 +73,24 @@ impl Drive {
         }
         let (e, w) = if self.pitch_free { (xh * e.dot(xh), xh * st.w.dot(xh)) } else { (e - n * e.dot(n), st.w - n * st.w.dot(n)) };
         let mut torque = e * T::cst(-self.k_r) + w * T::cst(-self.c_r);
-        if self.yaw_k > 0.0 {
+        if let (Some(b), true) = (self.slip, self.path) {
+            // Target heading: the path direction turned by −slip about n.
+            let vh = st.v - n * st.v.dot(n);
+            let ph = vh * (T::cst(1.0) / vh.dot(vh).sqrt());
+            let t = ph * T::cst(det::cos(-b)) + n.cross(ph) * T::cst(det::sin(-b));
+            let s = t.cross(xh).dot(n);
+            torque += n * (s * T::cst(-self.yaw_k) - st.w.dot(n) * T::cst(self.yaw_c));
+        } else if self.yaw_k > 0.0 {
             let s = Vec3::cst(self.yaw_dir).cross(xh).dot(n);
             torque += n * (s * T::cst(-self.yaw_k) - (st.w.dot(n) - T::cst(self.yaw_rate)) * T::cst(self.yaw_c));
         }
+        let (xh, yh) = if self.path {
+            let vh = st.v - n * st.v.dot(n);
+            let ph = vh * (T::cst(1.0) / vh.dot(vh).sqrt());
+            (ph, n.cross(ph))
+        } else {
+            (xh, yh)
+        };
         let v_x = st.v.dot(xh);
         let v_y = st.v.dot(yh);
         let f = xh * ((T::cst(self.speed) - v_x) * T::cst(self.c_v)) + yh * (T::cst(self.lateral) - v_y * T::cst(self.c_lat));
@@ -83,6 +105,12 @@ impl Drive {
         let x = st.r.col(0);
         let xh = x - self.n * x.dot(self.n);
         let xh = xh * (1.0 / xh.norm());
+        if let (Some(b), true) = (self.slip, self.path) {
+            let vh = st.v - self.n * st.v.dot(self.n);
+            let ph = vh * (1.0 / vh.norm());
+            let t = ph * det::cos(-b) + self.n.cross(ph) * det::sin(-b);
+            return -self.yaw_k * t.cross(xh).dot(self.n) - self.yaw_c * st.w.dot(self.n);
+        }
         -self.yaw_k * self.yaw_dir.cross(xh).dot(self.n) - self.yaw_c * (st.w.dot(self.n) - self.yaw_rate)
     }
 }
@@ -188,7 +216,7 @@ impl Corner {
         ];
         world.add_system(Box::new(Joints::new("binding", binding)));
         let contact = world.add_system(contact.into_system());
-        let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, k_r: 2.0e5, c_r: 2.0e5 * 2.0e-3, pitch_free: false, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
+        let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, k_r: 2.0e5, c_r: 2.0e5 * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
         world.snow = Snow::new(terrain, spec.pack.clone());
         Self { world, ski, contact, carriage, drive, columns: spec.columns.is_some() }
     }
@@ -209,9 +237,16 @@ impl Corner {
     /// Set every body moving along the carriage heading at `speed` and
     /// turning at `omega` (rad/s) about the vertical through the carriage.
     pub fn launch(&mut self, speed: f64, omega: f64) {
+        self.launch_at(speed, omega, 0.0);
+    }
+
+    /// [`Corner::launch`] with the velocity at `slip` (rad, the report's
+    /// sign) from the heading.
+    pub fn launch_at(&mut self, speed: f64, omega: f64, slip: f64) {
         let c = self.world.bodies[self.carriage].x;
         let x = self.world.bodies[self.carriage].rot().col(0);
         let xh = Vec3::new(x.x, x.y, 0.0) * (1.0 / (x.x * x.x + x.y * x.y).sqrt());
+        let xh = xh * det::cos(slip) + Vec3::Z.cross(xh) * det::sin(slip);
         let w = Vec3::new(0.0, 0.0, omega);
         for b in self.world.bodies.iter_mut() {
             b.v = xh * speed + w.cross(b.x - c);

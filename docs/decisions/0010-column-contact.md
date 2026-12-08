@@ -98,6 +98,17 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 | Average piste | 0.974 / 0.976 / 0.972 | 0.914 / 0.980 / 0.969 | 0.880 / 0.929 / 0.962 | 0.907 / 0.944 / 0.941 |
 | Hard piste | 0.887 / 0.916 / 0.935 | 0.788 / 0.922 / 0.937 | 0.833 / 0.870 / 0.921 | 0.851 / 0.880 / 0.881 |
 
+**Crushing friction against Tada** (`MU_CRUSH=0.15 colmachining`, 700 N/m), F_c/N − tan Ψ at cells 0.5 / 0.25 mm. Tada 2014: +0.19 ± 0.03 at 15–45°, which includes face friction. This prescribed-motion bench has none, and μ_k adds ≈ +0.045 (0003).
+
+| Snow | 15° | 30° | 45° | 60° |
+|---|---|---|---|---|
+| Average piste | +0.139 / +0.140 | +0.085 / +0.134 | +0.017 / +0.068 | −0.023 / +0.044 |
+| Hard piste | +0.111 / +0.115 | +0.010 / +0.095 | −0.036 / +0.003 | −0.125 / −0.071 |
+
+- Against the frictionless table, μ_c adds +0.13 to +0.15 in every cell, as on the station contact.
+- With μ_k added, at 0.25 mm average piste is in Tada's band at 15° and 30° (+0.185, +0.179) and hard piste at 15° (+0.160).
+- At 45° (+0.11 average, +0.05 hard) the shortfall is the frictionless deficit, which still moves with the cell (average 45°: 0.929 → 0.962·tan Ψ at 0.125 mm). The station contact gave +0.113 / +0.076 there at 2 mm (0003).
+
 **Cornering bench, Howe** (`cornering gs`, PITCH_FREE=1, V=8, F = −0.6·tan θ·m·g, 0.5 mm cells, T = 2 s, second half), R_path at h = 2 / 1 / 0.5 ms:
 
 | θ | Howe | Columns | Slip | Station contact (HANDOFF, 2026-12-08) |
@@ -134,8 +145,26 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 **High speed** (35°, F as above, 0.5 mm cells, T = 1 s). The step sweep used to be skipped for any vertex that moved more than 5 cm in a step (`MAX_SWEEP`), so above 25 m/s at h = 2 ms it switched off silently. With that cap, 30 and 40 m/s spun the ski the wrong way (R_path −279 and −628 m) and the 2 s memory held 11 000 and 24 000 tiles. The cap is gone from the column contact (a teleport calls `reset_history`):
 - 40 m/s, h = 2 / 1 / 0.5 ms: R_path 36.1 / 36.9 / 37.6 m, slip −62.8 / −62.2 / −61.6°. It converges in h as at 8 m/s.
 - 20, 30, 40 m/s are far past the carving limit at 35° (13.6 m/s), so the free-yaw ski skids sideways (slip −39 to −63°).
-- The bench does not hold the speed in a skid: as the slip grows the push gains a forward component, and 40 m/s becomes 51 m/s at 0.6 s and 78 m/s at 0.9 s (45 → 78 m/s likewise).
+- The bench did not hold the speed in a skid: its drive held the speed along the ski, and its push turned with the ski. 40 m/s became 51 m/s at 0.6 s and 78 m/s at 0.9 s (45 → 78 m/s likewise). So the skid's R_path of 36–38 m, here and in the sweep-edge table, belongs to that drive, not to the snow. The comparisons between modes, steps and cells stand.
+- At 0.125 / 0.25 / 0.5 mm cells (h = 0.5 ms, to 0.4 s) the slip agrees within 0.4° and R_path within 2 %. The skid converges in the cell.
+- `DRIVE=path` holds the speed along the path and pushes across it. With yaw free the ski then spins: −86° at 0.8 s, speed 39.2 m/s. A steady skid needs its slip held (`SLIP`, below).
 - The cost in a skid, and what removed most of it: Cost structure.
+
+**Steady skid** (`DRIVE=path SLIP=β`: speed held along the path, heading held at slip β from it, launched at that slip; F = 0; 35°, hard snow H 0.67 N/mm³, μ_k 0.04, μ_c 0.15; 0.5 mm cells, h = 2 ms, T = 0.5 s, second half). The snow's force (pressure and friction) per unit of its vertical part, in the path frame and the ski frame:
+
+| v | slip | drag | side | across the ski | along the ski | ms per step (2 threads) |
+|---|---|---|---|---|---|---|
+| 45 m/s | −10° | 0.165 | 0.660 | 0.679 | −0.048 | 91 |
+| 45 m/s | −30° | 0.391 | 0.588 | 0.705 | −0.045 | 20 |
+| 45 m/s | −60° | 0.643 | 0.337 | 0.725 | −0.030 | 16 |
+| 40 m/s | −30° | 0.391 | 0.588 | 0.705 | −0.045 | 27 |
+| 10 m/s | −30° | 0.386 | 0.590 | 0.704 | −0.039 | |
+
+- **Converged:** pressure alone at 40 m/s and −30° gives drag / side 0.339 / 0.588 at h = 0.5 and 2 ms, and 0.340 / 0.589 at 0.25 mm cells.
+- **Speed:** the forces do not depend on it (10, 40, 45 m/s agree within 0.005). The column law is rate-independent, and nothing in the contact carries snow inertia or spray. Whether real snow stiffens or lightens at 45 m/s is unsourced.
+- **Across the ski:** 0.68–0.73·N, close to tan θ (0.70), from the edge's crush reaction plus μ_c.
+- **Along the ski:** −0.03 to −0.05·N, which is μ_k (the bristle friction opposes the velocity).
+- **Cost:** it rises sharply at small slip, 91 ms per step at −10° against 16–20 at −30° and −60°, and that is not yet explained (Open).
 
 **Howe with a push the edge can hold** (`DEMAND=k`: F = m·(v²/r₀ − k·g·tan θ), r₀ the settled edge-line radius, so the lateral demand is k·tan θ; V = 8, h = 2 ms, 0.5 mm cells):
 
@@ -176,8 +205,8 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 
 ## Open
 - **Columns bend tighter than Howe at 8 m/s** (8–20 %, Results), not at 40 m/s, and tighter than the station contact. Measured tracks should decide (the sledge gate, 0007, later).
-- **A skid bench at fixed speed.** The cornering bench's push accelerates a skidding ski (40 → 78 m/s in 1 s), so skid results mix speeds.
 - **Per-face pieces for columns that straddle a crease** (lattice noise at the edge). Machining's cell dependence cannot come from fresh snow (Results), so this is the likeliest place.
+- **Skid cost at small slip.** A steady skid at 45 m/s costs 91 ms per 2 ms step at −10° slip, 16–20 at −30° and −60° (Results). Profile it before the game's frame budget is set.
 - **Edge sharpness:** the model's grip depends strongly on the steel edge radius (Results). Is the size of that dependence right? No data found yet on edge radius against grip or turn radius.
 - Re-run the remaining 0008 gates (speed limit, static hold, halving) with columns, then decide whether columns become the default.
 - The step-size trend at 35–45° (≈ 2 % per halving).

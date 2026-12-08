@@ -20,6 +20,10 @@
 //! tolerance (m/s and N·s). EDGE_R: steel edge corner radius (mm; 0.05).
 //! DEMAND=k: replaces F by the push that makes the lateral demand on the
 //! snow k·tan θ of the vertical load (a carve needs k < 1).
+//! DRIVE=path: the drive holds the speed along the path and pushes across it
+//! (not along and across the heading), so a skid keeps its speed. With
+//! SLIP (deg, the report's sign) the heading is held at that slip from the
+//! path: a steady skid.
 use edge_bench::corner::{Corner, CornerSpec, Drive};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
@@ -111,8 +115,16 @@ fn main() {
             d.c_v = 0.0;
         }
         d.pitch_free = env("PITCH_FREE") == Some(1.0);
+        d.path = speed > 0.0 && std::env::var("DRIVE").as_deref() == Ok("path");
+        if let (Some(b), true) = (env("SLIP"), d.path) {
+            d.slip = Some(b.to_radians());
+            (d.yaw_k, d.yaw_c) = (2.0e4, 300.0);
+        }
     }
-    c.launch(speed, speed / r0);
+    match c.drive_mut().slip {
+        Some(b) => c.launch_at(speed, 0.0, b),
+        None => c.launch(speed, speed / r0),
+    }
     c.world.t = 0.0;
     let lock = env("LOCK") == Some(1.0);
     if lock {
@@ -133,6 +145,8 @@ fn main() {
     let run_wall = std::time::Instant::now();
     let start = last_pos;
     let mut rows = Vec::new();
+    let path = c.drive_mut().path;
+    let mut path_f = [0.0; 4];
     println!("     t(s)   v(m/s)  R_path(m)  R_e(m)  ω/(v/R_e)  slip(°)  load(N)  F_fore  F_aft   M_fore  M_aft  τ_lock (N, N·m)  x_N   x_F (m)  drift (mm)");
     for i in 1..=n {
         if lock {
@@ -165,6 +179,17 @@ fn main() {
                 }
             }
             break;
+        }
+        if path && i > n / 2 {
+            // The snow's force (pressure and friction) in the path frame, summed
+            // over the second half.
+            let v = c.world.bodies[c.carriage].v;
+            let ph = Vec3::new(v.x, v.y, 0.0) * (1.0 / (v.x * v.x + v.y * v.y).sqrt());
+            let f = c.contact().reports().iter().fold(Vec3::ZERO, |a, r| a + r.force + r.friction);
+            path_f[0] -= f.dot(ph);
+            path_f[1] += f.dot(Vec3::Z.cross(ph));
+            path_f[2] += f.z;
+            path_f[3] += 1.0;
         }
         if i % every == 0 {
             let b = &c.world.bodies[c.carriage];
@@ -218,6 +243,9 @@ fn main() {
         "  run: {} steps, {:.1} ms/step wall, {} solves, Newton its (last solve) {:.2}/step, line evals {:.2}/step, regularized {}",
         n, run_wall.elapsed().as_secs_f64() * 1e3 / n as f64, n_solves, n_it as f64 / n as f64, n_line as f64 / n as f64, n_reg
     );
+    if path {
+        println!("  snow force over the second half, per its vertical: drag {:.3}, side {:+.3} (+ left of the path); vertical {:.0} N", path_f[0] / path_f[2], path_f[1] / path_f[2], path_f[2] / path_f[3]);
+    }
     println!("  max sinkage {:.2} mm", c.contact().reports().iter().map(|r| r.max_sinkage).fold(0.0, f64::max) * 1e3);
     println!(
         "  second half: R_path {:.1} m, R_e {:.1} m, ω/(v/R_e) {:.2}, slip {:.2}°  ({:.0} s wall)",

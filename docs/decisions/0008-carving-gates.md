@@ -70,6 +70,33 @@ The ski settles into its groove within ~1 s and then holds still, with no measur
 - Changes are 3–4 % in radius, comparable to the ±1 m scatter between report rows, with the slip unchanged.
 - Before the outline fix, the cell scan read 70–75 m at every cell size: the error was in the frame, not the resolution.
 
+## On the column contact (0010), 2026-12-08
+`CONTACT=columns`, at the default 0.25 mm cells, otherwise as above.
+
+**Speed limit and carve → skid** (35°, F = 0, h = 2 ms):
+
+| v | R_path | R_e | ω/(v/R_e) | slip | v²/(g·R_path) |
+|---|---|---|---|---|---|
+| 3 m/s | 22.5 m | 23.1 m | 1.02 | +0.03° | 0.04 |
+| 8 m/s | 22.7 m | 22.6 m | 0.99 | +0.01° | 0.29 |
+| 11 m/s | 25.3 m | 22.7 m | 0.90 | −0.07° | 0.49 |
+| 12.5 m/s | 29.8 m | 22.7 m | 0.76 | −0.19° | 0.53 |
+| 14 m/s | 37.2 m | 22.8 m | 0.61 | −0.32° | 0.54 |
+| 16 m/s | 48.8 m | 22.8 m | 0.47 | −0.46° | 0.54 |
+
+- The same shape as on the station contact. The path holds the edge line to 8 m/s and opens past ~11 m/s, with the slip growing smoothly.
+- The edge line itself stays at 22.7 m, tighter than the station contact's 26–27 m. That is the bend tighter than Howe at 8 m/s (0010 Open).
+- The lateral acceleration saturates at 0.535 g, which is 0.76·tan θ (station contact 0.83·tan θ). The hold falls short of tan Ψ for the reason in the machining table (0010): at 0.25 mm the frictionless F_c/N on hard snow is 0.92·tan Ψ at 30° and 0.87·tan Ψ at 45°.
+
+**Static hold** (`V=0 F=… T=3`):
+
+| F | Slope equivalent | Drift at 0.3 s | from 1.5 s to 3.0 s |
+|---|---|---|---|
+| −170 N | 22° | 0.98 mm | 1.290–1.292 mm |
+| −250 N | 30° | 2.19 mm | 2.360 mm, constant |
+
+It holds with no creep, as on the station contact (1.20 and 2.65 mm).
+
 ## Not yet covered
 - **Other edge angles and soft snow:** the speed limit has only been run at 35° on hard snow; this needs scans at other angles and on soft snow.
 - **Carve → skid driven by edge angle at fixed speed:** the other way skiers cross over.
