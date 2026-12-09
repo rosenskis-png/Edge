@@ -47,4 +47,4 @@ The run took 585 s on this machine; `carve40-sweep-all` was 200 s of it. Everyth
 - **`sil-lines` drifts from the reference sweep at 40 m/s with 2 ms steps.** It gives 27.7 m against 27.1 m. The edges it skips cut ≈ 10 µm at 80 mm per step (0010 Open).
 - **The static hold drifts 3 % more at the column Newton tolerance:** 1.328 against 1.290 mm (constants).
 
-The 8 m/s carve ladders, the speed limit, the steady skid ladders, Tada, the rig skid bench and native/WASM identity all matched. One record was missing a setting, not wrong: the Howe table was measured pitch free, which its header didn't say.
+The 8 m/s carve ladders, the speed limit, the steady skid ladders, Tada, the rig skid bench and native/WASM identity all matched. (A later run, 2026-12-09, misread a Tada departure as a match: the machining bench had broken. Read each line of the report against its record, not the overall shape; 0010.) One record was missing a setting, not wrong: the Howe table was measured pitch free, which its header didn't say.

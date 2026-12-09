@@ -92,7 +92,12 @@ fn run(pack: &Snowpack, cell: f64, theta: f64, n_total: f64) -> (f64, f64, usize
     for _ in 0..20 {
         e = solve(&c, &snow, 0.0);
         let s = at(0.0, e);
-        c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &s);
+        // The step protocol, as the World runs it: begin_step (the sweep
+        // since the last commit, fresh pass caches), then the commit. The
+        // commit evaluates on what begin_step set up.
+        let ctx = EvalCtx { t: 0.0, h: 1e-3, snow: &snow };
+        c.begin_step(&ctx, &s);
+        c.commit(&ctx, &s);
         c.imprint(&s, &mut snow);
     }
     let travel = (12.0 * e / det::tan(theta)).max(5e-3);
@@ -118,7 +123,9 @@ fn run(pack: &Snowpack, cell: f64, theta: f64, n_total: f64) -> (f64, f64, usize
                 }
             }
         }
-        c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &s);
+        let ctx = EvalCtx { t: 0.0, h: 1e-3, snow: &snow };
+        c.begin_step(&ctx, &s);
+        c.commit(&ctx, &s);
         c.imprint(&s, &mut snow);
     }
     (e, sum / cnt as f64, c.last_columns)

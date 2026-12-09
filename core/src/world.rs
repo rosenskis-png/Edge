@@ -86,9 +86,9 @@ pub struct NewtonSettings {
     /// function and its Jacobian at an iterate that has not moved are the
     /// ones it already had (the column contact's frozen lists stay frozen).
     /// Measured (2026-12-09, perf suite): every failed step stalled from
-    /// its first few iterations to the 40th, and none of those stalled for
-    /// 2, 3 or 5 iterations recovered, so failing early changes no result
-    /// and starts the retry 30-odd iterations sooner.
+    /// its first few iterations to the 40th. At 3, all 41 scenarios give
+    /// identical iterations, retries and readings, so no stalled step ever
+    /// recovered; the retry starts 30-odd iterations sooner.
     pub stall_iters: usize,
 }
 

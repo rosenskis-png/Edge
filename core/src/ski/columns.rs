@@ -535,6 +535,9 @@ pub struct ColumnContact {
     /// Per element: its last f64 pass, reused by later evaluations at the
     /// same pose within the step (cleared in `begin_step`).
     passes: Vec<Mutex<Pass>>,
+    /// `begin_step` has run since the last commit: the commit evaluates on
+    /// the sweeps and pass caches it sets up.
+    begun: bool,
     t: f64,
     /// Columns in contact at the last commit.
     pub last_columns: usize,
@@ -652,6 +655,7 @@ impl ColumnContact {
             reach: model.profile.s_mount().max(l - model.profile.s_mount()),
             sweeps: vec![Sweep::default(); ne],
             passes: (0..ne).map(|_| Mutex::new(Pass::default())).collect(),
+            begun: false,
             t: 0.0,
             last_columns: 0,
         }
@@ -1760,8 +1764,13 @@ impl ForceSystem for ColumnContact {
             p.key = None;
             p.frozen = None;
         }
+        self.begun = true;
     }
     fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
+        // Without begin_step the commit would evaluate on the last step's
+        // sweeps and frozen lists, recorded at another pose (this silently
+        // broke the machining bench, 2026-12-09).
+        assert!(std::mem::take(&mut self.begun), "ColumnContact::commit without begin_step");
         let pack = ctx.snow.pack.clone();
         let before = self.ring_last.clone();
         // The step's own sweeps, so that each element reuses its last
