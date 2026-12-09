@@ -613,10 +613,13 @@ impl World {
         gh: f64,
         ctx: &EvalCtx,
         g: &mut [Vec6],
-        mut mat: Option<&mut BlockMatrix>,
+        mat: Option<&mut BlockMatrix>,
     ) {
-        // Inertia and gravity.
-        for (k, &bi) in topo.body_of_var.iter().enumerate() {
+        // Inertia and gravity, per body on the workers with the force
+        // terms (each written before any force is added, as in order).
+        let jac = mat.is_some();
+        let inertia = |k: usize, o: &mut TermOut| {
+            let bi = topo.body_of_var[k];
             let b = &self.bodies[bi];
             let p = &pred[k];
             let s = seed::<6>(&states[bi], Some(0), gh, 1.0);
@@ -625,9 +628,11 @@ impl World {
             let pl = Vec3::new(u[k][0], u[k][1], u[k][2]) * b.mass;
             let grav = self.gravity * (b.mass * gh);
             let lin = pl - p.ph - grav;
-            g[k] = [lin.x, lin.y, lin.z, l.x.val() - p.lh.x, l.y.val() - p.lh.y, l.z.val() - p.lh.z];
-            if let Some(m) = mat.as_deref_mut() {
-                let mut blk = Mat6::ZERO;
+            (o.k, o.slots) = (1, [Some(k), None, None]);
+            o.val[0] = [lin.x, lin.y, lin.z, l.x.val() - p.lh.x, l.y.val() - p.lh.y, l.z.val() - p.lh.z];
+            if jac {
+                let blk = &mut o.blk[0][0];
+                *blk = Mat6::ZERO;
                 for i in 0..3 {
                     blk.m[i][i] = b.mass;
                 }
@@ -636,11 +641,11 @@ impl World {
                         blk.m[3 + i][3 + j] = li.d[3 + j];
                     }
                 }
-                m.add(&topo.pattern, k, k, &blk);
+                o.idx[0][0] = topo.pattern.idx(k, k);
             }
-        }
+        };
         // Forces: G −= γh·W, J −= γh·∂W/∂u.
-        assemble_forces(&self.systems, topo, states, gh, 1.0, -gh, ctx, g, mat);
+        assemble_forces(&self.systems, topo, states, gh, 1.0, -gh, ctx, g, mat, Some((topo.body_of_var.len(), &inertia)));
     }
 
     /// Step length along the Newton direction d.
@@ -811,7 +816,7 @@ impl World {
                 g[k] = [-w.x, -w.y, -w.z, 0.0, 0.0, 0.0];
             }
             mat.clear();
-            assemble_forces(&self.systems, topo, &states, 1.0, 0.0, -1.0, &ctx, &mut g, Some(&mut mat));
+            assemble_forces(&self.systems, topo, &states, 1.0, 0.0, -1.0, &ctx, &mut g, Some(&mut mat), None);
             mat.factor(&topo.pattern).map_err(|Singular { var }| {
                 let body = topo.body_of_var[var];
                 SolveError::Singular { body, name: self.bodies[body].name.clone() }
@@ -849,7 +854,7 @@ impl World {
         let mut mat = topo.matrix.clone();
         mat.clear();
         let mut g = vec![[0.0; 6]; nv];
-        assemble_forces(&self.systems, &topo, &states, 1.0, 0.0, -1.0, &ctx, &mut g, Some(&mut mat));
+        assemble_forces(&self.systems, &topo, &states, 1.0, 0.0, -1.0, &ctx, &mut g, Some(&mut mat), None);
         let mut dense = vec![vec![0.0; 6 * nv]; 6 * nv];
         for i in 0..nv {
             for j in 0..nv {
@@ -1001,16 +1006,23 @@ fn assemble_forces(
     scale: f64,
     ctx: &EvalCtx,
     g: &mut [Vec6],
-    mut mat: Option<&mut BlockMatrix>,
+    mat: Option<&mut BlockMatrix>,
+    first: Option<(usize, &FirstOut)>,
 ) {
     let terms = term_list(systems);
+    // Outputs: `first`'s (each sets its variable's G entry), then the terms'.
+    let n0 = first.map_or(0, |f| f.0);
+    let n = n0 + terms.len();
     let mut outs = TERM_OUT.with(|b| b.take());
-    if outs.len() < terms.len() {
-        outs.resize(terms.len(), TermOut::default());
+    if outs.len() < n {
+        outs.resize(n, TermOut::default());
     }
     let jac = mat.is_some().then_some(&topo.pattern);
-    par_fill(&mut outs[..terms.len()], |t, o| {
-        let (si, i) = terms[t];
+    par_fill(&mut outs[..n], |t, o| {
+        if t < n0 {
+            return (first.expect("first").1)(t, o);
+        }
+        let (si, i) = terms[t - n0];
         let s = &systems[si];
         let tb = s.term_bodies(i);
         let ids = tb.as_slice();
@@ -1020,26 +1032,68 @@ fn assemble_forces(
             _ => eval_term::<18>(ids, topo, states, ax, av, scale, jac, o, |st, out| s.eval_d18(i, ctx, st, out)),
         }
     });
-    for o in &outs[..terms.len()] {
-        for a in 0..o.k {
-            if o.slots[a].is_none() {
+    // Summed in output order. Split by block and variable ranges over the
+    // workers, each sum keeps that order (bit-identical at any thread count).
+    let nb = mat.as_ref().map_or(0, |m| m.blocks.len());
+    let nv = g.len();
+    struct Dst(*mut Vec6, *mut Mat6);
+    // SAFETY: each chunk writes only its own disjoint ranges.
+    unsafe impl Sync for Dst {}
+    let dst = Dst(g.as_mut_ptr(), mat.map_or(std::ptr::null_mut(), |m| m.blocks.as_mut_ptr()));
+    let has_m = nb > 0;
+    let outs_ref = &outs[..n];
+    // A few chunks: the merge is short and memory-bound, so waking every
+    // worker would cost more than it saves.
+    let chunks = if threads() <= 1 || crate::pool::in_worker() { 1 } else { threads().min(4) };
+    let merge = |c: usize| {
+        let dst = &dst;
+        let (b0, b1, v0, v1) = (c * nb / chunks, (c + 1) * nb / chunks, c * nv / chunks, (c + 1) * nv / chunks);
+        for (t, o) in outs_ref.iter().enumerate() {
+            if t < n0 {
+                let va = o.slots[0].expect("slot");
+                if (v0..v1).contains(&va) {
+                    // SAFETY: va < nv, in this chunk's range only.
+                    unsafe { *dst.0.add(va) = o.val[0] };
+                }
+                let k = o.idx[0][0];
+                if has_m && (b0..b1).contains(&k) {
+                    // SAFETY: k < nb, in this chunk's range only.
+                    unsafe { (*dst.1.add(k)).add_assign(&o.blk[0][0]) };
+                }
                 continue;
             }
-            let va = o.slots[a].expect("slot");
-            for r in 0..6 {
-                g[va][r] += o.val[a][r];
-            }
-            if let Some(m) = mat.as_deref_mut() {
-                for bj in 0..o.k {
-                    if o.slots[bj].is_some() {
-                        m.blocks[o.idx[a][bj]].add_assign(&o.blk[a][bj]);
+            for a in 0..o.k {
+                let Some(va) = o.slots[a] else { continue };
+                if (v0..v1).contains(&va) {
+                    // SAFETY: as above.
+                    let gv = unsafe { &mut *dst.0.add(va) };
+                    for r in 0..6 {
+                        gv[r] += o.val[a][r];
+                    }
+                }
+                if has_m {
+                    for bj in 0..o.k {
+                        let k = o.idx[a][bj];
+                        if o.slots[bj].is_some() && (b0..b1).contains(&k) {
+                            // SAFETY: as above.
+                            unsafe { (*dst.1.add(k)).add_assign(&o.blk[a][bj]) };
+                        }
                     }
                 }
             }
         }
+    };
+    if chunks == 1 {
+        merge(0);
+    } else {
+        crate::pool::Pool::get(threads()).run(chunks, &merge);
     }
     TERM_OUT.with(|b| *b.borrow_mut() = outs);
 }
+
+/// Outputs written before the terms' (inertia): output k sets its
+/// variable's G entry.
+type FirstOut<'a> = dyn Fn(usize, &mut TermOut) + Sync + 'a;
 
 #[allow(clippy::too_many_arguments)]
 fn eval_term<const N: usize>(

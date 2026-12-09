@@ -285,27 +285,31 @@ impl Columns {
         let nears: Vec<Near> = hs.iter().map(|r| Near::new(&r.h, reach)).collect();
         // Tiles that may hold a patch near a region; the rest stay pending.
         // The regions' joint bounds first: most pending tiles lie in the
-        // tracks behind, outside them.
-        let (mut work, mut rest) = (Vec::new(), Vec::new());
+        // tracks behind, outside them. In parallel chunks, joined in order.
         let d = side * 0.5 + margin;
         let ub = hs.iter().fold([f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], |u, r| [u[0].min(r.b[0] - d), u[1].max(r.b[1] + d), u[2].min(r.b[2] - d), u[3].max(r.b[3] + d)]);
-        for key in std::mem::take(&mut self.pend) {
-            let Some(tile) = self.tiles.get(&key) else { continue };
-            if tile.swept.is_empty() {
-                continue;
-            }
-            let c = [(key.0 as f64 + 0.5) * side, (key.1 as f64 + 0.5) * side];
-            if c[0] < ub[0] || c[0] > ub[1] || c[1] < ub[2] || c[1] > ub[3] {
-                rest.push(key);
-                continue;
-            }
-            if hs.iter().zip(&nears).any(|(r, near)| c[0] >= r.b[0] - d && c[0] <= r.b[1] + d && c[1] >= r.b[2] - d && c[1] <= r.b[3] + d && near.within(c)) {
-                work.push(key);
-            } else {
-                rest.push(key);
-            }
-        }
+        let pend = std::mem::take(&mut self.pend);
         let tiles = &self.tiles;
+        const CHUNK: usize = 128;
+        let parts = crate::world::par_map(pend.len().div_ceil(CHUNK), |k| {
+            let (mut work, mut rest) = (Vec::new(), Vec::new());
+            for &key in &pend[k * CHUNK..((k + 1) * CHUNK).min(pend.len())] {
+                let Some(tile) = tiles.get(&key) else { continue };
+                if tile.swept.is_empty() {
+                    continue;
+                }
+                let c = [(key.0 as f64 + 0.5) * side, (key.1 as f64 + 0.5) * side];
+                let near = !(c[0] < ub[0] || c[0] > ub[1] || c[1] < ub[2] || c[1] > ub[3])
+                    && hs.iter().zip(&nears).any(|(r, near)| c[0] >= r.b[0] - d && c[0] <= r.b[1] + d && c[1] >= r.b[2] - d && c[1] <= r.b[3] + d && near.within(c));
+                if near { work.push(key) } else { rest.push(key) }
+            }
+            (work, rest)
+        });
+        let (mut work, mut rest) = (Vec::new(), Vec::with_capacity(pend.len()));
+        for (w, r) in parts {
+            work.extend(w);
+            rest.extend(r);
+        }
         // Per tile: write the patches near a region (a raise is safe from
         // any thread) and list those kept pending.
         let out = crate::world::par_map(work.len(), |w| {
