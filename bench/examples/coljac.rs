@@ -45,7 +45,9 @@ fn main() {
     // Imprint a groove, then move sideways (sweep active) and deeper.
     for (i, dy) in [0.0, 0.2e-3, 0.4e-3].iter().enumerate() {
         let s = at(*dy, depth * (0.8 + 0.1 * i as f64));
-        c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &s);
+        let ctx = EvalCtx { t: 0.0, h: 1e-3, snow: &snow };
+        c.begin_step(&ctx, &s);
+        c.commit(&ctx, &s);
         c.imprint(&s, &mut snow);
         snow.finish_step();
     }

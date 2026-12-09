@@ -379,6 +379,72 @@ impl ColumnEval<'_> {
         }
         (p, k, ds)
     }
+    /// dδ*/dδ_p ([`Self::crossing`]).
+    #[inline]
+    pub fn crossing_slope(&self, dp: f64) -> f64 {
+        match self.lin {
+            Some(_) => if dp > 0.0 { self.ratio } else { 0.0 },
+            None => self.pack.crossing_r(crate::math::Dual::<1>::var(dp, 0)).d[0],
+        }
+    }
+    /// [`Self::pressure`] with its slope in δ_p too: (p, ∂p/∂δ, ∂p/∂δ_p,
+    /// δ*, dδ*/dδ_p), for a memory that moves with the state (a swept
+    /// column's F(b)). The crossing corner's blend height is held at its
+    /// value (exact for a linear column law).
+    #[inline]
+    pub fn pressure_dp(&self, delta: f64, dp: f64) -> (f64, f64, f64, f64, f64) {
+        let x = delta - dp;
+        let ds = self.crossing(dp);
+        let dsd = self.crossing_slope(dp);
+        if x <= -self.eps {
+            return (0.0, 0.0, 0.0, ds, dsd);
+        }
+        let (mut p, mut k, mut q) = if x <= 0.0 {
+            (0.0, 0.0, 0.0)
+        } else {
+            let e = self.ke * x;
+            let (v, hv) = self.virgin(delta);
+            if e <= v { (e, self.ke, -self.ke) } else { (v, hv, 0.0) }
+        };
+        if self.eps > 0.0 {
+            if x.abs() < self.eps {
+                let (r, s) = ramp(x, self.eps);
+                let ds_ = s - if x > 0.0 { 1.0 } else { 0.0 };
+                p += self.ke * (r - x.max(0.0));
+                k += self.ke * ds_;
+                q -= self.ke * ds_;
+            }
+            let u = delta - ds;
+            if u.abs() < self.eps {
+                let dh = self.slope_past(ds) - self.ke;
+                let (r, s) = ramp(u, self.eps);
+                let du = s - if u > 0.0 { 1.0 } else { 0.0 };
+                p += dh * (r - u.max(0.0));
+                k += dh * du;
+                q -= dh * du * dsd;
+            }
+        }
+        (p, k, q, ds, dsd)
+    }
+    /// [`Self::crush_weight`] with its slope in δ_p too: (χ, ∂χ/∂δ,
+    /// ∂χ/∂δ_p), given δ* and dδ*/dδ_p.
+    #[inline]
+    pub fn crush_weight_dp(&self, delta: f64, dp: f64, ds: f64, dsd: f64) -> (f64, f64, f64) {
+        let x = delta - dp;
+        let band = ds - dp;
+        if band <= 1e-3 * self.eps {
+            if self.eps > 0.0 {
+                let (_, s) = ramp(x, self.eps);
+                let ds_ = if x.abs() < self.eps { 0.5 / self.eps } else { 0.0 };
+                return (s, ds_, -ds_);
+            }
+            return (1.0, 0.0, 0.0);
+        }
+        let (r1, s1) = ramp(x, self.eps);
+        let (r2, s2) = ramp(x - band, self.eps);
+        let c = (r1 - r2) / band;
+        (c, (s1 - s2) / band, (s2 * dsd - s1) / band - c * (dsd - 1.0) / band)
+    }
     /// Crush-front weight χ(δ) (0 at δ_p rising to 1 at δ*: the share of
     /// the column's pressure that is crushing new snow) and its slope, with
     /// the same rounded corners.

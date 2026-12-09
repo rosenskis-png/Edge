@@ -645,6 +645,15 @@ fn plastic(pack: &Snowpack, b: f64) -> f64 {
     pack.plastic_after(b)
 }
 
+/// [`plastic`] over any [`Real`] (b may depend on the state).
+fn plastic_r<T: Real>(pack: &Snowpack, b: T) -> T {
+    if b.val() <= 0.0 {
+        return T::zero();
+    }
+    let f = b - pack.virgin(b) * (1.0 / pack.ke);
+    if f.val() > 0.0 { f } else { T::zero() }
+}
+
 impl ColumnContact {
     pub fn new(model: &SkiModel, settings: ColumnSettings) -> Self {
         let tune = model.profile.d.edge;
@@ -1663,42 +1672,42 @@ impl ColumnContact {
                     patch(&verts, cd, x, y) - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka)
                 });
                 let mut crush_w = T::zero();
-                // Swept deeper than the face lies now, to a memory F(b)
-                // above the column's own: reload elastically from F(b) (no
-                // re-crush by a trailing face). Otherwise the column's
-                // memory holds (the max of the two), so that the branches
-                // meet where they switch.
-                let pd = if let Some(bt) = bt.filter(|bt| bt.val() > delta.val() && plastic(pack, bt.val()) > m) {
-                    if let Some(col) = collect.as_deref_mut() {
-                        col.raises.push((ii, jj, plastic(pack, bt.val())));
-                    }
-                    law.reload(delta, bt)
-                } else {
-                    let dv = delta.val();
-                    if dv <= m - law.eps {
-                        continue;
-                    }
-                    let (p, kp, ds) = law.pressure(dv, m);
-                    let pr = (delta - dv) * kp + p;
-                    if crush && p > 0.0 {
-                        let (c, dc) = law.crush_weight(dv, m, ds);
-                        let w = ((delta - dv) * dc + c) * pr;
-                        if near {
-                            crush_w = w;
-                        } else {
-                            k0 += w;
-                            kx += w * xr;
-                            ky += w * yr;
-                        }
-                    }
-                    if let Some(col) = collect.as_deref_mut() {
-                        let v = plastic(pack, delta.val());
-                        if v > m {
-                            col.raises.push((ii, jj, v));
-                        }
-                    }
-                    pr
+                // One law with the memory M = max(δ_p, F(b)): swept to b
+                // this step, the column holds F(b) where that is deeper
+                // than its own. Above b it reloads elastically from F(b)
+                // (no re-crush by a trailing face), below it crushes on the
+                // virgin curve, and the corners' rounding and the crush
+                // weight are the plain law's, so nothing switches at b = δ
+                // or at F(b) = δ_p (a two-branch form jumped there by up to
+                // |k_e − p_v'|·ε/4 a column, and in crushing friction).
+                let fb = bt.map(|b| plastic_r(pack, b));
+                let mt = match fb {
+                    Some(f) if f.val() > m => f,
+                    _ => T::cst(m),
                 };
+                let (dv, mv) = (delta.val(), mt.val());
+                if let Some(col) = collect.as_deref_mut() {
+                    let v = plastic(pack, dv).max(mv);
+                    if v > m {
+                        col.raises.push((ii, jj, v));
+                    }
+                }
+                if dv <= mv - law.eps {
+                    continue;
+                }
+                let (p, kp, kq, ds, dsd) = law.pressure_dp(dv, mv);
+                let pd = (delta - dv) * kp + (mt - mv) * kq + p;
+                if crush && p > 0.0 {
+                    let (c, dc, dcm) = law.crush_weight_dp(dv, mv, ds, dsd);
+                    let w = ((delta - dv) * dc + (mt - mv) * dcm + c) * pd;
+                    if near {
+                        crush_w = w;
+                    } else {
+                        k0 += w;
+                        kx += w * xr;
+                        ky += w * yr;
+                    }
+                }
                 ncols += 1;
                 max_sink = max_sink.max(delta.val());
                 if near {
