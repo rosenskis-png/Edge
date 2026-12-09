@@ -458,6 +458,19 @@ struct Frozen {
     rel: Vec<usize>,
 }
 
+impl Frozen {
+    /// Empty, keeping the allocations.
+    fn clear(&mut self) {
+        self.vv.clear();
+        self.tris.clear();
+        self.cols.clear();
+        self.lower.clear();
+        self.near_tris.clear();
+        self.special.clear();
+        self.rel.clear();
+    }
+}
+
 /// A frozen plain column: grid index, centre, surface height z₀, δ_p,
 /// and its range in `Frozen::near_tris` (empty unless it lies within
 /// `CREASE_BAND` of a crease: its depth is then taken under the highest of
@@ -1379,18 +1392,27 @@ impl ColumnContact {
             match pass.frozen.take() {
                 Some(fr) if !stale => {
                     self.frozen_pass(e, snow, &vv, &fr, pass);
+                    crate::stats::count(crate::stats::N_FROZEN, 1);
+                    crate::stats::count(crate::stats::N_FROZEN_COLS, (fr.cols.len() + fr.special.len()) as u64);
                     pass.frozen = Some(fr);
                 }
-                _ if cache.is_some() => {
-                    let mut fr = Frozen::default();
+                old if cache.is_some() => {
+                    // Record anew, into the stale lists' allocations.
+                    let mut fr = old.unwrap_or_default();
+                    fr.clear();
                     self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr));
+                    crate::stats::count(crate::stats::N_RECORD, 1);
+                    crate::stats::count(crate::stats::N_RECORD_COLS, pass.ncols as u64);
                     fr.vv.clone_from(&vv);
                     if *CHECK_FROZEN.get_or_init(|| std::env::var("COL_CHECK_FROZEN").is_ok()) {
                         self.check_frozen(e, snow, &vv, &fr, pass);
                     }
                     pass.frozen = Some(fr);
                 }
-                _ => self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, None),
+                _ => {
+                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, None);
+                    crate::stats::count(crate::stats::N_PLAIN, 1);
+                }
             }
             pass.key = Some(key);
             pass.jac.clear();

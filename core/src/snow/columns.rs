@@ -83,8 +83,9 @@ struct Tile {
     /// its value, so a raise is an integer max, safe from several threads);
     /// unset while every column is undisturbed.
     dp: OnceLock<Box<[AtomicU64]>>,
-    /// Patches over the tile not yet written into `dp`.
-    swept: Vec<Patch>,
+    /// Patches over the tile not yet written into `dp`, each with its plan
+    /// bounds (`patch_bounds`), so that a read skips one in four compares.
+    swept: Vec<(Patch, [f64; 4])>,
 }
 
 impl Clone for Tile {
@@ -220,9 +221,8 @@ impl Columns {
     }
     /// Record a patch swept this step on every tile its plan bounds reach.
     pub fn sweep(&mut self, p: Patch) {
-        let lo = |a: usize| p.iter().fold(f64::INFINITY, |m, q| m.min(q[a]));
-        let hi = |a: usize| p.iter().fold(f64::NEG_INFINITY, |m, q| m.max(q[a]));
-        let ((i0, i1), (j0, j1)) = (self.range(lo(0), hi(0)), self.range(lo(1), hi(1)));
+        let b = patch_bounds(&p);
+        let ((i0, i1), (j0, j1)) = (self.range(b[0], b[1]), self.range(b[2], b[3]));
         if i0 > i1 || j0 > j1 {
             return;
         }
@@ -232,7 +232,7 @@ impl Columns {
                 if t.swept.is_empty() {
                     self.pend.push((ti, tj));
                 }
-                t.swept.push(p);
+                t.swept.push((p, b));
             }
         }
     }
@@ -277,7 +277,7 @@ impl Columns {
             // column reads the same before and after.
             let clamp = [ti * TILE, ti * TILE + TILE - 1, tj * TILE, tj * TILE + TILE - 1];
             let mut keep = Vec::new();
-            for (n, p) in tile.swept.iter().enumerate() {
+            for (n, (p, b)) in tile.swept.iter().enumerate() {
                 let corners = p.map(|q| [q[0], q[1]]);
                 // Only a patch that comes within the margin of a region
                 // (bounds first); the rest stays pending (the reader
@@ -291,7 +291,7 @@ impl Columns {
                 }
                 let tol = 1e-6 * cell + corners.iter().fold(0.0_f64, |m, q| m.max(q[0].abs()).max(q[1].abs())) * 1e-12;
                 hull_cells_tol(&corners, cell, Some(clamp), tol, |i, j| {
-                    if let Some(v) = patch_at(p, (i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell, mem) {
+                    if let Some(v) = patch_in(p, b, (i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell, mem) {
                         tile.raise(split(j).1 * TILE as usize + split(i).1, v);
                     }
                 });
@@ -407,9 +407,20 @@ pub fn hull_cells_tol(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, tol:
 /// What patch `p` leaves in the column centred at (x, y), if it lies under
 /// it.
 pub fn patch_at(p: &Patch, x: f64, y: f64, mem: PatchMemory) -> Option<f64> {
+    patch_in(p, &patch_bounds(p), x, y, mem)
+}
+
+/// A patch's plan bounds [x lo, x hi, y lo, y hi] over its corners.
+fn patch_bounds(p: &Patch) -> [f64; 4] {
     let (xlo, xhi) = (p.iter().fold(f64::INFINITY, |m, q| m.min(q[0])), p.iter().fold(f64::NEG_INFINITY, |m, q| m.max(q[0])));
     let (ylo, yhi) = (p.iter().fold(f64::INFINITY, |m, q| m.min(q[1])), p.iter().fold(f64::NEG_INFINITY, |m, q| m.max(q[1])));
-    if x < xlo || x > xhi || y < ylo || y > yhi {
+    [xlo, xhi, ylo, yhi]
+}
+
+/// [`patch_at`] with the patch's bounds `b` given.
+#[inline]
+fn patch_in(p: &Patch, b: &[f64; 4], x: f64, y: f64, mem: PatchMemory) -> Option<f64> {
+    if x < b[0] || x > b[1] || y < b[2] || y > b[3] {
         return None;
     }
     let pl = |q: [f64; 3]| [q[0], q[1]];
@@ -651,8 +662,8 @@ impl Reader<'_> {
         let mut v = t.at(jj * TILE as usize + ii);
         if let (false, Some(mem)) = (t.swept.is_empty(), self.mem) {
             let (x, y) = self.cols.centre(i, j);
-            for p in &t.swept {
-                if let Some(w) = patch_at(p, x, y, mem) {
+            for (p, b) in &t.swept {
+                if let Some(w) = patch_in(p, b, x, y, mem) {
                     v = v.max(w);
                 }
             }

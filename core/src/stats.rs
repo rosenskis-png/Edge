@@ -23,6 +23,21 @@ pub(crate) const FORGET: usize = 8;
 pub(crate) const SETTLE: usize = 9;
 
 static PHASE_NS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+
+/// Event counts, in [`Snapshot::counts`] order: the column contact's
+/// element passes by kind and the columns they evaluated.
+pub const COUNTS: [&str; 5] = ["record passes", "frozen passes", "plain passes", "recorded columns", "frozen columns"];
+pub(crate) const N_RECORD: usize = 0;
+pub(crate) const N_FROZEN: usize = 1;
+pub(crate) const N_PLAIN: usize = 2;
+pub(crate) const N_RECORD_COLS: usize = 3;
+pub(crate) const N_FROZEN_COLS: usize = 4;
+static COUNT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// Adds `n` to count `i`.
+pub(crate) fn count(i: usize, n: u64) {
+    COUNT[i].fetch_add(n, Relaxed);
+}
 static POOL_RUNS: AtomicU64 = AtomicU64::new(0);
 static POOL_RUN_NS: AtomicU64 = AtomicU64::new(0);
 static POOL_TASK_NS: AtomicU64 = AtomicU64::new(0);
@@ -69,6 +84,8 @@ pub struct Snapshot {
     pub pool_runs: u64,
     pub pool_run_ns: u64,
     pub pool_task_ns: u64,
+    /// The [`COUNTS`].
+    pub counts: [u64; 5],
 }
 
 impl Snapshot {
@@ -81,6 +98,9 @@ impl Snapshot {
         d.pool_runs -= earlier.pool_runs;
         d.pool_run_ns -= earlier.pool_run_ns;
         d.pool_task_ns -= earlier.pool_task_ns;
+        for (a, b) in d.counts.iter_mut().zip(&earlier.counts) {
+            *a -= b;
+        }
         d
     }
 }
@@ -91,5 +111,6 @@ pub fn snapshot() -> Snapshot {
         pool_runs: POOL_RUNS.load(Relaxed),
         pool_run_ns: POOL_RUN_NS.load(Relaxed),
         pool_task_ns: POOL_TASK_NS.load(Relaxed),
+        counts: COUNT.each_ref().map(|a| a.load(Relaxed)),
     }
 }
