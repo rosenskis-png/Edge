@@ -76,7 +76,7 @@ docs/      this file, decisions, constants, provenance, references, validation
 4. **Terrain.** A plane plus sine waves (`Terrain`). Real terrain needs a height field. Columns are vertical: on a slope of angle α the snow is 1/cos α stiffer normal to its surface than on the flat (+10 % at 25°, +41 % at 45°), untested against data.
 5. **The grip cap and the reload law** (0003 b, 0010): Theile's rate-dependent reload, the virgin curve indexed by plastic sinkage; k_e = 10·H_V on the Mössner presets is unsourced.
 6. **Powder and deep snow** (0005): the inertia of displaced snow, the plow pile, snow above the ski. Today powder is soft columns with no flotation dynamics.
-7. **The sledge gate (0007)** was run on the station contact; its bench now runs the column contact and has not been re-run.
+7. **The sledge gate (0007)** was run on the station contact. Its bench now runs the column contact (a smoke run settles and steps at 3.7 ms per 1 ms step, 100× faster than before); the gate has not been re-run.
 8. **Smaller items:** lateral-force aliasing at section creases (0010 Open); the γ effect on steep faces (0003 d); μ_c's dependence on snow state; elastic-branch damping (Mellor tan δ); the crust coupled to the moving contact (0011); unsourced constants (μ_s, z_ref, rig constants, ski torsion and loss factors); the rig's energy total omits the bristle's stored energy; `World::solve_static` has no friction.
 
 ## Next
