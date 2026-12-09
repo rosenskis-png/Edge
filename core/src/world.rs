@@ -385,6 +385,7 @@ impl World {
         let ctx = EvalCtx { t: self.t + h, h, snow: &self.snow };
         phase(stats::PREDICT, tq);
         let tq = crate::stats::mark();
+        crate::system::run_stage(&self.systems, crate::system::Stage::Begin, &ctx, &guess);
         for s in self.systems.iter_mut() {
             s.begin_step(&ctx, &guess);
         }
@@ -581,6 +582,7 @@ impl World {
         let states = self.states();
         let ctx = EvalCtx { t: self.t, h, snow: &self.snow };
         let tq = crate::stats::mark();
+        crate::system::run_stage(&self.systems, crate::system::Stage::Commit, &ctx, &states);
         for s in self.systems.iter_mut() {
             s.commit(&ctx, &states);
         }

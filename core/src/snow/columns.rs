@@ -238,7 +238,7 @@ impl Columns {
     /// repeats allowed: [`tile_of`]). Those are made first, then each list
     /// raises its columns by an atomic max, so the result does not depend
     /// on the order.
-    pub fn raise_lists(&mut self, lists: &[RaiseList]) {
+    pub fn raise_lists(&mut self, lists: &[&RaiseList]) {
         for &k in lists.iter().flat_map(|l| &l.1) {
             self.tiles.entry(k).or_default();
         }

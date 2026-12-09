@@ -24,6 +24,27 @@ pub struct EvalCtx<'a> {
     pub snow: &'a Snow,
 }
 
+/// A part of the step whose per-system work runs in parallel pieces
+/// ([`ForceSystem::stage_tasks`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Before the solve, ahead of [`ForceSystem::begin_step`].
+    Begin,
+    /// After it, ahead of [`ForceSystem::commit`].
+    Commit,
+}
+
+/// Runs every system's tasks for `stage` in one pool job: a system's
+/// slowest task then overlaps the others' instead of each system waiting
+/// on its own (with two skis, each ski's busiest element).
+pub fn run_stage(systems: &[Box<dyn ForceSystem>], stage: Stage, ctx: &EvalCtx, states: &[BodyState<f64>]) {
+    let idx: Vec<(usize, usize)> = systems.iter().enumerate().flat_map(|(k, s)| (0..s.stage_tasks(stage)).map(move |i| (k, i))).collect();
+    crate::world::par_map(idx.len(), |t| {
+        let (k, i) = idx[t];
+        systems[k].stage_task(stage, i, ctx, states);
+    });
+}
+
 /// The bodies a term acts on (one to three).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TermBodies {
@@ -75,6 +96,17 @@ pub trait ForceSystem: Any + Send + Sync {
     /// the end-of-step states (indexed by `BodyId`): precompute what the
     /// step's evaluations share. A retried step calls it again.
     fn begin_step(&mut self, _ctx: &EvalCtx, _guess: &[BodyState<f64>]) {}
+
+    /// How many independent pieces the system's work for `stage` has: the
+    /// world runs them for every system in one pool job ([`run_stage`]),
+    /// then calls `begin_step` or `commit`, which does the rest. A system
+    /// stepped on its own, without the world, does them there itself.
+    fn stage_tasks(&self, _stage: Stage) -> usize {
+        0
+    }
+    /// Piece `i` of `stage`, from any thread (`states` as `begin_step` or
+    /// `commit` gets them): writes only what is its own.
+    fn stage_task(&self, _stage: Stage, _i: usize, _ctx: &EvalCtx, _states: &[BodyState<f64>]) {}
 
     /// Whether the residual last evaluated came from a linearization the
     /// system still holds valid (the column contact's frozen lists within
