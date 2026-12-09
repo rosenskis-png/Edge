@@ -153,6 +153,14 @@ The reference tier after both fixes matches its records within their spread, wit
 
 **Desktop estimate** (2026-12-09 e). From the uncontended `POOLSTAT=1` run (4 threads), per scenario: RT_d = (serial + tasks/(16·η₄·0.85))/(1.7·h), for a 16-core desktop at ≈ 1.7× this VM's single-thread speed. η₄ is the measured 4-thread efficiency (tasks/(4·time in pool), 0.89–0.95), taken 15 % lower at 16 threads. This ignores the pool's wake latency at 16 threads, so it is optimistic. One ski: every scenario below 1 (worst: wave 5 cm at 30 m/s 0.91, fresh-snow skid 0.81, 45 m/s ice carve 0.81, fast skids 0.80). Two skis (all work doubled): 13 of 41 scenarios above 1, worst 1.8, nearly all at h = 1 ms (≥ 30 m/s). The fast two-ski case is the budget to beat.
 
+**Allocation and serial work** (2026-12-09 f). Same results bit for bit (golden unchanged) for all of these:
+- **Depth clip.** Each triangle's raster row is cut to the span where the plane through its vertex depths lies above the law's floor (the depth no column can reach). Single thread, ms per step: wave 5 cm at 30 m/s 9.97 → 8.32, 45 m/s ice carve 7.24 → 6.80, fresh-snow skid 22.0 → 21.3.
+- **Allocator contention.** On 4 threads, 17 % of samples were in glibc's allocator (arena locks between workers). Per-thread scratch buffers (`scratch::Buf`), the frozen lists and sweeps reused across steps: 4 %. 4 threads, ms per step: fresh-snow skid 7.31 → 6.42, wave 2.22 → 1.82, 45 m/s carve 2.54 → 2.06.
+- **Serial work.** `POOLSTAT=1` now reports each phase's time outside the pool. On the 45 m/s skid (4 threads) the serial part fell from 0.78 to ≈ 0.4 ms per step: the commit's ring poses and section vertices are computed in the workers (0.21 → 0.06), and `forget` and `settle` test tiles against a hull with a cheap bounding test first, `forget` in parallel (0.14 → 0.02). What is left: the imprint's sweep and keep ≈ 0.07, settle ≈ 0.07, assembly ≈ 0.07, commit ≈ 0.06, factor ≈ 0.04.
+- **Tried, not kept:** Dual vertices built only for triangles that need them (more instructions, no gain); an x86-64-v3 build (±2 %).
+
+Desktop estimate after these: one ski, worst 0.71 (was 0.91). Two skis: 7 of 41 above 1 (was 13), worst 1.42 (was 1.8): the skids at 30 and 45 m/s (1.42, 1.38), the 45 m/s ice carve (1.42), the wave at 30 m/s (1.39), the fresh-snow skid (1.39), the 30 m/s 50° carve on hard snow (1.21) and the 45 m/s carve (1.03). The serial part is 9–23 % of the estimate.
+
 ## Results
 **Fresh snow, static** (`contactcmp`, 6 mm deep):
 - The vertical force agrees with the station contact within 1.6 %.
