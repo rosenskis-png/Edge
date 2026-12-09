@@ -250,6 +250,7 @@ impl Columns {
         // Each region's hull, its bounds grown by the margin, and its edges'
         // outward normals and offsets.
         let hs: Vec<Region> = regions.iter().map(|r| hull(r.clone())).filter(|h| !h.is_empty()).map(|h| Region::new(h, margin)).collect();
+        let nears: Vec<Near> = hs.iter().map(|r| Near::new(&r.h, reach)).collect();
         // Tiles that may hold a patch near a region; the rest stay pending.
         let (mut work, mut rest) = (Vec::new(), Vec::new());
         for key in std::mem::take(&mut self.pend) {
@@ -259,7 +260,7 @@ impl Columns {
             }
             let c = [(key.0 as f64 + 0.5) * side, (key.1 as f64 + 0.5) * side];
             let d = side * 0.5 + margin;
-            if hs.iter().any(|r| c[0] >= r.b[0] - d && c[0] <= r.b[1] + d && c[1] >= r.b[2] - d && c[1] <= r.b[3] + d && outside(&r.h, c) <= reach) {
+            if hs.iter().zip(&nears).any(|(r, near)| c[0] >= r.b[0] - d && c[0] <= r.b[1] + d && c[1] >= r.b[2] - d && c[1] <= r.b[3] + d && near.within(c)) {
                 work.push(key);
             } else {
                 rest.push(key);
@@ -301,7 +302,15 @@ impl Columns {
         for (key, keep) in work.into_iter().zip(out) {
             let tile = self.tiles.get_mut(&key).expect("tile");
             if keep.len() < tile.swept.len() {
-                tile.swept = keep.iter().map(|&n| tile.swept[n]).collect();
+                // In place (keep is increasing), so the tile keeps the
+                // allocation for the next step's patches.
+                let (mut n, mut k) = (0, 0);
+                tile.swept.retain(|_| {
+                    let r = keep.get(k) == Some(&n);
+                    k += r as usize;
+                    n += 1;
+                    r
+                });
             }
             if !tile.swept.is_empty() {
                 rest.push(key);
