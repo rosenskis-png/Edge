@@ -12,11 +12,12 @@ use edge_core::math::{Vec3, det};
 use edge_core::ski::{ColumnSettings, ContactSettings, Discretization};
 use edge_core::snow::{Columns, Memory, Snowpack};
 
-/// Time step (s) and column cell (m) of the bench.
+/// Longest time step (s; `Snowpack::step_limit` may shorten it) and
+/// column cell (m) of the bench.
 const H: f64 = 2e-3;
 const CELL: f64 = 0.5e-3;
-/// Steps the carriage settles before launch.
-const SETTLE: u32 = 150;
+/// Time (s) the carriage settles before launch.
+const SETTLE: f64 = 0.3;
 /// Load (kg) on the ski.
 const LOAD: f64 = 43.0;
 /// Cross-sections drawn, as fractions of the stations (tail → tip).
@@ -34,6 +35,7 @@ pub const HEADER: usize = 20;
 struct Session {
     c: Corner,
     steps: u32,
+    settle: u32,
     speed: f64,
     edge: f64,
     failed: bool,
@@ -60,21 +62,25 @@ fn pack(snow: u32) -> Snowpack {
 /// Builds the bench: speed (m/s), edge angle (degrees), snow state.
 pub fn new_session(speed: f64, edge_deg: f64, snow: u32) {
     let edge = edge_deg.to_radians();
+    let (ski, pack) = (mossner_ski("gs"), pack(snow));
+    let h = H.min(pack.step_limit(ski.edge.radius, edge));
+    let stray = 4.0 * pack.contact_width(ski.edge.radius, edge);
     let spec = CornerSpec {
-        ski: mossner_ski("gs"),
-        pack: pack(snow),
+        ski,
+        pack,
         load: LOAD,
         edge_angle: -edge,
         pitch_kr: 0.0,
-        h: H,
+        h,
         disc: Discretization::default(),
         contact: ContactSettings::default(),
         columns: Some(ColumnSettings::default()),
     };
     let mut c = Corner::build(&spec);
+    c.world.max_stray = stray.is_finite().then_some(stray);
     c.world.snow.memory = Memory::new(CELL);
     c.world.snow.columns = Columns::new(CELL);
-    S.with(|s| *s.borrow_mut() = Some(Session { c, steps: 0, speed, edge, failed: false, last_iters: 0, retries: 0, frame: Vec::new() }));
+    S.with(|s| *s.borrow_mut() = Some(Session { c, steps: 0, settle: (SETTLE / h).round() as u32, speed, edge, failed: false, last_iters: 0, retries: 0, frame: Vec::new() }));
 }
 
 /// Advances `n` steps (settling first, then launch at the set speed on a
@@ -89,7 +95,7 @@ pub fn step(n: u32) -> i32 {
         }
         let mut iters = 0;
         for _ in 0..n {
-            if ss.steps == SETTLE {
+            if ss.steps == ss.settle {
                 let r0 = ss.c.edge_radius();
                 let (v, e) = (ss.speed, ss.edge);
                 let dr = ss.c.drive_mut();
@@ -134,9 +140,9 @@ pub fn frame() -> (*const f64, usize) {
         let load: f64 = reports.iter().map(|r| r.load).sum();
         f.extend_from_slice(&[
             w.t,
-            if ss.steps < SETTLE { 0.0 } else { 1.0 },
+            if ss.steps < ss.settle { 0.0 } else { 1.0 },
             (car.v.x * car.v.x + car.v.y * car.v.y).sqrt(),
-            if ss.steps > SETTLE { c.edge_radius() } else { f64::NAN },
+            if ss.steps > ss.settle { c.edge_radius() } else { f64::NAN },
             c.ski.profile.sidecut_radius() * det::cos(ss.edge),
             f64::from(ss.last_iters),
             stations.len() as f64,

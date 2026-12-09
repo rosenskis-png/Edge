@@ -291,6 +291,43 @@ The 45 m/s skid's +3 % is near the noise; it is probably the regularization's ex
 
 The whole suite, run in sequence: retries 1 → 0, mean RT 2.15 → 2.06, worst frames summed 161 → 152. Readings are within their known spread: Stuben within 0.2 m, and ice within the path dependence above (45 m/s carve 26.8 → 27.8 m, ice hold 2.6 → 4.8 mm). The reference tier is unchanged. Native and wasm are identical (columns 16d69a59dbc31343 at 1000 steps).
 
+**What a deep carve holds** (2026-12-09 n). Is the 65° scenario's wash-out (R_path 27 m on R_e 13 m, load cv 0.34) chatter, resolution, or the model? Tools added to `perfsuite`: `FREE=1` (the drive pushes nothing sideways, so the snow alone turns the ski and the speed sets the demand r = v²/(g·R_e)), `STATIONLOG=1` (per-station load and forces), `LOAD`, `ERAD` (edge radius, µm), `CN` (a vertical damper on the carriage). One ski, 43 kg.
+- **Not chatter.** On Stuben at 65°, CN = 3000 N·s/m takes load cv from 0.34 to 0.02 and leaves R_path at 27.6 m. On hard snow, 3000 and 30 000 N·s/m remove chatter (cv 0.06–0.2) and the ski still spins out or washes out as without.
+- **Not the cell.** Stuben at 65°: R_path 27.6 / 27.9 / 27.7 / 27.9 m at cells 0.5 / 0.35 / 0.25 / 0.18 mm.
+- **A grip cap** (converged step, below). The largest sideways/vertical snow force with R_path ≈ R_e:
+
+  | snow | 45° | 55° | 65° |
+  |---|---|---|---|
+  | Stuben (0.67), groomed (1) | 0.79 | 0.97 | 1.02 |
+  | H_V 3 | 0.77 | ≥ 0.81 | 1.04 |
+  | hard (10) | 0.69 | 0.78 | 0.84 |
+  | H_V 30 | 0.60 | 0.63 | 0.80 |
+  | ice (90) | 0.51 | 0.50 | 0.55 |
+
+  Past it the turn widens gradually (R_path up to 2–3× R_e, slip under 2°), with chatter on hard snow (cv 0.2–0.6): the ski washes out; it does not let go.
+- **The hard-snow loss is the edge.** At 45°, r0.9: H_V 90 holds 0.51 / 0.69 / 0.75 with a 50 / 15 / 5 µm edge radius; H_V 10 0.69 / 0.80 / 0.82; H_V 1 0.79 / 0.82 / 0.82. With a sharp edge the cap barely depends on hardness. The `NORMAL` tune (50 µm) is dull on ice, as a real worn edge is; race skis are `SHARP` (15 µm).
+- **Why a cap, and why R_path > R_e below it.** A face pushes along its normal with the column pressure over its plan area. A wedge pressed straight down into columns whose pressure grows linearly with depth gets no net sideways force: the base wall (plan width d·cot θ) and the side face (d·tan θ) cancel, as in hydrostatics. Sideways force needs the edge to move outward into the base wall while the side face unloads. In a carve that motion is the ski drifting out of its own groove along its length, so the path turns a little wider than the edge line. The cap sits where the side face cannot unload further. It rises with the reload stiffness k_e (`docs/provenance.md`: F_c/N 0.31 / 0.75 / 0.87 at k_e = 2 / 10 / 100·H_V), which is provisional, and with Theile's delayed reload, which is open (HANDOFF 3).
+- **The 65° scenario asks for more than the cap.** At v = 15 m/s and DEMAND 0.5 the snow must carry 1.6 g sideways against a cap near 1.0. A 65° carve within the cap on groomed snow is about 11–12 m/s on R_e ≈ 13 m. Real skiers reach 65° with 10–20° of angulation, so the snow's share is tan(θ − 15°)/tan θ ≈ 0.56 of tan θ; the suite's 0.5 is in range, but its speed is not. `V=bal` sets v² = DEMAND·g·tan θ·r₀ from the settled edge radius r₀, which is 20–40 % larger than the running one, so it also over-asks; use `FREE=1` with an explicit `V`.
+- **Real racers hold more** (1.5–2.5 g on the outer ski on injected snow). The model's cap of about 1 g is in the range of strong recreational skiing. Its main lever is the reload law above, not the step or the cell.
+
+**A step per snow** (2026-12-09 n). The grip sweep at the default 2 ms spun hard snow out (slip −58° at 45°, demand 0.9) where 1 ms washed out gradually (R_path 25.8 m, slip −0.2°). Converged step against snow (FREE, 45° and 55°, demand 0.9, 50 µm edge; sideways/vertical):
+
+| H_V | 3 ms | 2 ms | 1.5 ms | 1 ms | 0.7 ms | 0.5 ms |
+|---|---|---|---|---|---|---|
+| 1 | 0.76 / 0.80 | 0.78 / 0.81 | 0.78 / 0.81 | 0.79 / 0.81 | 0.79 / 0.81 | 0.79 / 0.81 |
+| 3 | 0.70 / 0.60 | 0.74 / 0.80 | 0.75 / 0.80 | 0.76 / 0.81 | 0.77 / 0.81 | 0.77 / 0.81 |
+| 10 | 0.46 / spin | spin / 0.57 | 0.66 / 0.75 | 0.67 / 0.77 | 0.69 / 0.78 | 0.69 / 0.78 |
+| 30 | 0.42 / 0.36 | 0.53 / 0.44 | 0.60* / 0.60 | 0.59 / 0.61 | 0.60 / 0.62 | 0.60 / 0.63 |
+| 90 | 0.36 / 0.22 | 0.43 / 0.38 | 0.48 / 0.44 | 0.50 / 0.50 | 0.51 / 0.50 | 0.51 / 0.50 |
+
+(* slip −9°.) Cell 0.25 mm matches 0.5 mm at 0.5 ms. At 65° the step must be about half as long (H_V 30: spin at 0.88 ms, 0.75 / 0.79 / 0.80 at 0.6 / 0.4 / 0.25 ms; H_V 3: 0.64 / 0.99 / 1.04 at 2 / 1 / 0.5 ms), and a sharper edge needs a shorter one (H_V 90, 5 µm: spin at 0.7 ms, 0.82–0.83 at 0.5 and 0.4).
+- **Mechanism.** The step's swept columns and silhouette edges are found once, at the solver's initial guess. The accepted pose's distance from the guess (`StepStats::guess_dev`, `PREDLOG=1`): median 1–23 µm and p99 18–80 µm in runs that converge, against median 42–180 µm and p99 115–360 µm in runs that spin. On hard snow the base wall is 0.1 mm wide or less, so a 2 ms guess error can sweep the wrong side of the edge. `SWEEP_EDGES=all` fixes H_V 10 at 2 ms but costs 3× and fails at H_V 30–90; chord off fixes some cases and not others; `FREEZE_MOVE=0` does not.
+- **The rule** (`Snowpack::step_limit`, `contact_width`): h = 1.25 ms·√(L/0.1 mm), at most 2 ms, with L the larger of the snow's 1 MPa depth and the edge radius, times cot θ above 45°. The square root is the guess error, ≈ a·h², against L. It fits every point above: Stuben, groomed, soft and the Federolf snows 2 ms; H_V 3 at 65° 1.56 ms; hard 1.25 ms (0.85 at 65°); ice 0.88 ms with the normal edge (0.60 at 65°), 0.42 ms with a 5 µm one. `perfsuite` and the viewer take min(speed rule, step limit).
+- **The safety net** (`World::max_stray`, `STRAY_WIDTHS` = 4): a step that strays more than 4·L from its guess is split as a failed one is. The rule alone still spun the heaviest overload (H_V 10, 65°, DEMAND 0.5, 15 m/s: −82° at 0.85 ms, a wash-out at 27.1 m at 0.5 and 0.25 ms). With the net it washes out at 27.1 m, with 8 splits in 1 s. Across 11 overload cases (H_V 3–90, 45–65°, 5–50 µm edges) it gives no spin, grip within 10 % of the converged value, chatter kept, 0–45 splits per second. Splitting alone at 1 width from 2 ms (no rule) also stops every spin, but splits up to 2700 times per second, restarts at first order often enough to damp the chatter (cv 0.02–0.06 against 0.2–0.7 converged), reads grip 5–25 % low, and puts worst frames at 5–15× real time.
+- **Cost** (two skis, desktop estimate, two interleaved runs each): mean 0.57 → 0.59–0.60; 5–6 of 41 above real time (was 4–5), worst 1.14–1.19 (was 1.20–1.21: the Stuben skids and waves, unchanged). Only hard and ice scenarios move: the 45 m/s ice carve 1.0 → 1.1, the 10 m/s ice skid 0.7 → 0.93–1.02, the 15 m/s ice carve 0.65 → 0.89. A shorter step costs less than its ratio because each step takes fewer Newton iterations (hard carve 4.4 → 3.4).
+- **Readings that move.** Ice carve 15 m/s: R_path 25.4 / 24.6 / 25.8 m at 2 / 1 / 0.88 ms (ice scatters ±3 %). Ice hold, 170 N: it slides 1.2 / 3.8 / 4.3 / 5.4 mm at 2 / 1 / 0.88 / 0.5 ms while the load comes on, then holds with no creep (the same at 3 s), so the suite's 5 mm flag now trips. That slide also scatters 1.7–8 mm with `FREEZE_MOVE` (m), the known path dependence on ice, so the trend with h is suggestive only. Golden and the native/WASM digest are unchanged: Stuben and Federolf snows keep 2 ms, and the net never trips on them.
+- **Open.** The game has no fixed edge angle: choose the step per frame from the edge angle in play and the snow under the skis, or let the column contact compute L per element for `max_stray`.
+
 **A cell per snow** (2026-12-09 h). The column cell resolves the contact, and the contact's width scales with how far the snow lets the ski sink. Depth at which the virgin curve reaches 1 MPa: Federolf soft 100 mm, average 16, hard 7.5; soft piste 5; Stuben 1.5; groomed 1.0; hard piste 0.10; glacier 0.011. Suite readings at cells 0.25 / 0.5 / 1 / 2 mm (4 threads, ms per step, Newton iterations):
 - Federolf soft: skid drag/side 0.446/0.706 at every cell, carve R_path 22.3 m at every cell. Skid 19.3 / 6.1 / 3.0 / 2.2 ms. The deep, smooth contact resolves at 2 mm.
 - Federolf average, hard; soft piste: R_path within 0.1 m to 2 mm, but iterations rise as the cell coarsens (favg 2.19 / 2.32 / 2.67 / 3.68), so cost bottoms out near 1 mm (favg 3.54 / 2.13 / 1.72 / 1.83 ms). At 1–2 mm, fhard's retries rose 1 → 4 for 3 % less cost.

@@ -35,6 +35,9 @@ pub enum SolveError {
     Singular { body: BodyId, name: String },
     /// Static solve did not converge.
     NoConvergence { iterations: usize, last_correction: f64 },
+    /// The solve converged farther than [`World::max_stray`] from its
+    /// initial guess (m), so the step is split.
+    Strayed { dev: f64 },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -55,6 +58,10 @@ pub struct StepStats {
     /// backtracking on ‖G‖₂.
     pub non_descent: usize,
     pub bdf2: bool,
+    /// How far the accepted end-of-step pose lies from the solver's
+    /// initial guess (m): the largest body displacement, rotations counted
+    /// at a 5 cm lever.
+    pub guess_dev: f64,
 }
 
 /// Newton convergence settings.
@@ -136,6 +143,16 @@ pub struct World {
     /// the origin, and the stiff terms turn it into residual noise (measured
     /// at 2 km: 40 % more Newton iterations). None: never.
     pub recentre: Option<f64>,
+    /// Split a step whose accepted pose lies farther than this (m,
+    /// [`StepStats::guess_dev`]) from the solver's initial guess, as
+    /// [`World::step_retry`] splits a failed one: the column contact finds
+    /// which columns a step sweeps once, at the guess, so a pose that
+    /// strays from it by the contact's own width cut the wrong ones (0010,
+    /// "A step per snow"). The innermost split is accepted whatever it
+    /// strays. None: never.
+    pub max_stray: Option<f64>,
+    /// Whether the step being solved may be rejected for straying.
+    split_left: bool,
     topo: Option<Topology>,
 }
 
@@ -165,6 +182,8 @@ impl World {
             retry_log: None,
             origin: Vec3::ZERO,
             recentre: None,
+            max_stray: None,
+            split_left: false,
             topo: None,
         }
     }
@@ -314,7 +333,10 @@ impl World {
     }
 
     fn step_split(&mut self, topo: &Topology, h: f64, depth: u32) -> Result<(StepStats, usize), SolveError> {
-        match self.step_inner(topo, h) {
+        self.split_left = depth > 0;
+        let r = self.step_inner(topo, h);
+        self.split_left = false;
+        match r {
             Ok(s) => Ok((s, 1)),
             Err(e) if depth == 0 => Err(e),
             Err(e) => {
@@ -382,6 +404,7 @@ impl World {
             }
         }
         let guess = self.states_from_u(topo, &pred, &u, gh);
+        let u_guess = u.clone();
         let ctx = EvalCtx { t: self.t + h, h, snow: &self.snow };
         phase(stats::PREDICT, tq);
         let tq = crate::stats::mark();
@@ -573,6 +596,13 @@ impl World {
                 self.jump_report = Some(rows.into_iter().take(8).map(|r| r.1).collect());
             }
             return Err(SolveError::NoConvergence { iterations: stats.iterations, last_correction: stats.last_correction });
+        }
+        stats.guess_dev = u.iter().zip(&u_guess).map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max).max(0.05 * (3..6).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max)) * gh).fold(0.0, f64::max);
+        if let Some(m) = self.max_stray
+            && self.split_left
+            && stats.guess_dev > m
+        {
+            return Err(SolveError::Strayed { dev: stats.guess_dev });
         }
         // Accept.
         for (k, &bi) in topo.body_of_var.iter().enumerate() {

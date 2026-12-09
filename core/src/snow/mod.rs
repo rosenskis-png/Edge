@@ -34,7 +34,7 @@ pub use flow::{Edge, Edges, FlowLayer, StepReport};
 pub use memory::{Breakpoint, GridLine, Memory, Part};
 pub use terrain::{Terrain, Wave};
 
-use crate::math::Real;
+use crate::math::{Real, det};
 
 /// Snow material: compaction, elastic rebound and friction.
 #[derive(Clone, Debug, PartialEq)]
@@ -250,16 +250,45 @@ impl Snowpack {
     /// 0.25 mm, while on stiff snow a coarser cell costs Newton iterations
     /// (ice is not converged even at 0.5 mm). Numerical, not a property.
     pub fn column_cell(&self) -> f64 {
+        self.depth_at_1mpa().map_or(CELL_MAX, |d| (d / 16.0).clamp(CELL_MIN, CELL_MAX))
+    }
+
+    /// The largest step (s) that resolves an edge of corner radius
+    /// `edge_radius` (m) at `edge_angle` (rad) in this snow's contact near
+    /// the grip limit: `STEP_AT_100UM`·√(L/0.1 mm), held to at most
+    /// `STEP_MAX`. L is the contact's width across the base wall: the
+    /// larger of the depth the virgin curve needs to reach 1 MPa and the
+    /// edge radius, times cot θ above 45°. Calibrated on overloaded carves
+    /// (0010, "A step per snow"): a longer step on hard snow or ice turns
+    /// a gradual wash-out into a spin-out. The square root is the solver's
+    /// prediction error (≈ a·h²) against that width. Numerical, not a
+    /// property.
+    pub fn step_limit(&self, edge_radius: f64, edge_angle: f64) -> f64 {
+        (STEP_AT_100UM * (self.contact_width(edge_radius, edge_angle) / 1e-4).sqrt()).min(STEP_MAX)
+    }
+
+    /// The width (m) across the base wall of an edge of corner radius
+    /// `edge_radius` at `edge_angle` (rad) near the grip limit: the larger
+    /// of the depth the virgin curve needs to reach 1 MPa and the radius,
+    /// times cot θ above 45° (∞ for a snow that never reaches 1 MPa).
+    pub fn contact_width(&self, edge_radius: f64, edge_angle: f64) -> f64 {
+        let cot = (1.0 / det::tan(edge_angle.abs().max(1e-3))).min(1.0);
+        self.depth_at_1mpa().map_or(f64::INFINITY, |d| d.max(edge_radius) * cot)
+    }
+
+    /// Depth (m) at which the virgin curve reaches 1 MPa; `None` if it does
+    /// not within 1 m.
+    fn depth_at_1mpa(&self) -> Option<f64> {
         const P: f64 = 1e6;
         let (mut lo, mut hi) = (0.0, 1.0);
         if self.virgin_f64(hi) < P {
-            return CELL_MAX;
+            return None;
         }
         for _ in 0..64 {
             let m = 0.5 * (lo + hi);
             if self.virgin_f64(m) < P { lo = m } else { hi = m }
         }
-        (hi / 16.0).clamp(CELL_MIN, CELL_MAX)
+        Some(hi)
     }
 
     /// [`Snowpack::plastic_after`] continued below the crush onset δ_e
@@ -500,6 +529,10 @@ impl ColumnEval<'_> {
 /// Bounds of [`Snowpack::column_cell`] (m): numerical (0010).
 const CELL_MIN: f64 = 0.5e-3;
 const CELL_MAX: f64 = 2e-3;
+/// [`Snowpack::step_limit`] (s): the step at a contact depth of 0.1 mm,
+/// and the longest step it gives. Numerical (0010).
+pub const STEP_AT_100UM: f64 = 1.25e-3;
+pub const STEP_MAX: f64 = 2e-3;
 
 /// Provisional constants (docs/constants.md): no source yet.
 pub const KE_FACTOR: f64 = 10.0;
@@ -565,6 +598,26 @@ impl Snow {
 mod tests {
     use super::*;
     use crate::math::Dual;
+
+    /// The step rule's values on the presets (0010, "A step per snow").
+    #[test]
+    fn step_limit_by_snow() {
+        let r = 0.05e-3; // EdgeTune::NORMAL
+        let e = 35f64.to_radians();
+        let ms = |s: Snowpack, r: f64| s.step_limit(r, e) * 1e3;
+        for s in [Snowpack::soft_piste(), Snowpack::groomed(), Snowpack::mossner("Stuben", 0.67e9), Snowpack::federolf_soft(), Snowpack::federolf_average()] {
+            assert_eq!(ms(s, r), 2.0);
+        }
+        assert!((ms(Snowpack::hard_piste(), r) - 1.25).abs() < 1e-6);
+        assert!((ms(Snowpack::glacier(), r) - 1.25 * 0.5f64.sqrt()).abs() < 1e-6);
+        // A sharp edge on ice: the snow's own depth, 1/90 mm, sets L.
+        assert!((ms(Snowpack::glacier(), 5e-6) - 1.25 / 3.0).abs() < 1e-6);
+        // At 65° the base wall is cot 65° as wide.
+        let c65 = 1.0 / 65f64.to_radians().tan();
+        assert!((Snowpack::hard_piste().step_limit(r, 65f64.to_radians()) * 1e3 - 1.25 * c65.sqrt()).abs() < 1e-6);
+        let fh = ms(Snowpack::federolf_hard(), r);
+        assert!(fh > 1.0 && fh <= 2.0, "federolf hard {fh}");
+    }
 
     #[test]
     fn load_path_and_energy() {

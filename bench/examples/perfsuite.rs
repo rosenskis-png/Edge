@@ -17,14 +17,20 @@
 //! Usage: perfsuite [filter…] (scenarios whose name contains any filter;
 //! `=name` matches the whole name).
 //! Env: EDGE_THREADS, T (s run after launch; 1), H (ms; default 2 up to
-//! 20 m/s, 1 above), CELL (mm; default `Snowpack::column_cell`), RING (mm), ROUND (µm), TOL, CHORD (0/1),
-//! FILTER (crease filter, cells), FDEPTH, V (m/s, overrides the speed), DY (µm lateral offset of the
+//! 20 m/s, 1 above, and at most `Snowpack::step_limit`), STRAY (contact widths a
+//! step may stray from its guess before it is split; 4, 0: never), CELL (mm; default `Snowpack::column_cell`), RING (mm), ROUND (µm), TOL, CHORD (0/1),
+//! FILTER (crease filter, cells), FDEPTH, V (m/s, overrides the speed; `bal` sets the speed
+//! whose centripetal demand the snow carries alone, v² = DEMAND·g·tan θ·R_e, after the settle),
+//! DEMAND (a carve's lateral demand as a share of g·tan θ; 0.5), EDGE (deg), LOAD (kg per ski), ERAD (µm, edge radius), FREE (no lateral drive force: the snow alone turns the ski), CN (N·s/m, a vertical damper
+//! on the carriage), DY (µm lateral offset of the
 //! rig against the grid), ORIGIN (m: the rig moved by this in x and y,
 //! flat terrain only), RECENTRE (m: `World::recentre`), PAIR (m: two skis
 //! this far apart, `Corner::build_pair`). TRACE=i prints the Newton trace of
 //! steps i ± 2; RETRYLOG=1 the first failed solves. LIST=1 prints names only.
 //! POOLSTAT=1 prints per-step phase times and the serial / pool split
-//! (`edge_core::stats`). LOADTRACE=1 prints the summed load of every
+//! (`edge_core::stats`). STATIONLOG=1 prints per-station means (load,
+//! sideways and vertical force); PREDLOG=1 how far each accepted step lay
+//! from the solver's guess (`StepStats::guess_dev`). LOADTRACE=1 prints the summed load of every
 //! sampled step (second half) to stderr.
 use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
@@ -61,6 +67,10 @@ struct Sc {
     wave: f64,
     load: f64,
 }
+
+/// A step straying more than this many contact widths from its guess is
+/// split (`World::max_stray`, 0010 "A step per snow").
+const STRAY_WIDTHS: f64 = 4.0;
 
 fn snowpack(k: &str) -> Snowpack {
     match k {
@@ -132,18 +142,32 @@ struct Out {
 
 fn run(sc: &Sc, t_run: f64) -> Out {
     // V (m/s) overrides the scenario's speed (the time step stays its own).
-    let h0 = if sc.v > 20.0 { 1e-3 } else { 2e-3 };
-    let sc = &Sc { v: env("V").unwrap_or(sc.v), ..sc.clone() };
-    let h = env("H").map_or(h0, |x| x * 1e-3);
+    let h_speed: f64 = if sc.v > 20.0 { 1e-3 } else { 2e-3 };
+    let sc = &Sc { v: env("V").unwrap_or(sc.v), edge: env("EDGE").unwrap_or(sc.edge), load: env("LOAD").unwrap_or(sc.load), mode: match (sc.mode, env("DEMAND")) { (Mode::Carve(_), Some(k)) => Mode::Carve(k), (m, _) => m }, ..sc.clone() };
+    let ski = {
+        // ERAD (µm): the edge radius, for the edge-sharpness study (0010).
+        let mut d = mossner_ski("gs");
+        if let Some(r) = env("ERAD") {
+            d.edge.radius = r * 1e-6;
+        }
+        d
+    };
+    // SNOW (a preset name) or HV (N/mm³: a Mössner snow) overrides the
+    // scenario's snow, for the cell calibration (0010).
+    let pack = match (std::env::var("SNOW"), env("HV")) {
+        (_, Some(hv)) => Snowpack::mossner("H_V", hv * 1e9),
+        (Ok(k), None) => snowpack(&k),
+        _ => snowpack(sc.snow),
+    };
+    // The step: 1 ms above 20 m/s, and no longer than the snow and edge
+    // resolve (`Snowpack::step_limit`, 0010).
+    // And split a step wherever the solve strays more than STRAY (κ; 4,
+    // 0: never) contact widths from its guess (`World::max_stray`).
+    let stray = Some(env("STRAY").unwrap_or(STRAY_WIDTHS)).filter(|&k| k > 0.0).map(|k| k * pack.contact_width(ski.edge.radius, sc.edge.to_radians()));
+    let h = env("H").map_or(h_speed.min(pack.step_limit(ski.edge.radius, sc.edge.to_radians())), |x| x * 1e-3);
     let spec = CornerSpec {
-        ski: mossner_ski("gs"),
-        // SNOW (a preset name) or HV (N/mm³: a Mössner snow) overrides the
-        // scenario's snow, for the cell calibration (0010).
-        pack: match (std::env::var("SNOW"), env("HV")) {
-            (_, Some(hv)) => Snowpack::mossner("H_V", hv * 1e9),
-            (Ok(k), None) => snowpack(&k),
-            _ => snowpack(sc.snow),
-        },
+        ski,
+        pack,
         load: sc.load,
         edge_angle: -sc.edge.to_radians(),
         pitch_kr: 0.0,
@@ -202,6 +226,11 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         c.world.newton.tol_velocity = tol;
         c.world.newton.tol_residual = tol;
     }
+    if let Some(m) = stray
+        && m.is_finite()
+    {
+        c.world.max_stray = Some(m);
+    }
     if let Some(ch) = env("CHORD") {
         c.world.newton.chord = ch != 0.0;
     }
@@ -218,6 +247,12 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     }
     let r0 = c.edge_radius();
     let tan_e = det::tan(sc.edge.to_radians());
+    // V=bal: the speed at which the snow carries the whole centripetal
+    // demand (the drive's lateral force is zero).
+    let sc = &match (sc.mode, std::env::var("V").as_deref()) {
+        (Mode::Carve(k), Ok("bal")) => Sc { v: (k * g_n * tan_e * r0).sqrt(), ..sc.clone() },
+        _ => sc.clone(),
+    };
     {
         let d = c.drive_mut();
         d.c_lat = 0.0;
@@ -227,6 +262,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         d.pitch_free = true;
         d.speed = sc.v;
         match sc.mode {
+            Mode::Carve(_) if std::env::var("FREE").is_ok() => d.lateral = 0.0,
             Mode::Carve(k) => d.lateral = nski * sc.load * (sc.v * sc.v / r0 - k * g_n * tan_e),
             Mode::Skid(b) => {
                 d.lateral = 0.0;
@@ -262,6 +298,12 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     let every = (0.05 / h).round() as usize;
     // Second-half samples: (1/R_path, R_e, slip) and snow load per step.
     let (mut curv, mut re_sum, mut slip_sum, mut ns) = (0.0, 0.0, 0.0, 0.0);
+    // STATIONLOG=1: per-station means over the second half (along-ski position from the carriage, load, sideways and vertical force, sinkage).
+    let station_log = std::env::var("STATIONLOG").is_ok();
+    // PREDLOG=1: the accepted pose's distance from the solver's guess per step (`StepStats::guess_dev`).
+    let pred_log = std::env::var("PREDLOG").is_ok();
+    let mut devs: Vec<f64> = Vec::new();
+    let (mut st_acc, mut st_n): (Vec<[f64; 6]>, f64) = (Vec::new(), 0.0);
     let (mut l1, mut l2, mut nl) = (0.0, 0.0, 0.0);
     let mut path_f = [0.0; 3];
     let (mut frame_wall, mut frame_n) = (0.0, 0);
@@ -289,6 +331,9 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         match res {
             Ok((st, solves)) => {
                 out.iters += st.iterations as f64;
+                if pred_log {
+                    devs.push(st.guess_dev);
+                }
                 out.line += st.line_evals as f64;
                 out.retries += solves - 1;
             }
@@ -315,6 +360,24 @@ fn run(sc: &Sc, t_run: f64) -> Out {
                 path_f[0] -= f.dot(ph);
                 path_f[1] += f.dot(Vec3::Z.cross(ph));
                 path_f[2] += f.z;
+                if station_log {
+                    let b = &c.world.bodies[c.carriage];
+                    let ax = b.rot().col(0);
+                    let left = Vec3::Z.cross(ph);
+                    if st_acc.is_empty() {
+                        st_acc = vec![[0.0; 6]; reps.len()];
+                    }
+                    for (a, r) in st_acc.iter_mut().zip(reps) {
+                        let fr = r.force;
+                        a[0] += (r.centroid - b.x).dot(ax) * (r.load > 0.5) as u8 as f64;
+                        a[1] += (r.load > 0.5) as u8 as f64;
+                        a[2] += r.load;
+                        a[3] += fr.dot(left);
+                        a[4] += fr.z;
+                        a[5] += r.max_sinkage;
+                    }
+                    st_n += 1.0;
+                }
             }
         }
         if i % every == 0 && sc.v > 0.0 {
@@ -357,6 +420,24 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     if let Some(log) = c.world.retry_log.take() {
         for l in log.iter().take(3) {
             println!("  retry: {l}");
+        }
+    }
+    if pred_log && !devs.is_empty() {
+        let n = devs.len();
+        let (a, b) = devs.split_at(n / 2);
+        let q = |v: &[f64], f: f64| {
+            let mut w = v.to_vec();
+            w.sort_by(f64::total_cmp);
+            w[((w.len() - 1) as f64 * f) as usize] * 1e6
+        };
+        eprintln!("PRED {}: guess dev µm, first half median {:.2} p99 {:.2} max {:.2}; second half median {:.2} p99 {:.2} max {:.2}", sc.name, q(a, 0.5), q(a, 0.99), q(a, 1.0), q(b, 0.5), q(b, 0.99), q(b, 1.0));
+    }
+    if station_log && st_n > 0.0 {
+        eprintln!("STATION {}: s(m) load(N) F_left(N) F_z(N) sink(mm), means over {st_n} samples", sc.name);
+        for a in &st_acc {
+            if a[1] > 0.0 {
+                eprintln!("  {:+.3} {:7.1} {:+7.1} {:+7.1} {:.3}", a[0] / a[1], a[2] / st_n, a[3] / st_n, a[4] / st_n, a[5] / st_n * 1e3);
+            }
         }
     }
     let cv = if nl > 0.0 { ((l2 / nl - (l1 / nl) * (l1 / nl)).max(0.0)).sqrt() / (l1 / nl) } else { f64::NAN };
