@@ -20,7 +20,8 @@
 //! 20 m/s, 1 above), CELL (mm), RING (mm), ROUND (µm), TOL, CHORD (0/1),
 //! FILTER (crease filter, cells), FDEPTH, DY (µm lateral offset of the
 //! rig against the grid), ORIGIN (m: the rig moved by this in x and y,
-//! flat terrain only), RECENTRE (m: `World::recentre`). TRACE=i prints the Newton trace of
+//! flat terrain only), RECENTRE (m: `World::recentre`), PAIR (m: two skis
+//! this far apart, `Corner::build_pair`). TRACE=i prints the Newton trace of
 //! steps i ± 2; RETRYLOG=1 the first failed solves. LIST=1 prints names only.
 //! POOLSTAT=1 prints per-step phase times and the serial / pool split
 //! (`edge_core::stats`). LOADTRACE=1 prints the summed load of every
@@ -142,7 +143,14 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         contact: ContactSettings::default(),
         columns: Some(ColumnSettings { ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), ..ColumnSettings::default() }),
     };
-    let mut c = Corner::build(&spec);
+    // Two skis (stance m apart) on a carriage of twice the load: the side
+    // force doubles with it.
+    let pair = env("PAIR");
+    let mut c = match pair {
+        Some(st) => Corner::build_pair(&spec, st),
+        None => Corner::build(&spec),
+    };
+    let nski = if pair.is_some() { 2.0 } else { 1.0 };
     if sc.wave > 0.0 {
         let a = sc.wave * 1e-3;
         let k1 = std::f64::consts::TAU / 4.0;
@@ -206,7 +214,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         d.pitch_free = true;
         d.speed = sc.v;
         match sc.mode {
-            Mode::Carve(k) => d.lateral = sc.load * (sc.v * sc.v / r0 - k * g_n * tan_e),
+            Mode::Carve(k) => d.lateral = nski * sc.load * (sc.v * sc.v / r0 - k * g_n * tan_e),
             Mode::Skid(b) => {
                 d.lateral = 0.0;
                 d.path = true;
@@ -214,7 +222,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
                 (d.yaw_k, d.yaw_c) = (2.0e4, 300.0);
             }
             Mode::Hold(f) => {
-                d.lateral = f;
+                d.lateral = nski * f;
                 d.c_v = 0.0;
             }
         }

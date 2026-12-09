@@ -167,10 +167,25 @@ pub struct Corner {
     pub carriage: BodyId,
     pub drive: SystemId,
     pub columns: bool,
+    /// The second ski of [`Corner::build_pair`] and its contact.
+    pub second: Option<(SkiModel, SystemId)>,
 }
 
 impl Corner {
     pub fn build(spec: &CornerSpec) -> Self {
+        Self::build_skis(spec, &[0.0])
+    }
+
+    /// Two skis `stance` (m) apart between their centre lines, side by side
+    /// across the heading, bound to one carriage of twice `spec.load`, each
+    /// with its own contact on the one snow: the second ski meets the
+    /// first's track. `contact`, `ski` and the edge radius are the first
+    /// ski's (+y side).
+    pub fn build_pair(spec: &CornerSpec, stance: f64) -> Self {
+        Self::build_skis(spec, &[0.5 * stance, -0.5 * stance])
+    }
+
+    fn build_skis(spec: &CornerSpec, offsets: &[f64]) -> Self {
         let mut world = World::new(spec.h);
         if spec.columns.is_some() {
             world.newton.tol_velocity = crate::rig::COLUMN_NEWTON_TOL;
@@ -178,51 +193,66 @@ impl Corner {
         }
         let terrain = Terrain::slope(Vec3::ZERO, 0.0, vec![]);
         let rot = Mat3::exp_rot(Vec3::new(spec.edge_angle, 0.0, 0.0));
-        let profile = SkiProfile::new(spec.ski.clone());
-        let s_mount = profile.s_mount();
-        let origin = rot.mul_vec(Vec3::new(-s_mount, 0.0, 0.0)) + Vec3::new(0.0, 0.0, 0.05);
-        let ski = SkiModel::build(&mut world, profile, spec.disc, Placement { origin, rot }, Some(BOOT_SOLE));
-        let contact: Box<dyn ContactSys> = match spec.columns {
-            Some(cs) => Box::new(ColumnContact::new(&ski, cs)),
-            None => Box::new(SkiContact::new(&ski, spec.contact)),
-        };
-        // Lower until the lowest section vertex is 10 µm above the snow.
-        let states = world.states();
-        let mut gap = f64::INFINITY;
-        for (k, st) in contact.stations().iter().enumerate() {
-            let (p, r) = st.pose(&states[ski.bodies[st.node]], &states[ski.bodies[st.node + 1]]);
-            for v in &contact.sections()[k].verts {
-                gap = gap.min((p + r.mul_vec(Vec3::new(0.0, v[0], v[1]))).z);
+        let mut skis: Vec<(SkiModel, Box<dyn ContactSys>)> = Vec::new();
+        for &dy in offsets {
+            let profile = SkiProfile::new(spec.ski.clone());
+            let s_mount = profile.s_mount();
+            let origin = rot.mul_vec(Vec3::new(-s_mount, 0.0, 0.0)) + Vec3::new(0.0, dy, 0.05);
+            let ski = SkiModel::build(&mut world, profile, spec.disc, Placement { origin, rot }, Some(BOOT_SOLE));
+            let contact: Box<dyn ContactSys> = match spec.columns {
+                Some(cs) => Box::new(ColumnContact::new(&ski, cs)),
+                None => Box::new(SkiContact::new(&ski, spec.contact)),
+            };
+            // Lower until the lowest section vertex is 10 µm above the snow.
+            let states = world.states();
+            let mut gap = f64::INFINITY;
+            for (k, st) in contact.stations().iter().enumerate() {
+                let (p, r) = st.pose(&states[ski.bodies[st.node]], &states[ski.bodies[st.node + 1]]);
+                for v in &contact.sections()[k].verts {
+                    gap = gap.min((p + r.mul_vec(Vec3::new(0.0, v[0], v[1]))).z);
+                }
             }
+            let shift = Vec3::new(0.0, 0.0, -(gap - 1e-5));
+            for &b in &ski.bodies {
+                world.bodies[b].x += shift;
+            }
+            let mut ski = ski;
+            ski.placement = Placement { origin: origin + shift, rot };
+            skis.push((ski, contact));
         }
-        let shift = Vec3::new(0.0, 0.0, -(gap - 1e-5));
-        for &b in &ski.bodies {
-            world.bodies[b].x += shift;
-        }
-        let mut ski = ski;
-        ski.placement = Placement { origin: origin + shift, rot };
-        let (toe, heel) = (ski.toe.expect("binding"), ski.heel.expect("binding"));
-        let (bt, bh) = (ski.bodies[toe.node], ski.bodies[heel.node]);
-        let toe_w = world.bodies[bt].point(toe.local);
-        let heel_w = world.bodies[bh].point(heel.local);
-        let centre = (toe_w + heel_w) * 0.5 + rot.mul_vec(Vec3::new(0.0, 0.0, 0.1));
-        let m = spec.load;
-        let (lx, ly, lz) = (0.3, 0.12, 0.2);
+        let ends: Vec<(BodyId, BodyId, Vec3, Vec3)> = skis
+            .iter()
+            .map(|(ski, _)| {
+                let (toe, heel) = (ski.toe.expect("binding"), ski.heel.expect("binding"));
+                let (bt, bh) = (ski.bodies[toe.node], ski.bodies[heel.node]);
+                (bt, bh, world.bodies[bt].point(toe.local), world.bodies[bh].point(heel.local))
+            })
+            .collect();
+        let n = offsets.len() as f64;
+        let mid = ends.iter().fold(Vec3::ZERO, |a, e| a + (e.2 + e.3) * (0.5 / n));
+        let centre = mid + rot.mul_vec(Vec3::new(0.0, 0.0, 0.1));
+        let m = spec.load * n;
+        let span = offsets.iter().fold(0.0f64, |a, &o| a.max(o)) - offsets.iter().fold(0.0f64, |a, &o| a.min(o));
+        let (lx, ly, lz) = (0.3, 0.12 + span, 0.2);
         let inertia = Mat3::diag(Vec3::new(m * (ly * ly + lz * lz) / 12.0, m * (lx * lx + lz * lz) / 12.0, m * (lx * lx + ly * ly) / 12.0));
         let carriage = world.add_body(Body::new("carriage", m, inertia, centre, Quat::from_mat(&rot)));
         let states = world.states();
         let kb = |kx: f64| [kx, BINDING_K, BINDING_K, BINDING_KR, spec.pitch_kr, BINDING_KR];
         let cb = |k: [f64; 6]| k.map(|x| x * BINDING_BETA);
         let (toe_k, heel_k) = (kb(BINDING_K), kb(HEEL_K_LONG));
-        let binding = vec![
-            Joint6::at_rest(carriage, &states[carriage], bt, &states[bt], toe_w, &rot, toe_k, cb(toe_k)),
-            Joint6::at_rest(carriage, &states[carriage], bh, &states[bh], heel_w, &rot, heel_k, cb(heel_k)),
-        ];
+        let mut binding = Vec::new();
+        for &(bt, bh, toe_w, heel_w) in &ends {
+            binding.push(Joint6::at_rest(carriage, &states[carriage], bt, &states[bt], toe_w, &rot, toe_k, cb(toe_k)));
+            binding.push(Joint6::at_rest(carriage, &states[carriage], bh, &states[bh], heel_w, &rot, heel_k, cb(heel_k)));
+        }
         world.add_system(Box::new(Joints::new("binding", binding)));
+        let mut skis = skis.into_iter();
+        let (ski, contact) = skis.next().expect("a ski");
         let contact = world.add_system(contact.into_system());
-        let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, k_r: 2.0e5, c_r: 2.0e5 * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
+        let second = skis.next().map(|(s, c)| (s, world.add_system(c.into_system())));
+        let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
         world.snow = Snow::new(terrain, spec.pack.clone());
-        Self { world, ski, contact, carriage, drive, columns: spec.columns.is_some() }
+        Self { world, ski, contact, carriage, drive, columns: spec.columns.is_some(), second }
     }
 
     pub fn contact(&self) -> &dyn ContactView {
