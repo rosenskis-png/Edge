@@ -258,7 +258,22 @@ Two skis, 4 threads, the whole suite (41 scenarios, 1 s each):
 - The golden 45 m/s skid's load at 0.1 s moves 1006 → 976 N with both fixes: an instant in the launch, where the line search now sees the columns the trial reaches. The reference skid over its second half is unchanged (drag 0.390, side +0.587), as is every other reference-tier value.
 - Native and wasm identical (columns digest 027a07e3167b5b55 at 1000 steps).
 
-The largest worst frame left is the 30 m/s wave5 landing (24 RT, no retry).
+The largest worst frame left is the 30 m/s wave5 landing (24 RT, no retry). Its steps cost 21–29 ms against a median of 3.5 ms: 5–8 iterations over ≈ 1.3 M column evaluations a step (2.5 k columns per element) at 8.8 kN on two skis. The cost follows the contact area, and that load is a rigid carriage landing with nothing to absorb it. With the skier's legs, the peak would be lower and longer.
+
+Desktop estimate after both fixes, two skis, interleaved with the previous build, best of 3:
+
+| Scenario | Before | After |
+|---|---|---|
+| 45 m/s ice carve | 1.06 | 0.98 |
+| 50° hard carve | 0.96 | 0.91 |
+| wave15 | 1.45 | 1.31 |
+| 15 m/s ice carve | 0.68 | 0.66 |
+| wave5 30 m/s | 1.16 | 1.18 |
+| 30 m/s skid | 1.24 | 1.24 |
+| 45 m/s skid | 1.25 | 1.29 |
+
+The 45 m/s skid's +3 % is near the noise; it is probably the regularization's extra dual operations per swept column. Above real time now: the two fast parallel skids and the two wave stress cases.
+
 
 **A cell per snow** (2026-12-09 h). The column cell resolves the contact, and the contact's width scales with how far the snow lets the ski sink. Depth at which the virgin curve reaches 1 MPa: Federolf soft 100 mm, average 16, hard 7.5; soft piste 5; Stuben 1.5; groomed 1.0; hard piste 0.10; glacier 0.011. Suite readings at cells 0.25 / 0.5 / 1 / 2 mm (4 threads, ms per step, Newton iterations):
 - Federolf soft: skid drag/side 0.446/0.706 at every cell, carve R_path 22.3 m at every cell. Skid 19.3 / 6.1 / 3.0 / 2.2 ms. The deep, smooth contact resolves at 2 mm.
