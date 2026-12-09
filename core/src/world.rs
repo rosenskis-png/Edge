@@ -25,7 +25,7 @@ use crate::body::{Body, BodyId, BodyState, History, Wrench};
 use crate::math::{Dual, Mat3, Mat6, Quat, Real, Vec3, Vec6, perturb_rot};
 use crate::snow::Snow;
 use crate::solver::sparse::{BlockMatrix, Pattern, Singular};
-use crate::system::{EvalCtx, ForceSystem, Shift};
+use crate::system::{EvalCtx, ForceSystem, Shift, TermBodies};
 
 pub type SystemId = usize;
 
@@ -597,7 +597,9 @@ impl World {
     }
 
     fn states_from_u(&self, topo: &Topology, pred: &[Pred], u: &[Vec6], gh: f64) -> Vec<BodyState<f64>> {
-        let mut out: Vec<BodyState<f64>> = self.bodies.iter().map(|b| b.state()).collect();
+        // Bodies that are variables are set below; only the others' states
+        // are read from them.
+        let mut out: Vec<BodyState<f64>> = self.bodies.iter().zip(&topo.var_of_body).map(|(b, v)| if v.is_some() { BodyState { x: b.x, r: Mat3::identity(), v: b.v, w: b.w } } else { b.state() }).collect();
         for (k, &bi) in topo.body_of_var.iter().enumerate() {
             let p = &pred[k];
             let v = Vec3::new(u[k][0], u[k][1], u[k][2]);
@@ -765,7 +767,10 @@ impl World {
             g[k] = [lin.x, lin.y, lin.z, l.x - p.lh.x, l.y - p.lh.y, l.z - p.lh.z];
         }
         let terms = term_list(&self.systems);
-        let outs = par_map(terms.len(), |t| {
+        // In place on the workers, into outputs kept from call to call.
+        let mut outs = F64_OUT.with(|b| b.take());
+        outs.resize(terms.len(), (TermBodies::one(0), [Wrench::<f64>::zero(); 3]));
+        par_fill(&mut outs, |t, o| {
             let (si, i) = terms[t];
             let s = &self.systems[si];
             let tb = s.term_bodies(i);
@@ -777,7 +782,7 @@ impl World {
             }
             let mut out = [Wrench::<f64>::zero(); 3];
             s.eval_f64(i, ctx, &st[..n], &mut out[..n]);
-            (tb, out)
+            *o = (tb, out);
         });
         for (tb, out) in &outs {
             for (j, &b) in tb.as_slice().iter().enumerate() {
@@ -790,6 +795,7 @@ impl World {
                 }
             }
         }
+        F64_OUT.with(|b| *b.borrow_mut() = outs);
     }
 
     /// Solve for static equilibrium (F + m g = 0) by Newton's method on the
@@ -996,6 +1002,8 @@ impl Default for TermOut {
 }
 
 thread_local! {
+    /// [`World::residual_f64`]'s term outputs, kept from call to call.
+    static F64_OUT: std::cell::RefCell<Vec<(TermBodies, [Wrench<f64>; 3])>> = const { std::cell::RefCell::new(Vec::new()) };
     /// [`assemble_forces`]' term outputs, kept from call to call.
     static TERM_OUT: std::cell::RefCell<Vec<TermOut>> = const { std::cell::RefCell::new(Vec::new()) };
 }
