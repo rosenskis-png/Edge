@@ -20,7 +20,7 @@
 //! 20 m/s, 1 above), CELL (mm), RING (mm), ROUND (µm), TOL, CHORD (0/1),
 //! FILTER (crease filter, cells), FDEPTH, DY (µm lateral offset of the
 //! rig against the grid), ORIGIN (m: the rig moved by this in x and y,
-//! flat terrain only). TRACE=i prints the Newton trace of
+//! flat terrain only), RECENTRE (m: `World::recentre`). TRACE=i prints the Newton trace of
 //! steps i ± 2; RETRYLOG=1 the first failed solves. LIST=1 prints names only.
 //! POOLSTAT=1 prints per-step phase times and the serial / pool split
 //! (`edge_core::stats`). LOADTRACE=1 prints the summed load of every
@@ -172,6 +172,9 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             b.x.y += o;
         }
     }
+    if let Some(r) = env("RECENTRE") {
+        c.world.recentre = Some(r);
+    }
     if let Some(cell) = env("CELL") {
         c.world.snow.columns = Columns::new(cell * 1e-3);
     } else {
@@ -229,7 +232,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     let n = (t_run / h).round() as usize;
     let stats0 = edge_core::stats::snapshot();
     let per_frame = ((1.0 / 60.0) / h).round() as usize;
-    let start = c.world.bodies[c.carriage].x;
+    let start = c.world.origin + c.world.bodies[c.carriage].x;
     let heading = |c: &Corner| {
         let v = c.world.bodies[c.carriage].v;
         det::atan2(v.y, v.x)
@@ -295,7 +298,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         }
         if i % every == 0 && sc.v > 0.0 {
             let b = &c.world.bodies[c.carriage];
-            let (v, x) = (b.v, b.x);
+            let (v, x) = (b.v, c.world.origin + b.x);
             let hd = heading(&c);
             if i > n / 2 {
                 let ds = ((x.x - last_pos.x).powi(2) + (x.y - last_pos.y).powi(2)).sqrt();
@@ -331,7 +334,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         }
     }
     let cv = if nl > 0.0 { ((l2 / nl - (l1 / nl).powi(2)).max(0.0)).sqrt() / (l1 / nl) } else { f64::NAN };
-    let x = c.world.bodies[c.carriage].x;
+    let x = c.world.origin + c.world.bodies[c.carriage].x;
     let drift = ((x.x - start.x).powi(2) + (x.y - start.y).powi(2)).sqrt() * 1e3;
     out.behaviour = match sc.mode {
         Mode::Carve(_) if ns > 0.0 => {

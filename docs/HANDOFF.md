@@ -34,6 +34,7 @@ Read first:
   - When the Newton direction is not a descent direction, Levenberg–Marquardt regularization (J + λ|diag J|, λ = 10⁻³…10⁴) before the ‖G‖ fallback. Convergence is judged on the unregularized correction.
   - `World::step_retry(depth)` halves a failed step down to h/2^depth. `retry_log` records why a step failed (Newton trace, largest jumps).
   - Call `reset_history()` after a teleport or kick.
+  - **Floating origin (0012).** `World::shift_origin` moves every kept position by whole column tiles; `World::recentre = Some(r)` does it after any step that ends farther than r out, and `World::origin` gives first-frame coordinates (`origin + x`). Off by default; the game should set it (32 m). Without it, 2 km out costs 40 % more Newton iterations and doubles an ice hold's drift. `bench/tests/origin.rs` checks that moving the origin every step leaves a carve within 2·10⁻¹² m.
 - **Snow column law (0002, 0006 P6).**
   - L5 crush front: elastic k_e up to σ_b, then σ_b + h·(δ − δ_e).
   - Federolf piste states (soft/average/hard), with k_e = `KE_SURFACE` 10¹⁰ Pa/m (Theile, near-surface). The Mössner presets are kept for tests.

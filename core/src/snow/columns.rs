@@ -143,6 +143,35 @@ impl Columns {
     pub fn cell(&self) -> f64 {
         self.cell
     }
+    /// Columns per tile side.
+    pub fn tile_columns() -> i64 {
+        TILE
+    }
+    /// The field in coordinates moved by −`s.d`, whose plan part is
+    /// `s.tiles` whole tiles: tiles keep their columns under new keys.
+    pub fn shift(&mut self, s: &crate::system::Shift) {
+        let (d, (ti, tj)) = (s.d, s.tiles);
+        debug_assert_eq!(s.cols, (ti * TILE, tj * TILE));
+        let old = std::mem::take(&mut self.tiles);
+        self.tiles.reserve(old.len());
+        for ((p, q), mut t) in old {
+            for (patch, b) in t.swept.iter_mut() {
+                for c in patch.iter_mut() {
+                    *c = [c[0] - d.x, c[1] - d.y, c[2] - d.z];
+                }
+                *b = [b[0] - d.x, b[1] - d.x, b[2] - d.y, b[3] - d.y];
+            }
+            self.tiles.insert((p - ti, q - tj), t);
+        }
+        for h in [&mut self.kept.1, &mut self.prev.0] {
+            for c in h.iter_mut() {
+                *c = [c[0] - d.x, c[1] - d.y];
+            }
+        }
+        for k in self.pend.iter_mut() {
+            *k = (k.0 - ti, k.1 - tj);
+        }
+    }
     pub fn clear(&mut self) {
         self.tiles.clear();
         self.pend.clear();

@@ -48,6 +48,18 @@ impl TermBodies {
     }
 }
 
+/// A move of the world's origin ([`crate::world::World::shift_origin`]):
+/// every position becomes x − `d`, every column index (i, j) becomes
+/// (i − `cols`.0, j − `cols`.1), and every column tile key (p, q) becomes
+/// (p − `tiles`.0, q − `tiles`.1). `d` in plan is a whole number of
+/// column tiles, so the column grid stays on its cells.
+#[derive(Clone, Copy, Debug)]
+pub struct Shift {
+    pub d: crate::math::Vec3,
+    pub cols: (i64, i64),
+    pub tiles: (i64, i64),
+}
+
 pub trait ForceSystem: Any + Send + Sync {
     fn name(&self) -> &str;
     fn term_count(&self) -> usize;
@@ -72,6 +84,12 @@ pub trait ForceSystem: Any + Send + Sync {
     /// Called after every system has committed: leave marks in the snow.
     /// Writes must be order-independent (memory only takes maxima).
     fn imprint(&self, _states: &[BodyState<f64>], _snow: &mut Snow) {}
+
+    /// The world's origin moved between steps: move every world-frame
+    /// position and column index the system keeps from one step to the
+    /// next ([`Shift`]). Systems that keep none (forces from relative poses,
+    /// velocities and directions only) leave the default.
+    fn shift_origin(&mut self, _s: &Shift) {}
 
     /// Stored (elastic) energy, for energy-balance checks. Zero by default.
     fn potential_energy(&self, _states: &[BodyState<f64>]) -> f64 {

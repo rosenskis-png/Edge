@@ -1909,6 +1909,37 @@ impl ForceSystem for ColumnContact {
         }
         self.begun = true;
     }
+    fn shift_origin(&mut self, s: &crate::system::Shift) {
+        assert!(!self.begun, "ColumnContact::shift_origin within a step");
+        let d = s.d;
+        for v in self.start.iter_mut().flatten().flatten() {
+            *v = *v - d;
+        }
+        for p in self.ring_last.iter_mut().flatten() {
+            *p = *p - d;
+        }
+        for p in self.outline.iter_mut().chain(self.ahead.iter_mut().flatten()) {
+            *p = [p[0] - d.x, p[1] - d.y];
+        }
+        for (raises, tiles) in self.pending.iter_mut() {
+            for r in raises.iter_mut() {
+                (r.0, r.1) = (r.0 - s.cols.0, r.1 - s.cols.1);
+            }
+            for t in tiles.iter_mut() {
+                *t = (t.0 - s.tiles.0, t.1 - s.tiles.1);
+            }
+        }
+        for r in self.reports.iter_mut() {
+            r.centroid = r.centroid - d;
+        }
+        // Rebuilt by the next `begin_step`; keyed on world poses.
+        for sw in self.sweeps.iter_mut() {
+            *sw = Sweep::default();
+        }
+        for p in self.passes.iter_mut() {
+            p.get_mut().expect("pass cache").key = None;
+        }
+    }
     fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
         // Without begin_step the commit would evaluate on the last step's
         // sweeps and frozen lists, recorded at another pose (this silently

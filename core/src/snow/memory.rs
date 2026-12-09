@@ -436,6 +436,10 @@ impl Memory {
     pub fn mesh_counts(&self) -> (usize, usize, usize) {
         self.meshes.values().fold((0, 0, 0), |a, m| (a.0 + 1, a.1 + m.pieces.len(), a.2 + m.lines.len()))
     }
+    /// Nothing imprinted.
+    pub fn is_empty(&self) -> bool {
+        self.tiles.is_empty() && self.edges.is_empty() && self.meshes.is_empty()
+    }
     pub fn clear(&mut self) {
         self.tiles.clear();
         self.edges.clear();

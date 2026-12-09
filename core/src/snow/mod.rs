@@ -450,6 +450,14 @@ impl Snow {
     pub fn new(terrain: Terrain, pack: Snowpack) -> Self {
         Self { terrain, pack, memory: Memory::new(MEMORY_CELL), columns: Columns::new(COLUMN_CELL) }
     }
+    /// The world's origin moved ([`crate::system::Shift`]): the terrain and
+    /// the columns move with it. The station memory does not (its pieces
+    /// and kink lines are not moved): it must be empty.
+    pub fn shift_origin(&mut self, s: &crate::system::Shift) {
+        assert!(self.memory.is_empty(), "the station memory does not move with the origin");
+        self.terrain.shift(s.d);
+        self.columns.shift(s);
+    }
     /// Current surface height: undisturbed surface minus plastic sinkage.
     pub fn surface(&self, x: f64, y: f64) -> f64 {
         self.terrain.height(x, y) - self.memory.at(x, y)

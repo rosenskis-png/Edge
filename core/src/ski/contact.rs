@@ -1291,6 +1291,9 @@ impl ForceSystem for SkiContact {
     fn name(&self) -> &str {
         &self.name
     }
+    fn shift_origin(&mut self, _s: &crate::system::Shift) {
+        panic!("the station contact does not move with the origin (nor does its memory); use the column contact");
+    }
     fn term_count(&self) -> usize {
         self.stations.len()
     }

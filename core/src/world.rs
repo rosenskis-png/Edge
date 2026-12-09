@@ -25,7 +25,7 @@ use crate::body::{Body, BodyId, BodyState, History, Wrench};
 use crate::math::{Dual, Mat3, Mat6, Quat, Real, Vec3, Vec6, perturb_rot};
 use crate::snow::Snow;
 use crate::solver::sparse::{BlockMatrix, Pattern, Singular};
-use crate::system::{EvalCtx, ForceSystem};
+use crate::system::{EvalCtx, ForceSystem, Shift};
 
 pub type SystemId = usize;
 
@@ -127,6 +127,15 @@ pub struct World {
     /// Diagnostic: when Some, [`World::step_retry`] records each step it had
     /// to split, with the failed attempt's Newton trace and jump report.
     pub retry_log: Option<Vec<String>>,
+    /// Where this frame's origin lies in the first frame's coordinates: the
+    /// sum of the origin's moves ([`World::shift_origin`]).
+    pub origin: Vec3,
+    /// Keep coordinates small: after each accepted step whose bodies' mass
+    /// centre lies farther than this (m, in any axis) from the origin, move
+    /// the origin there. A position's roundoff grows with its distance from
+    /// the origin, and the stiff terms turn it into residual noise (measured
+    /// at 2 km: 40 % more Newton iterations). None: never.
+    pub recentre: Option<f64>,
     topo: Option<Topology>,
 }
 
@@ -154,7 +163,53 @@ impl World {
             newton_trace: None,
             jump_report: None,
             retry_log: None,
+            origin: Vec3::ZERO,
+            recentre: None,
             topo: None,
+        }
+    }
+    /// Move the origin to `p` (in this frame), rounded so that the column
+    /// grid stays on its cells: in plan to whole column tiles, in height to
+    /// 2⁻¹⁰ m. Every position the world keeps (bodies, their history, the
+    /// terrain, the columns and the systems' own) becomes x − d. Between
+    /// steps only. Returns d.
+    pub fn shift_origin(&mut self, p: Vec3) -> Vec3 {
+        let n = crate::snow::columns::Columns::tile_columns();
+        let cell = self.snow.columns.cell();
+        let pitch = n as f64 * cell;
+        let (ti, tj) = ((p.x / pitch).round() as i64, (p.y / pitch).round() as i64);
+        let cols = (ti * n, tj * n);
+        let d = Vec3::new(cols.0 as f64 * cell, cols.1 as f64 * cell, (p.z * 1024.0).round() / 1024.0);
+        let s = Shift { d, cols, tiles: (ti, tj) };
+        for b in self.bodies.iter_mut() {
+            b.x = b.x - d;
+            if let Some(h) = b.hist.as_mut() {
+                h.x = h.x - d;
+            }
+        }
+        self.snow.shift_origin(&s);
+        for sys in self.systems.iter_mut() {
+            sys.shift_origin(&s);
+        }
+        self.origin = self.origin + d;
+        d
+    }
+    /// The dynamic bodies' mass centre.
+    pub fn mass_centre(&self) -> Vec3 {
+        let (mut m, mut mx) = (0.0, Vec3::ZERO);
+        for b in self.bodies.iter().filter(|b| matches!(b.motion, crate::body::Motion::Dynamic)) {
+            m += b.mass;
+            mx = mx + b.x * b.mass;
+        }
+        if m > 0.0 { mx * (1.0 / m) } else { Vec3::ZERO }
+    }
+    /// [`World::recentre`], after an accepted step.
+    fn maybe_recentre(&mut self) {
+        if let Some(r) = self.recentre {
+            let c = self.mass_centre();
+            if c.x.abs().max(c.y.abs()).max(c.z.abs()) > r {
+                self.shift_origin(c);
+            }
         }
     }
     pub fn h(&self) -> f64 {
@@ -234,6 +289,9 @@ impl World {
         let topo = self.topo.take().expect("topology");
         let result = self.step_inner(&topo, h);
         self.topo = Some(topo);
+        if result.is_ok() {
+            self.maybe_recentre();
+        }
         result
     }
 
@@ -249,6 +307,9 @@ impl World {
         let topo = self.topo.take().expect("topology");
         let result = self.step_split(&topo, h, depth);
         self.topo = Some(topo);
+        if result.is_ok() {
+            self.maybe_recentre();
+        }
         result
     }
 
