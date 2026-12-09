@@ -1,4 +1,4 @@
-rig-columns-300 a1b8a12c8b6b0ca4 300 steps, 958 Newton iterations, 300 solves accepted, load 315 N, carriage v (-0.041, -0.159, +0.061) m/s, 0 kinks
+rig-columns-300 8991771bce291543 300 steps, 954 Newton iterations, 300 solves accepted, load 315 N, carriage v (-0.041, -0.159, +0.061) m/s, 0 kinks
 rig-stations-300 f1ec33efe90dc8a7 300 steps, 1658 Newton iterations, 301 solves accepted, load 373 N, carriage v (-0.060, -0.163, +0.032) m/s, 19437 kinks
-carve-8ms-35deg-0.2s 7f66580832b65cc0 1025 Newton iterations, load 476 N, carriage v (+7.936, +0.505, +0.004) m/s, edge line radius 22.67 m
-skid-45ms-slip-30-0.1s 6080980a28ae54dd 901 Newton iterations, load 1006 N, carriage v (+38.960, -21.991, +0.026) m/s, edge line radius 20.74 m
+carve-8ms-35deg-0.2s 2f30f710d45e7195 1015 Newton iterations, load 476 N, carriage v (+7.936, +0.506, +0.003) m/s, edge line radius 22.67 m
+skid-45ms-slip-30-0.1s d5dee2943286b787 908 Newton iterations, load 976 N, carriage v (+38.961, -21.981, +0.029) m/s, edge line radius 20.75 m

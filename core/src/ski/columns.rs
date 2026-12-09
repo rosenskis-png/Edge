@@ -204,12 +204,27 @@ fn swept_depth<T: Real>(start: &[Option<Vec<Vec3>>], nv: usize, verts: &[Vec3<T>
     let ps_ = (b0 - a0) * T::cst(1.0 - t) + (b1 - a1) * T::cst(t);
     let pt_ = (a1 - a0) * T::cst(1.0 - s) + (b1 - b0) * T::cst(s);
     let nn = ps_.cross(pt_);
-    let dir = nn * (T::cst(1.0) / nn.z);
     // Height over (x, y), first-order exact: back along the tangent
-    // plane from where the parameter point moved.
-    let z = p.z + dir.x * (p.x - x) + dir.y * (p.y - y);
+    // plane from where the parameter point moved, by 1/n_z regularized as
+    // n_z/(n_z² + ε²|n|²) (ε = `RIBBON_EPS`). A ribbon near vertical in
+    // plan has no height over a point beside it: an edge travelling along
+    // itself, as a carving edge does, sweeps a sliver microns wide, and n_z
+    // changes sign where a clean carve converges (1/n_z there flipped b
+    // between ±10³ m from one iterate to the next: the retries of the
+    // 45 m/s ice carve). There the correction fades to nothing and b is
+    // the parameter point's own depth, between the start and end edges':
+    // all that a sweep along itself cuts. Elsewhere the factor is
+    // 1/(1 + ε²/cos²θ) of the exact one (θ the ribbon's tilt): 0.5% at 45°.
+    let n2 = nn.dot(nn) + T::cst(1e-300);
+    let w = nn.z / (nn.z.sq() + n2 * (RIBBON_EPS * RIBBON_EPS));
+    let z = p.z + (nn.x * (p.x - x) + nn.y * (p.y - y)) * w;
     T::cst(zg) - z
 }
+
+/// Plan steepness (cos of the tilt) below which a swept ribbon's height
+/// over a column fades to its parameter point's ([`swept_depth`]): the
+/// tangent plane's slope is capped at 1/(2ε) = 10.
+const RIBBON_EPS: f64 = 0.05;
 
 /// Plan points bounding where a pose's faces lie below the undisturbed
 /// surface, per element: the section vertices below it and the crossings
@@ -460,7 +475,8 @@ struct Pass {
 
 /// The columns a full f64 pass found under each lower triangle, within
 /// [`FREEZE_MARGIN`] of contact, so that the step's later passes, at poses
-/// within [`FREEZE_MOVE`] of the recording one, evaluate the same columns
+/// within [`FREEZE_MOVE`] of the recording one (an f64 pass: within
+/// [`FREEZE_MARGIN`]), evaluate the same columns
 /// on the same faces without rasterizing again. A column whose centre
 /// crosses a crease between Newton iterates then keeps its face: the
 /// residual stays continuous within the step (a face switch is a jump in
@@ -1626,12 +1642,16 @@ impl ColumnContact {
         // The accepted state is rebuilt from a normalized quaternion, so
         // the commit sees the last residual's pose to roundoff only.
         let same = pass.key.is_some_and(|k| k.iter().zip(&key).all(|(p, q)| (p - q).abs() <= 1e-12 * (1.0 + q.abs())));
-        // The frozen lists serve every f64 evaluation of the step (line
-        // searches, the commit), however far it strays, so that a Newton
-        // iteration sees one function. Only a Jacobian evaluation records
-        // anew, when the pose has moved more than FREEZE_MOVE.
+        // The frozen lists serve the f64 evaluations of the step (line
+        // searches, the commit) within FREEZE_MARGIN of their recording
+        // pose, so that a Newton iteration sees one function. A Jacobian
+        // evaluation records anew when the pose has moved more than
+        // FREEZE_MOVE, an f64 one past FREEZE_MARGIN: there the lists miss
+        // the columns the trial pose has reached, and a line search 9 mm
+        // out (fresh snow, the drop) took the shortfall for descent and
+        // cycled between two iterates until the step was retried.
         let moved = |f: &Frozen| f.vv.iter().zip(vv.iter()).fold(0.0f64, |m, (a, b)| m.max((a.x - b.x).abs()).max((a.y - b.y).abs()).max((a.z - b.z).abs()));
-        let stale = has_d && pass.frozen.as_ref().is_some_and(|f| moved(f) > freeze_move());
+        let stale = pass.frozen.as_ref().is_some_and(|f| moved(f) > if has_d { freeze_move() } else { freeze_margin() });
         if !same || stale {
             match pass.frozen.take() {
                 Some(fr) if !stale => {
