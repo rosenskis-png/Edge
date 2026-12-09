@@ -19,7 +19,8 @@
 //! Env: EDGE_THREADS, T (s run after launch; 1), H (ms; default 2 up to
 //! 20 m/s, 1 above), CELL (mm), RING (mm), ROUND (µm), TOL, CHORD (0/1),
 //! FILTER (crease filter, cells), FDEPTH, DY (µm lateral offset of the
-//! rig against the grid). TRACE=i prints the Newton trace of
+//! rig against the grid), ORIGIN (m: the rig moved by this in x and y,
+//! flat terrain only). TRACE=i prints the Newton trace of
 //! steps i ± 2; RETRYLOG=1 the first failed solves. LIST=1 prints names only.
 //! POOLSTAT=1 prints per-step phase times and the serial / pool split
 //! (`edge_core::stats`). LOADTRACE=1 prints the summed load of every
@@ -160,6 +161,15 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     if let Some(dy) = env("DY") {
         for b in c.world.bodies.iter_mut() {
             b.x.y += dy * 1e-6;
+        }
+    }
+    // The whole rig moved (m) from the world origin, on flat terrain: the
+    // results should not depend on where the skier is, nor the cost.
+    if let Some(o) = env("ORIGIN") {
+        assert!(sc.wave == 0.0, "ORIGIN on flat terrain only");
+        for b in c.world.bodies.iter_mut() {
+            b.x.x += o;
+            b.x.y += o;
         }
     }
     if let Some(cell) = env("CELL") {

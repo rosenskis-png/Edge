@@ -459,21 +459,21 @@ fn patch_in(p: &Patch, b: &[f64; 4], x: f64, y: f64, mem: PatchMemory) -> Option
 
 /// Invert the bilinear plan map of a patch with corners (σ, τ) = (0,0) a,
 /// (1,0) b, (0,1) c, (1,1) d at plan point (x, y), by Newton from the
-/// centre. `None` unless it converges, to the point, inside the unit
-/// square (on a sliver patch, a crease moving nearly along itself, an
-/// unconverged iterate can land inside the square far from the point).
+/// centre, in coordinates relative to a (a difference of nearby
+/// coordinates is exact): the roundoff then scales with the patch, not
+/// with its distance from the origin, and the step test is met anywhere.
+/// `None` unless it converges, to the point, inside the unit square (on a
+/// sliver patch, a crease moving nearly along itself, an unconverged
+/// iterate can land inside the square far from the point).
 pub fn invert_bilinear(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], x: f64, y: f64) -> Option<(f64, f64)> {
-    let map = |s: f64, t: f64| {
-        (
-            (1.0 - s) * (1.0 - t) * a[0] + s * (1.0 - t) * b[0] + (1.0 - s) * t * c[0] + s * t * d[0] - x,
-            (1.0 - s) * (1.0 - t) * a[1] + s * (1.0 - t) * b[1] + (1.0 - s) * t * c[1] + s * t * d[1] - y,
-        )
-    };
+    let (b, c, d) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]], [d[0] - a[0], d[1] - a[1]]);
+    let (x, y) = (x - a[0], y - a[1]);
+    let map = |s: f64, t: f64| (s * (1.0 - t) * b[0] + (1.0 - s) * t * c[0] + s * t * d[0] - x, s * (1.0 - t) * b[1] + (1.0 - s) * t * c[1] + s * t * d[1] - y);
     let (mut s, mut t) = (0.5, 0.5);
     for _ in 0..20 {
         let (px, py) = map(s, t);
-        let (sx, sy) = ((1.0 - t) * (b[0] - a[0]) + t * (d[0] - c[0]), (1.0 - t) * (b[1] - a[1]) + t * (d[1] - c[1]));
-        let (tx, ty) = ((1.0 - s) * (c[0] - a[0]) + s * (d[0] - b[0]), (1.0 - s) * (c[1] - a[1]) + s * (d[1] - b[1]));
+        let (sx, sy) = ((1.0 - t) * b[0] + t * (d[0] - c[0]), (1.0 - t) * b[1] + t * (d[1] - c[1]));
+        let (tx, ty) = ((1.0 - s) * c[0] + s * (d[0] - b[0]), (1.0 - s) * c[1] + s * (d[1] - b[1]));
         let det = sx * ty - sy * tx;
         if det.abs() < 1e-30 {
             return None;
@@ -488,7 +488,7 @@ pub fn invert_bilinear(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], x: f6
     }
     let eps = 1e-12;
     let (rx, ry) = map(s, t);
-    // To the point within 10⁻¹⁰ m (coordinates' roundoff is ≈ 10⁻¹⁶ m).
+    // To the point within 10⁻¹⁰ m.
     let on = rx * rx + ry * ry <= 1e-20;
     (on && s >= -eps && s <= 1.0 + eps && t >= -eps && t <= 1.0 + eps).then_some((s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)))
 }
