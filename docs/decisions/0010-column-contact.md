@@ -161,6 +161,14 @@ The reference tier after both fixes matches its records within their spread, wit
 
 Desktop estimate after these: one ski, worst 0.71 (was 0.91). Two skis: 7 of 41 above 1 (was 13), worst 1.42 (was 1.8): the skids at 30 and 45 m/s (1.42, 1.38), the 45 m/s ice carve (1.42), the wave at 30 m/s (1.39), the fresh-snow skid (1.39), the 30 m/s 50° carve on hard snow (1.21) and the 45 m/s carve (1.03). The serial part is 9–23 % of the estimate.
 
+**The patch inverse and the origin** (2026-12-09 f). `invert_bilinear`'s step test (|Δσ|, |Δτ| < 10⁻¹³) asked for plan precision below the roundoff of coordinates tens of metres out. On the 45 m/s skid, 3.7k of its 15.9k calls per step ran all 20 iterations (63 % of its iterations). Solved relative to corner a (exact differences): single thread, ms per step, 45 m/s skid 7.21 → 6.07, wave at 30 m/s 7.28 → 6.51, fresh-snow skid 18.9 → 18.3. Readings unchanged but for the chattering hard-snow sideslip (drift 569 → 575 mm). Desktop estimate: two skis worst 1.42 → 1.25 (8 of 41 above 1, most at 1.0–1.2). The same roundoff in the solver led to the floating origin (0012).
+
+**What sets the Newton count on ice** (2026-12-09 f, 15 m/s carve on ice, 5.0 iterations per step against 2.3 on stuben). The first correction is 0.2–0.3 m/s, and each later Jacobian evaluation re-records the frozen lists, after which the residual jumps 5–8× (the lists from the last pose miss columns now in contact). Tried, not kept:
+- Re-recording in the line search too, at trial poses beyond 10 or 40 µm: 4.97 / 5.12 iterations, and more retries on the 45 m/s ice carve (10 → 16 / 28).
+- A constant-velocity guess instead of the linear extrapolation (vₙ instead of 2vₙ − vₙ₋₁; also halfway): 7.3 / 6.6 iterations on ice, 4.1 / 3.8 on stuben.
+
+The guess also showed a bias. With the constant guess the ice carve's R_path is 27.0 m at `FREEZE_MOVE` 10 µm, 26.2 at 5 and 24.8 at 2. With the default guess it is 25.4 / 24.9 / 25.3, and its grid-offset spread (`DY` 0–333 µm) is 24.6–25.7. So the frozen lists bias a stiff contact when the iterate approaches from far, and the default guess sits at the converged value. After a poor guess (a landing, a sudden input) the bias lasts only the few steps the guess stays poor.
+
 ## Results
 **Fresh snow, static** (`contactcmp`, 6 mm deep):
 - The vertical force agrees with the station contact within 1.6 %.
