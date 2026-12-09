@@ -22,7 +22,8 @@
 //! rig against the grid). TRACE=i prints the Newton trace of
 //! steps i ± 2; RETRYLOG=1 the first failed solves. LIST=1 prints names only.
 //! POOLSTAT=1 prints per-step phase times and the serial / pool split
-//! (`edge_core::stats`).
+//! (`edge_core::stats`). LOADTRACE=1 prints the summed load of every
+//! sampled step (second half) to stderr.
 use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
@@ -214,6 +215,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     if std::env::var("RETRYLOG").is_ok() {
         c.world.retry_log = Some(Vec::new());
     }
+    let load_trace = std::env::var("LOADTRACE").is_ok();
     let n = (t_run / h).round() as usize;
     let stats0 = edge_core::stats::snapshot();
     let per_frame = ((1.0 / 60.0) / h).round() as usize;
@@ -265,6 +267,9 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         if i > n / 2 {
             let reps = c.contact().reports();
             let load: f64 = reps.iter().map(|r| r.load).sum();
+            if load_trace {
+                eprintln!("LOAD {} {:.5} {load:.3}", sc.name, c.world.t);
+            }
             l1 += load;
             l2 += load * load;
             nl += 1.0;

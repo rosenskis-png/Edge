@@ -113,6 +113,18 @@ The reference tier agrees with the recorded values on every gate (identity nativ
 
 Imprint per step (4 threads): 0.18 / 0.27 / 0.50 ms. Interleaved runs (best of 3, ms per step): 15 m/s carve 2.33 → 2.09, 45 m/s carve 3.66 → 2.66, 45° skid 4.39 → 4.14. Single-threaded cost is unchanged in the carve: the work moved, it did not shrink. Phase times and the serial/pool split print with `POOLSTAT=1` (`edge_core::stats`). Building for x86-64-v3 (AVX2) gives identical results and no speedup: the dual-number code is bound by moving its 104-byte numbers, not by arithmetic width.
 
+**Two jumps left in the residual (2026-12-09 d).** Most retries, on ice above all, came from two places where the force jumped between evaluations of one step. Both were found by evaluating the top term of a failed step's jump report at u and at u + 10⁻⁸·d.
+- **The recording pass and the frozen pass disagreed in the crease band.** The frozen pass takes a column near a crease to its depth under the highest nearby lower plane, as above. The recording pass, at the same pose, took it under its own triangle. Across a twisted quad these differ, so the residual changed where a Jacobian evaluation recorded anew and the line search went on with the frozen lists. The recording pass now takes the frozen pass's depth (`lower_plane`, shared). `COL_CHECK_FROZEN=1` compares the two passes at every recording and prints any difference.
+- **The swept reload ignored the column's memory.** A column swept to b below its current depth reloaded elastically from F(b), even where its own memory m was deeper than F(b). The branch then switched to the column law (from m) where b crossed δ, and the force jumped by k_e·(m − F(b)). The reload now applies only where F(b) > m. Otherwise the memory holds, which is the max of the two, so the branches meet where they switch. The old branch overstated a column's pressure wherever it was already crushed deeper than the sweep reached, so ice gripped a little too well.
+
+Perf suite, 4 threads, back to back: retries 108 → 31 over the 41 scenarios; mean RT 1.91 → 1.83; worst 60 Hz frame 31.2 → 16.9 (the 45 m/s carve on ice: RT 6.30 → 3.51, 56 → 10 retries). Behaviour:
+- **15 m/s carve on ice:** R_path 24.2–25.3 → 24.9–25.8 m over four grid offsets (DY 0–375 µm), R_e 22.5 m. Less grip, from the reload fix.
+- **Hard snow:** unchanged, 22.8–23.1 → 22.9–23.2 m.
+- **Hold drift on ice:** 1.1–5.6 → 2.3–4.5 mm over the same offsets. Both are lattice noise.
+- **Load cv:** rose on the 45 m/s ice carve (0.046 → 0.196) and the 30 m/s 50° carve on hard snow (0.097 → 0.186). Both are the launch transient, a 20–30 Hz oscillation that decays through the window (ice, by quarter: 0.33, 0.18, 0.09, 0.056). It is not sustained chatter: every variant ends at ≈ 0.05. It is not converged in h (0.196 / 0.112 / 0.061 at h = 1 / 0.5 / 0.25 ms). The old retries damped it: each split step restarts BDF at first order.
+
+**A stalled Newton fails at once** (`NewtonSettings::stall_iters`, 3). Every remaining failed step stalls the same way. The line search finds no descent, the iterate moves less than the tolerance, and the next iteration computes the same direction again: the frozen lists, and so the function and its Jacobian, have not changed. It went on doing that until the 40th iteration, then retried. Now it fails after 3 stalled iterations in a row. Retries and every behaviour reading in the suite are the same at 2, 3 and 5 (no stalled step ever recovered); the worst frames halve.
+
 **Chord iterations** (`NewtonSettings::chord`: reuse the factored Jacobian after a full step that cut the residual more than 10×; converge on a chord step only if it cut the residual below 0.25 of the last) save 12–15 % and are off by default.
 
 ## Results

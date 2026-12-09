@@ -78,6 +78,18 @@ pub struct NewtonSettings {
     /// on a chord step only if it, too, cut the residual (the correction of
     /// a slow chord understates the error) or on the residual tolerance.
     pub chord: bool,
+    /// Fail the step after this many iterations in a row whose step
+    /// (α times the Newton correction) moved the iterate less than the
+    /// velocity tolerance while the correction stayed above it (0: never).
+    /// Such an iterate is stuck: the line search found no descent along a
+    /// direction the next iteration will compute again, because the
+    /// function and its Jacobian at an iterate that has not moved are the
+    /// ones it already had (the column contact's frozen lists stay frozen).
+    /// Measured (2026-12-09, perf suite): every failed step stalled from
+    /// its first few iterations to the 40th, and none of those stalled for
+    /// 2, 3 or 5 iterations recovered, so failing early changes no result
+    /// and starts the retry 30-odd iterations sooner.
+    pub stall_iters: usize,
 }
 
 /// Ulps of position the velocity tolerance is floored at.
@@ -85,7 +97,7 @@ pub const ROUNDOFF_ULPS: f64 = 64.0;
 
 impl Default for NewtonSettings {
     fn default() -> Self {
-        Self { tol_velocity: 1e-12, tol_residual: 1e-12, max_iters: 40, chord: false }
+        Self { tol_velocity: 1e-12, tol_residual: 1e-12, max_iters: 40, chord: false, stall_iters: 3 }
     }
 }
 
@@ -334,6 +346,7 @@ impl World {
         // The next iteration may be a chord step (`NewtonSettings::chord`):
         // `g` then already holds the residual at `u`.
         let mut chord_next = false;
+        let mut stalled = 0usize;
         for it in 0..settings.max_iters.max(1) {
             let chord = chord_next;
             stats.iterations = it + 1;
@@ -443,6 +456,15 @@ impl World {
             if (stats.last_correction <= tol_velocity && (!chord || cut < 0.25)) || stats.residual <= settings.tol_residual {
                 converged = true;
                 break;
+            }
+            // A stalled iterate (see `NewtonSettings::stall_iters`).
+            if settings.stall_iters > 0 && alpha * correction <= tol_velocity {
+                stalled += 1;
+                if stalled >= settings.stall_iters {
+                    break;
+                }
+            } else {
+                stalled = 0;
             }
             chord_next = settings.chord && alpha == 1.0 && cut < 0.1;
             if chord_next {
