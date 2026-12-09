@@ -234,6 +234,20 @@ fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f6
     out
 }
 
+/// The plane z = a + b·x + c·y of lower triangle `t3` at vertices `vv`
+/// (−∞ for a face turned up, which bounds nothing).
+fn lower_plane(vv: &[Vec3], t3: [usize; 3]) -> [f64; 3] {
+    let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
+    let n = (q[1] - q[0]).cross(q[2] - q[0]);
+    if n.z >= -1e-9 * n.norm() || n.z.is_nan() {
+        return [f64::NEG_INFINITY, 0.0, 0.0];
+    }
+    let (b, c) = (-n.x / n.z, -n.y / n.z);
+    [q[0].z - b * q[0].x - c * q[0].y, b, c]
+}
+
+static CHECK_FROZEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 /// Plan distance from (x, y) to the segment a–b.
 fn seg_dist(a: Vec3, b: Vec3, x: f64, y: f64) -> f64 {
     let (ex, ey) = (b.x - a.x, b.y - a.y);
@@ -1088,7 +1102,7 @@ impl ColumnContact {
                                 Some(&(r0, _, o)) if ii >= r0 => Some(sw.cands[o + (ii - r0) as usize]),
                                 _ => None,
                             };
-                            let dv = zg - (al + be * xr + ga * yr);
+                            let mut dv = zg - (al + be * xr + ga * yr);
                             if let Some(r) = rec.as_deref_mut() {
                                 if near || cand.is_some() || all_dual {
                                     r.special.push(SweptCol { ii, jj, x, y, zg, m, cand, near });
@@ -1102,6 +1116,17 @@ impl ColumnContact {
                                         }
                                     }
                                     r.cols.push(FCol { ii, jj, x, y, zg, m, near: (n0, r.near_tris.len() as u32) });
+                                    // Its depth as the frozen pass will take
+                                    // it (under the highest nearby plane), so
+                                    // that the two passes agree at this pose.
+                                    if r.near_tris.len() as u32 > n0 {
+                                        let mut zs = al + be * xr + ga * yr;
+                                        for &ti in &r.near_tris[n0 as usize..] {
+                                            let pl = lower_plane(vv, r.lower[ti as usize]);
+                                            zs = zs.max(pl[0] + pl[1] * x + pl[2] * y);
+                                        }
+                                        dv = zg - zs;
+                                    }
                                 }
                             }
                             if let (Some(cd), false, false, true) = (&cand, near, all_dual, half == 0.0) {
@@ -1157,6 +1182,31 @@ impl ColumnContact {
     /// The f64 pass from the frozen column lists of this step (see
     /// [`Frozen`]): the same output as [`ColumnContact::f64_pass`] for the
     /// columns and faces recorded, at vertices `vv`.
+    /// Diagnostic (`COL_CHECK_FROZEN=1`): the frozen pass at the pose that
+    /// recorded it must reproduce the recording pass (same triangles, same
+    /// depths), or a Newton iteration sees a jump where the evaluations
+    /// switch between them. Prints any mismatch.
+    fn check_frozen(&self, e: usize, snow: &Snow, vv: &[Vec3], fr: &Frozen, full: &Pass) {
+        let mut tmp = Pass::default();
+        self.frozen_pass(e, snow, vv, fr, &mut tmp);
+        let key = |p: &Pass| p.tris.iter().map(|t| (t.j, t.k, t.t3, t.mo.s[0])).collect::<Vec<_>>();
+        let (a, b) = (key(full), key(&tmp));
+        let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * x.abs().max(1.0);
+        let missing = |a: &[(usize, usize, [usize; 3], f64)], b: &[(usize, usize, [usize; 3], f64)]| {
+            a.iter().filter(|t| !b.iter().any(|u| (u.0, u.1, u.2) == (t.0, t.1, t.2) && close(u.3, t.3))).count()
+        };
+        let (ma, mb) = (missing(&a, &b), missing(&b, &a));
+        if ma + mb > 0 || full.swept.len() != tmp.swept.len() {
+            eprintln!(
+                "frozen mismatch, ski {e}: {ma} of {} recorded triangles differ, {mb} of {} frozen; swept {} vs {}",
+                a.len(),
+                b.len(),
+                full.swept.len(),
+                tmp.swept.len()
+            );
+        }
+    }
+
     fn frozen_pass(&self, e: usize, snow: &Snow, vv: &[Vec3], fr: &Frozen, out: &mut Pass) {
         out.tris.clear();
         out.swept.clear();
@@ -1173,19 +1223,7 @@ impl ColumnContact {
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
         // Planes z = a + b·x + c·y of the lower triangles, for the columns
         // near a crease (a face turned up bounds nothing: −∞).
-        let planes: Vec<[f64; 3]> = fr
-            .lower
-            .iter()
-            .map(|t3| {
-                let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
-                let n = (q[1] - q[0]).cross(q[2] - q[0]);
-                if n.z >= -1e-9 * n.norm() || n.z.is_nan() {
-                    return [f64::NEG_INFINITY, 0.0, 0.0];
-                }
-                let (b, c) = (-n.x / n.z, -n.y / n.z);
-                [q[0].z - b * q[0].x - c * q[0].y, b, c]
-            })
-            .collect();
+        let planes: Vec<[f64; 3]> = fr.lower.iter().map(|&t3| lower_plane(vv, t3)).collect();
         for ft in &fr.tris {
             let t3 = ft.t3;
             let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
@@ -1343,6 +1381,9 @@ impl ColumnContact {
                     let mut fr = Frozen::default();
                     self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr));
                     fr.vv.clone_from(&vv);
+                    if *CHECK_FROZEN.get_or_init(|| std::env::var("COL_CHECK_FROZEN").is_ok()) {
+                        self.check_frozen(e, snow, &vv, &fr, pass);
+                    }
                     pass.frozen = Some(fr);
                 }
                 _ => self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, None),
@@ -1488,10 +1529,12 @@ impl ColumnContact {
                     patch(&verts, cd, x, y) - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka)
                 });
                 let mut crush_w = T::zero();
-                let pd = if let Some(bt) = bt.filter(|bt| bt.val() > delta.val()) {
-                    // Swept deeper than the face lies now: reload
-                    // elastically from F(b) (no re-crush by a
-                    // trailing face).
+                // Swept deeper than the face lies now, to a memory F(b)
+                // above the column's own: reload elastically from F(b) (no
+                // re-crush by a trailing face). Otherwise the column's
+                // memory holds (the max of the two), so that the branches
+                // meet where they switch.
+                let pd = if let Some(bt) = bt.filter(|bt| bt.val() > delta.val() && plastic(pack, bt.val()) > m) {
                     if let Some(col) = collect.as_deref_mut() {
                         col.raises.push((ii, jj, plastic(pack, bt.val())));
                     }
