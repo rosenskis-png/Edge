@@ -104,10 +104,12 @@ fn main() {
         let ctx_o = EvalCtx { t: h * i as f64, h, snow: &snow_old };
         old.commit(&ctx_o, &s);
         old.imprint(&s, &mut snow_old);
+        snow_old.finish_step();
         let ctx_c = EvalCtx { t: h * i as f64, h, snow: &snow_col };
         col.begin_step(&ctx_c, &s);
         col.commit(&ctx_c, &s);
         col.imprint(&s, &mut snow_col);
+        snow_col.finish_step();
     }
     let (mut s, m0, head) = at(v * h * steps as f64);
     yaw(&mut s, m0, kick);

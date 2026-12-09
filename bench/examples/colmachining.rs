@@ -99,6 +99,7 @@ fn run(pack: &Snowpack, cell: f64, theta: f64, n_total: f64) -> (f64, f64, usize
         c.begin_step(&ctx, &s);
         c.commit(&ctx, &s);
         c.imprint(&s, &mut snow);
+        snow.finish_step();
     }
     let travel = (12.0 * e / det::tan(theta)).max(5e-3);
     let n: usize = std::env::var("STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(240);
@@ -127,6 +128,7 @@ fn run(pack: &Snowpack, cell: f64, theta: f64, n_total: f64) -> (f64, f64, usize
         c.begin_step(&ctx, &s);
         c.commit(&ctx, &s);
         c.imprint(&s, &mut snow);
+        snow.finish_step();
     }
     (e, sum / cnt as f64, c.last_columns)
 }

@@ -587,6 +587,7 @@ impl World {
         for s in self.systems.iter() {
             s.imprint(&states, &mut self.snow);
         }
+        self.snow.finish_step();
         crate::stats::phase(crate::stats::IMPRINT, tq);
         Ok(stats)
     }

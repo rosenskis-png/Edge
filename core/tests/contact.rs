@@ -70,6 +70,7 @@ fn gradient_check(mut pack: Snowpack) {
     }
     c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &shifted);
     c.imprint(&shifted, &mut snow);
+    snow.finish_step();
     assert!(snow.memory.tile_count() > 0);
     let ctx = EvalCtx { t: 0.0, h: 1e-3, snow: &snow };
     let (ia, ib) = (m.bodies[st.node], m.bodies[st.node + 1]);
@@ -187,6 +188,7 @@ fn jacobian_check(pack: Snowpack, sweep: bool) {
     }
     c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &shifted);
     c.imprint(&shifted, &mut snow);
+    snow.finish_step();
     let mut c = SkiContact::new(&m, ContactSettings { step_sweep: sweep, ..ContactSettings::default() }); // fresh bristles
     if sweep {
         // Last commit at the shifted pose (at rest, so the bristles stay at
@@ -274,6 +276,7 @@ fn step_sweep_removes_step_dependence() {
             let s = at(y);
             c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow }, &s);
             c.imprint(&s, snow);
+            snow.finish_step();
         };
         // Cut a groove in short steps, then advance by dy in `steps` steps.
         for i in 0..=30 {

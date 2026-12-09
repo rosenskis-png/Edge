@@ -47,6 +47,7 @@ fn main() {
         let s = at(*dy, depth * (0.8 + 0.1 * i as f64));
         c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &s);
         c.imprint(&s, &mut snow);
+        snow.finish_step();
     }
     let s = at(0.9e-3, depth);
     let ctx = EvalCtx { t: 0.0, h: 1e-3, snow: &snow };

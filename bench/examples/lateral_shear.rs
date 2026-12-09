@@ -71,6 +71,7 @@ fn run(pack: &Snowpack, cell: f64, e: f64, theta: f64) -> (f64, f64) {
         let f = (0..c.stations().len()).map(|k| c.station_wrench(k, snow, s).1).fold(Vec3::ZERO, |a, b| a + b);
         c.commit(&EvalCtx { t: 0.0, h: 1e-3, snow }, s);
         c.imprint(s, snow);
+        snow.finish_step();
         f
     };
     // Press to depth e in 50 increments.

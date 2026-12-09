@@ -458,6 +458,14 @@ impl Snow {
         self.terrain.shift(s.d);
         self.columns.shift(s);
     }
+    /// After every system's imprint for the step: the columns' once-per-step
+    /// work ([`Columns::finish`]), each patch written with the plastic
+    /// sinkage the snow keeps under it.
+    pub fn finish_step(&mut self) {
+        let Snow { columns, terrain, pack, .. } = self;
+        let mem = |x: f64, y: f64, z: f64| pack.plastic_after(terrain.height(x, y) - z);
+        columns.finish(&mem);
+    }
     /// Current surface height: undisturbed surface minus plastic sinkage.
     pub fn surface(&self, x: f64, y: f64) -> f64 {
         self.terrain.height(x, y) - self.memory.at(x, y)

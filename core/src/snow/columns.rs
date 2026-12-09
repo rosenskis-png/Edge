@@ -125,6 +125,9 @@ pub struct Columns {
     /// Tiles that may hold patches not yet written (a superset: forgotten
     /// tiles are dropped at the next settle).
     pend: Vec<(i64, i64)>,
+    /// This step's regions where bodies will stand next, and the largest
+    /// margin, for [`Self::finish`].
+    ahead: (Vec<Vec<[f64; 2]>>, f64),
 }
 
 fn split(i: i64) -> (i64, usize) {
@@ -138,7 +141,7 @@ pub fn tile_of(i: i64, j: i64) -> (i64, i64) {
 
 impl Columns {
     pub fn new(cell: f64) -> Self {
-        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0), pend: Vec::new() }
+        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0), pend: Vec::new(), ahead: (Vec::new(), 0.0) }
     }
     pub fn cell(&self) -> f64 {
         self.cell
@@ -163,7 +166,7 @@ impl Columns {
             }
             self.tiles.insert((p - ti, q - tj), t);
         }
-        for h in [&mut self.kept.1, &mut self.prev.0] {
+        for h in [&mut self.kept.1, &mut self.prev.0].into_iter().chain(self.ahead.0.iter_mut()) {
             for c in h.iter_mut() {
                 *c = [c[0] - d.x, c[1] - d.y];
             }
@@ -281,14 +284,21 @@ impl Columns {
         let hs: Vec<Region> = regions.iter().map(|r| hull(r.clone())).filter(|h| !h.is_empty()).map(|h| Region::new(h, margin)).collect();
         let nears: Vec<Near> = hs.iter().map(|r| Near::new(&r.h, reach)).collect();
         // Tiles that may hold a patch near a region; the rest stay pending.
+        // The regions' joint bounds first: most pending tiles lie in the
+        // tracks behind, outside them.
         let (mut work, mut rest) = (Vec::new(), Vec::new());
+        let d = side * 0.5 + margin;
+        let ub = hs.iter().fold([f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], |u, r| [u[0].min(r.b[0] - d), u[1].max(r.b[1] + d), u[2].min(r.b[2] - d), u[3].max(r.b[3] + d)]);
         for key in std::mem::take(&mut self.pend) {
             let Some(tile) = self.tiles.get(&key) else { continue };
             if tile.swept.is_empty() {
                 continue;
             }
             let c = [(key.0 as f64 + 0.5) * side, (key.1 as f64 + 0.5) * side];
-            let d = side * 0.5 + margin;
+            if c[0] < ub[0] || c[0] > ub[1] || c[1] < ub[2] || c[1] > ub[3] {
+                rest.push(key);
+                continue;
+            }
             if hs.iter().zip(&nears).any(|(r, near)| c[0] >= r.b[0] - d && c[0] <= r.b[1] + d && c[1] >= r.b[2] - d && c[1] <= r.b[3] + d && near.within(c)) {
                 work.push(key);
             } else {
@@ -357,6 +367,27 @@ impl Columns {
         }
         self.kept.1.extend(hull(pts.to_vec()));
         self.kept.2 = self.kept.2.max(reach);
+    }
+    /// Register regions (any points; their hulls are taken) where a body
+    /// will stand next, with the margin within which a patch is written
+    /// into its columns at [`Self::finish`].
+    pub fn ahead(&mut self, regions: &[Vec<[f64; 2]>], margin: f64) {
+        self.ahead.0.extend(regions.iter().cloned());
+        self.ahead.1 = self.ahead.1.max(margin);
+    }
+    /// After every body's marks for the step: [`Self::forget`], then
+    /// [`Self::settle`] near every registered region, once for all bodies
+    /// (a write is a max and a pending patch reads as written, so one
+    /// pass serves them all).
+    pub fn finish(&mut self, mem: PatchMemory) {
+        use crate::stats::{self, phase};
+        let t0 = stats::mark();
+        self.forget();
+        phase(stats::FORGET, t0);
+        let t0 = stats::mark();
+        let (regions, margin) = std::mem::take(&mut self.ahead);
+        self.settle(&regions, margin, mem);
+        phase(stats::SETTLE, t0);
     }
     /// Forget every tile wholly farther than the largest reach from the
     /// convex hull of this step's and the previous step's outlines. The
@@ -487,39 +518,43 @@ fn patch_in(p: &Patch, b: &[f64; 4], x: f64, y: f64, mem: PatchMemory) -> Option
 }
 
 /// Invert the bilinear plan map of a patch with corners (σ, τ) = (0,0) a,
-/// (1,0) b, (0,1) c, (1,1) d at plan point (x, y), by Newton from the
-/// centre, in coordinates relative to a (a difference of nearby
-/// coordinates is exact): the roundoff then scales with the patch, not
-/// with its distance from the origin, and the step test is met anywhere.
-/// `None` unless it converges, to the point, inside the unit square (on a
-/// sliver patch, a crease moving nearly along itself, an unconverged
-/// iterate can land inside the square far from the point).
+/// (1,0) b, (0,1) c, (1,1) d at plan point (x, y), in coordinates relative
+/// to a (a difference of nearby coordinates is exact: the roundoff then
+/// scales with the patch, not with its distance from the origin). With
+/// b, c, w = d − b − c relative to a and q the point, q = σb + τ(c + σw)
+/// gives, crossed with c + σw, (b×w)σ² + (b×c − q×w)σ − q×c = 0: σ is
+/// its root continuous with the parallelogram's (b×w → 0), in the stable
+/// form 2C/(−B ∓ √(B² − 4AC)), else the other, and τ follows by projection
+/// on c + σw. Closed form: no iteration count to vary with the patch.
+/// `None` unless (σ, τ) maps to the point (within 10⁻¹⁰ m) inside the unit
+/// square.
 pub fn invert_bilinear(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], x: f64, y: f64) -> Option<(f64, f64)> {
     let (b, c, d) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]], [d[0] - a[0], d[1] - a[1]]);
-    let (x, y) = (x - a[0], y - a[1]);
-    let map = |s: f64, t: f64| (s * (1.0 - t) * b[0] + (1.0 - s) * t * c[0] + s * t * d[0] - x, s * (1.0 - t) * b[1] + (1.0 - s) * t * c[1] + s * t * d[1] - y);
-    let (mut s, mut t) = (0.5, 0.5);
-    for _ in 0..20 {
-        let (px, py) = map(s, t);
-        let (sx, sy) = ((1.0 - t) * b[0] + t * (d[0] - c[0]), (1.0 - t) * b[1] + t * (d[1] - c[1]));
-        let (tx, ty) = ((1.0 - s) * c[0] + s * (d[0] - b[0]), (1.0 - s) * c[1] + s * (d[1] - b[1]));
-        let det = sx * ty - sy * tx;
-        if det.abs() < 1e-30 {
+    let q = [x - a[0], y - a[1]];
+    let w = [d[0] - b[0] - c[0], d[1] - b[1] - c[1]];
+    let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
+    let (ka, kb, kc) = (cross(b, w), cross(b, c) - cross(q, w), -cross(q, c));
+    let disc = kb * kb - 4.0 * ka * kc;
+    if disc < 0.0 {
+        return None;
+    }
+    let den = kb + if kb < 0.0 { -disc.sqrt() } else { disc.sqrt() };
+    let eps = 1e-12;
+    let solve = |s: f64| {
+        let e = [c[0] + s * w[0], c[1] + s * w[1]];
+        let ee = e[0] * e[0] + e[1] * e[1];
+        if ee <= 0.0 {
             return None;
         }
-        let ds = (px * ty - py * tx) / det;
-        let dt = (sx * py - sy * px) / det;
-        s -= ds;
-        t -= dt;
-        if ds.abs() < 1e-13 && dt.abs() < 1e-13 {
-            break;
-        }
-    }
-    let eps = 1e-12;
-    let (rx, ry) = map(s, t);
-    // To the point within 10⁻¹⁰ m.
-    let on = rx * rx + ry * ry <= 1e-20;
-    (on && s >= -eps && s <= 1.0 + eps && t >= -eps && t <= 1.0 + eps).then_some((s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)))
+        let r = [q[0] - s * b[0], q[1] - s * b[1]];
+        let t = (r[0] * e[0] + r[1] * e[1]) / ee;
+        let (rx, ry) = (r[0] - t * e[0], r[1] - t * e[1]);
+        // To the point within 10⁻¹⁰ m.
+        let on = rx * rx + ry * ry <= 1e-20;
+        (on && s >= -eps && s <= 1.0 + eps && t >= -eps && t <= 1.0 + eps).then_some((s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)))
+    };
+    let first = if den != 0.0 { solve(-2.0 * kc / den) } else { None };
+    first.or_else(|| if ka != 0.0 { solve(-den / (2.0 * ka)) } else { None })
 }
 
 /// Convex hull, counter-clockwise, without collinear points (Andrew's

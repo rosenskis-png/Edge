@@ -2061,8 +2061,10 @@ impl ForceSystem for ColumnContact {
         self.last_columns = columns;
         self.t = ctx.t;
     }
+    /// Raises, swept patches, the outline and the regions ahead; the world
+    /// then forgets and settles once for every ski ([`Snow::finish_step`]).
     fn imprint(&self, _states: &[BodyState<f64>], snow: &mut Snow) {
-        let Snow { columns, terrain, pack, .. } = snow;
+        let columns = &mut snow.columns;
         use crate::stats::{self, phase};
         let t0 = crate::stats::mark();
         columns.raise_lists(&self.pending);
@@ -2073,13 +2075,7 @@ impl ForceSystem for ColumnContact {
             }
         }
         columns.keep(self.t, &self.outline, self.reach);
-        let t0 = crate::stats::mark();
-        columns.forget();
-        phase(stats::FORGET, t0);
-        let mem = |x: f64, y: f64, z: f64| pack.plastic_after(terrain.height(x, y) - z);
-        let t0 = crate::stats::mark();
-        columns.settle(&self.ahead, SWEEP_MARGIN, &mem);
-        phase(stats::SETTLE, t0);
+        columns.ahead(&self.ahead, SWEEP_MARGIN);
     }
     crate::forward_terms!();
 }
