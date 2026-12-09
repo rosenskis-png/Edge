@@ -23,6 +23,8 @@ pub(crate) const FORGET: usize = 8;
 pub(crate) const SETTLE: usize = 9;
 
 static PHASE_NS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+/// Each phase's time outside pool jobs (the caller's own work).
+static PHASE_SERIAL_NS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
 /// Event counts, in [`Snapshot::counts`] order: the column contact's
 /// element passes by kind and the columns they evaluated.
@@ -49,19 +51,24 @@ static POOL_TASK_NS: AtomicU64 = AtomicU64::new(0);
 /// A start time for [`phase`]; nothing on WebAssembly, which has no clock
 /// (`Instant::now` panics there), so the counters stay at zero.
 #[derive(Clone, Copy)]
-pub(crate) struct Mark(#[cfg(not(target_arch = "wasm32"))] Instant);
+pub(crate) struct Mark(#[cfg(not(target_arch = "wasm32"))] (Instant, u64));
 
 pub(crate) fn mark() -> Mark {
     Mark(
         #[cfg(not(target_arch = "wasm32"))]
-        Instant::now(),
+        (Instant::now(), POOL_RUN_NS.load(Relaxed)),
     )
 }
 
 /// Adds the time since `t0` to phase `i`.
 pub(crate) fn phase(i: usize, t0: Mark) {
     #[cfg(not(target_arch = "wasm32"))]
-    PHASE_NS[i].fetch_add(t0.0.elapsed().as_nanos() as u64, Relaxed);
+    {
+        let ns = t0.0.0.elapsed().as_nanos() as u64;
+        PHASE_NS[i].fetch_add(ns, Relaxed);
+        let pooled = POOL_RUN_NS.load(Relaxed).saturating_sub(t0.0.1);
+        PHASE_SERIAL_NS[i].fetch_add(ns.saturating_sub(pooled), Relaxed);
+    }
     #[cfg(target_arch = "wasm32")]
     let _ = (i, t0);
 }
@@ -82,6 +89,8 @@ pub(crate) fn pool_task(ns: u64) {
 pub struct Snapshot {
     /// Time in each of [`PHASES`] (ns).
     pub phase_ns: [u64; 10],
+    /// The part of each outside pool jobs (ns).
+    pub phase_serial_ns: [u64; 10],
     /// Pool jobs run, their wall time and the sum of their tasks' times
     /// (ns): wall time outside jobs is serial, and task time over job time
     /// is the parallelism achieved.
@@ -99,6 +108,9 @@ impl Snapshot {
         for (a, b) in d.phase_ns.iter_mut().zip(&earlier.phase_ns) {
             *a -= b;
         }
+        for (a, b) in d.phase_serial_ns.iter_mut().zip(&earlier.phase_serial_ns) {
+            *a -= b;
+        }
         d.pool_runs -= earlier.pool_runs;
         d.pool_run_ns -= earlier.pool_run_ns;
         d.pool_task_ns -= earlier.pool_task_ns;
@@ -112,6 +124,7 @@ impl Snapshot {
 pub fn snapshot() -> Snapshot {
     Snapshot {
         phase_ns: PHASE_NS.each_ref().map(|a| a.load(Relaxed)),
+        phase_serial_ns: PHASE_SERIAL_NS.each_ref().map(|a| a.load(Relaxed)),
         pool_runs: POOL_RUNS.load(Relaxed),
         pool_run_ns: POOL_RUN_NS.load(Relaxed),
         pool_task_ns: POOL_TASK_NS.load(Relaxed),

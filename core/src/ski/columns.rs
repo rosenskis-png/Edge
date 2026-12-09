@@ -71,7 +71,7 @@ use crate::math::{Real, Vec3};
 use crate::snow::{Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 use crate::scratch::Buf;
-use crate::snow::columns::{FixedMap, Patch, hull, hull_cells, hull_into, invert_bilinear};
+use crate::snow::columns::{FixedMap, Patch, hull, hull_cells, hull_into, invert_bilinear, range_inv};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -992,6 +992,7 @@ impl ColumnContact {
         // Recording: every lower triangle of each strip with its plan box,
         // for the depth of columns near a crease (`FCol`).
         let band = crease_band();
+        let inv_c = 1.0 / c;
         let (mut nrows, mut nvisits) = (0u64, 0u64);
         let mut strip_lower: Vec<(u32, [f64; 4])> = rec.as_deref_mut().map(|r| std::mem::take(&mut r.strip_lower)).unwrap_or_default();
         for j in 0..nr - 1 {
@@ -1137,6 +1138,15 @@ impl ColumnContact {
                     });
                     let floor = -(law.eps + 0.5 * slack * lmax * lmax + 1e-9);
                     let clip = !all_dual && gx.is_finite() && gy.is_finite();
+                    // Per edge, dx/dy (used only where the edge is not
+                    // along a row), so that a row's span and range cost no
+                    // division: thin faces along the ski cross many rows
+                    // with no column centre on them.
+                    let slope: [f64; 3] = std::array::from_fn(|m| {
+                        let (p, r) = (plan[m], plan[(m + 1) % 3]);
+                        (r[0] - p[0]) / (r[1] - p[1])
+                    });
+                    let inv_gx = 1.0 / gx;
                     for jj in j0..=j1 {
                         nrows += 1;
                         // The triangle's span on this row: columns more
@@ -1154,7 +1164,7 @@ impl ColumnContact {
                                 xa = xa.min(p[0].min(r[0]));
                                 xb = xb.max(p[0].max(r[0]));
                             } else {
-                                let xm = p[0] + (r[0] - p[0]) * da / (da - db);
+                                let xm = p[0] + (y - p[1]) * slope[m];
                                 xa = xa.min(xm);
                                 xb = xb.max(xm);
                             }
@@ -1162,7 +1172,11 @@ impl ColumnContact {
                         if xa > xb {
                             continue;
                         }
-                        let (ia, ib) = cols.range(xa - EDGE_TOL, xb + EDGE_TOL);
+                        let (ia, ib) = range_inv(inv_c, xa - EDGE_TOL, xb + EDGE_TOL);
+                        let (ia, ib) = (ia.max(i0), ib.min(i1));
+                        if ia > ib {
+                            continue;
+                        }
                         let runs = if check_sweep { sw.row(jj) } else { &[] };
                         let mut run = 0;
                         // This row's depth d₀ + gx·(x − x₀) > floor.
@@ -1170,9 +1184,9 @@ impl ColumnContact {
                         let (xc_lo, xc_hi) = if !clip {
                             (f64::NEG_INFINITY, f64::INFINITY)
                         } else if gx > 0.0 {
-                            (plan[0][0] + (floor - d_row) / gx, f64::INFINITY)
+                            (plan[0][0] + (floor - d_row) * inv_gx, f64::INFINITY)
                         } else if gx < 0.0 {
-                            (f64::NEG_INFINITY, plan[0][0] + (floor - d_row) / gx)
+                            (f64::NEG_INFINITY, plan[0][0] + (floor - d_row) * inv_gx)
                         } else if d_row > floor {
                             (f64::NEG_INFINITY, f64::INFINITY)
                         } else {
@@ -1183,7 +1197,7 @@ impl ColumnContact {
                                 continue;
                             }
                         }
-                        for ii in ia.max(i0)..=ib.min(i1) {
+                        for ii in ia..=ib {
                             let x = (ii as f64 + 0.5) * c;
                             while run < runs.len() && runs[run].1 < ii {
                                 run += 1;
@@ -1904,9 +1918,18 @@ impl ForceSystem for ColumnContact {
         let before = self.ring_last.clone();
         // The step's own sweeps, so that each element reuses its last
         // residual's pass when at the same pose.
+        // Each element refills its last raise lists (applied in `imprint`),
+        // keeping the allocations.
+        let old: Vec<Mutex<crate::snow::columns::RaiseList>> = std::mem::take(&mut self.pending).into_iter().map(Mutex::new).collect();
         let evs = crate::world::par_map(self.elems.len(), |e| {
             let (a, b) = self.elem_states(e, states);
             let mut col = Collect::default();
+            if let Some(m) = old.get(e) {
+                let (r, t) = std::mem::take(&mut *m.lock().expect("raises"));
+                (col.raises, col.tiles) = (r, t);
+                col.raises.clear();
+                col.tiles.clear();
+            }
             let ev = self.eval(e, ctx.snow, &a, &b, ctx.h, &self.sweeps[e], Some(&self.passes[e]), Some(&mut col));
             // The tiles its raises reach, made before they are applied.
             for &(i, j, v) in &col.raises {
@@ -1915,15 +1938,22 @@ impl ForceSystem for ColumnContact {
                     col.tiles.push(k);
                 }
             }
-            (ev, col)
+            // Ring poses and section vertices at the accepted state.
+            let rel = Station::rel_log(&a, &b);
+            let (mut poses, mut verts) = (Vec::with_capacity(self.elems[e].rings.len()), Vec::new());
+            for ri in self.elems[e].rings.clone() {
+                let (p, rot) = self.rings[ri].pose_rel(&a, &b, rel);
+                poses.push(p);
+                verts.extend(self.sections[ri].verts.iter().map(|v| p + rot.mul_vec(Vec3::new(0.0, v[0], v[1]))));
+            }
+            (ev, col, poses, verts)
         });
-        let max_sinkage = evs.iter().fold(0.0f64, |m, (_, c)| m.max(c.max_sinkage));
+        let max_sinkage = evs.iter().fold(0.0f64, |m, (_, c, _, _)| m.max(c.max_sinkage));
         let mut raises = Vec::with_capacity(evs.len());
         let mut columns = 0;
-        for (e, (ev, col)) in evs.into_iter().enumerate() {
+        for (e, (ev, col, poses, verts)) in evs.into_iter().enumerate() {
             raises.push((col.raises, col.tiles));
             columns += col.columns;
-            let (a, b) = self.elem_states(e, states);
             let br = &mut self.bristles[e];
             if ev.load <= 0.0 {
                 *br = Bristle::default();
@@ -1945,13 +1975,16 @@ impl ForceSystem for ColumnContact {
                 }
             }
             let sliding = br.sliding;
-            let el = self.elems[e].clone();
-            let rel = Station::rel_log(&a, &b);
-            for (r, ri) in el.rings.clone().enumerate() {
-                let (p, rot) = self.rings[ri].pose_rel(&a, &b, rel);
+            let mut vs = verts.as_slice();
+            for (r, ri) in self.elems[e].rings.clone().enumerate() {
+                let p = poses[r];
                 let f = ev.ring_force[r];
                 self.reports[ri] = StationReport { load: f.norm(), force: f, friction: ev.friction * (f.norm() / ev.force.norm().max(1e-300)), centroid: p, max_sinkage, sliding };
-                self.start[ri] = Some(self.sections[ri].verts.iter().map(|v| p + rot.mul_vec(Vec3::new(0.0, v[0], v[1]))).collect());
+                let (mine, rest) = vs.split_at(self.sections[ri].verts.len());
+                vs = rest;
+                let st = self.start[ri].get_or_insert_with(Vec::new);
+                st.clear();
+                st.extend_from_slice(mine);
                 self.ring_last[ri] = Some(p);
             }
         }
@@ -1979,8 +2012,18 @@ impl ForceSystem for ColumnContact {
             let (Some(p0), Some(p1)) = (p0, p1) else { continue };
             let (ax, ay) = (p1.x - p0.x, p1.y - p0.y);
             let key = |q: &Vec3| q.y * ax - q.x * ay;
-            let lo = vs.iter().fold(vs[0], |m, q| if key(q) < key(&m) { *q } else { m });
-            let hi = vs.iter().fold(vs[0], |m, q| if key(q) > key(&m) { *q } else { m });
+            // The first vertex with the least key, and with the greatest.
+            let (mut lo, mut hi) = (vs[0], vs[0]);
+            let (mut klo, mut khi) = (key(&lo), key(&hi));
+            for q in vs.iter() {
+                let k = key(q);
+                if k < klo {
+                    (lo, klo) = (*q, k);
+                }
+                if k > khi {
+                    (hi, khi) = (*q, k);
+                }
+            }
             self.outline.push([lo.x, lo.y]);
             self.outline.push([hi.x, hi.y]);
         }

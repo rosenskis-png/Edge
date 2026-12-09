@@ -347,9 +347,20 @@ pub struct Reader<'a> {
 
 /// Column index range whose centres lie in [lo, hi] (may be empty).
 fn range(cell: f64, lo: f64, hi: f64) -> (i64, i64) {
+    index_range(lo / cell - 0.5, hi / cell - 0.5)
+}
+
+/// [`range`] given 1/cell: no division, for a raster's rows. It may differ
+/// from [`range`] only for a centre within roundoff of `lo` or `hi`.
+pub fn range_inv(inv_cell: f64, lo: f64, hi: f64) -> (i64, i64) {
+    index_range(lo * inv_cell - 0.5, hi * inv_cell - 0.5)
+}
+
+/// (⌈a⌉, ⌊b⌋).
+#[inline]
+fn index_range(a: f64, b: f64) -> (i64, i64) {
     // ⌈·⌉, ⌊·⌋ by truncation (no libm call without SSE4.1); exact
     // below 2⁵³, saturating beyond as `f64::ceil() as i64` does.
-    let (a, b) = (lo / cell - 0.5, hi / cell - 0.5);
     let (ta, tb) = (a as i64, b as i64);
     (if (ta as f64) < a { ta.saturating_add(1) } else { ta }, if (tb as f64) > b { tb.saturating_sub(1) } else { tb })
 }
