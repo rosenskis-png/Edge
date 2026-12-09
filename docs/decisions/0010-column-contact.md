@@ -135,7 +135,23 @@ The reference tier after both fixes matches its records within their spread, wit
   - The crease-band test by squared distance (no root, no division): 2–3 % slower.
   - A rate-based Newton stopping test (θ/(1 − θ)·‖d‖): most steps already converge in two iterations, and it cannot fire before the second, so it saves none.
 
-**Chord iterations** (`NewtonSettings::chord`: reuse the factored Jacobian after a full step that cut the residual more than 10×; converge on a chord step only if it cut the residual below 0.25 of the last) save 12–15 % and are off by default.
+**Chord iterations** (`NewtonSettings::chord`: reuse the factored Jacobian after a full step that cut the residual more than 10×; converge on a chord step only if it cut the residual below 0.25 of the last) save 12–15 % and are off by default. Re-tested 2026-12-09 e on the suite: mean RT 1.65 → 1.57, worst frame 16.0 → 11.1, but behaviour moves on stiff snow. The 15 m/s carve on hard snow went from 0 to 4 retries, with R_path 23.0 → 23.7 m (its grid-offset spread is 22.8–23.2). The 45 m/s carve on ice went from 10 to 17 retries. A chord step skips the Jacobian evaluation, which is where the frozen lists re-record, so the lists serve iterates beyond `FREEZE_MOVE`. They stay off.
+
+**A 2 ms step at speed** (2026-12-09 e, `perfsuite` `H`, 4 threads; RT is wall time per simulated second). With the frozen lists, is h = 2 ms cheaper per simulated second above 20 m/s than 1 ms? Only where nothing is stiff or sudden:
+
+| Scenario | h = 2 ms | h = 1 ms | h = 0.5 ms |
+|---|---|---|---|
+| carve 30 m/s, 35°, stuben | RT 1.67, R_path 26.1 | 2.54, 25.6 | 3.72, 25.9 |
+| carve 45 m/s, 35°, stuben | 2.21 (7 retries), 27.6 | 2.70, 27.0 | 3.98, 27.3 |
+| carve 30 m/s, 50°, hard | 3.68 (5.7 its/step), 24.7 | 2.91, 23.2 | 3.89, 23.0 |
+| carve 45 m/s, 35°, ice | 4.82 (18 retries), 28.2 | 3.12, 27.7 | 4.05, 27.2 |
+| wave 5 cm, 30 m/s | 7.89, landing frame 58, slip 24° | 3.61, 49.1 | 5.31, 43.6 |
+| skid 45 m/s, 30° slip | 2.00, same drag and side force | 3.20 | 6.05 |
+
+- On ice, hard snow and over waves the 2 ms step costs more (retries, more iterations), and the behaviour changes: R_path moves 1.5 m on hard snow, and the wave landing loses its line. The bench rule stands: h ≤ 1 ms above ≈ 20 m/s. At 1 ms R_path is within ≈ 0.5 m of 0.5 ms.
+- Waves are the exception at 1 ms too (R_path 49.1 against 43.6 m at 0.5 ms): an airborne ski lands with 30 mm of travel per step.
+
+**Desktop estimate** (2026-12-09 e). From the uncontended `POOLSTAT=1` run (4 threads), per scenario: RT_d = (serial + tasks/(16·η₄·0.85))/(1.7·h), for a 16-core desktop at ≈ 1.7× this VM's single-thread speed. η₄ is the measured 4-thread efficiency (tasks/(4·time in pool), 0.89–0.95), taken 15 % lower at 16 threads. This ignores the pool's wake latency at 16 threads, so it is optimistic. One ski: every scenario below 1 (worst: wave 5 cm at 30 m/s 0.91, fresh-snow skid 0.81, 45 m/s ice carve 0.81, fast skids 0.80). Two skis (all work doubled): 13 of 41 scenarios above 1, worst 1.8, nearly all at h = 1 ms (≥ 30 m/s). The fast two-ski case is the budget to beat.
 
 ## Results
 **Fresh snow, static** (`contactcmp`, 6 mm deep):
