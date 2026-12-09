@@ -77,9 +77,9 @@ Read first:
    - groove riding (indirect so far);
    - carve → skid at other edge angles and on soft snow, and by edge angle at fixed speed;
    - time-step and resolution halving: the carve is within 3–4 % (0008); still to do for skid and static;
-   - breakable crust: the crust is a plate on the column law (0011, `crustlab`). It is validated against Hetényi and Hertz, and it holds then cracks at 250–2500 N/m line load across sourced ranges, after which it loses its support. Not yet coupled to the ski contact (0011 Open 1);
+   - breakable crust: the crust is a plate on the column law (0011, `crustlab`). It is validated against Hetényi and Hertz, and it holds then cracks at 250–2500 N/m line load across sourced ranges, after which it loses its support. **Passes on the bench with the real ski** (2026-12-09, `crustlab ski`): the GS ski on the crust, solved with it, holds 72–1013 N on the boot across the lab's crusts at 35–65 % of the bare snow's sinkage, then cracks over 0.2–1.1 m of its length and drops to the bare snow's sinkage. Over Federolf soft the drop is under 1 mm; over powder it would be centimetres (0011 Open 2). Not yet coupled to the moving ski contact (0011 Open 1);
    - native/WASM identity: passes on the rig, bit-identical, on the column contact (the default; `wasm/identity.sh 1000`, 868f0a05dc794ecc at Newton tolerance 10⁻⁶, 2026-12-08) and on stations (`wasm/identity.sh 1000 stations`), independent of EDGE_THREADS;
-   - dev viewer.
+   - dev viewer: `clients/dev` (build with `clients/dev/build.sh`) runs the 0008 cornering bench in the browser on the WASM core, the same build the identity gate checks. It draws the turn from above, cutting depth and load along the ski, and groove sections at tail, waist and shovel (the tail rides in the groove the shovel cut). It runs about 8× slower than real time on a desktop browser; on a phone it is slower again, not yet measured. Published privately as the artifact "Edge carve bench" (2026-12-09); not yet run on a phone. The rig, skid and crust are not in it yet.
 
 ## Snow-on-snow: priority is the near field (decision 0005), sluff and spray second (0004)
 - **Frame: [0006](decisions/0006-one-snow.md), one snow.**

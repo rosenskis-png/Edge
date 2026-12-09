@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edge carve bench</title>
+<meta name="claude:search" content="A physics lab viewer that runs a ski simulation in the browser: a giant-slalom ski under a test carriage carves on flat snow, solved live by a WebAssembly physics core. It draws the turn from above, the cutting depth and load along the ski, and cross-sections of the groove with the ski's edge in it, with live readouts of speed and turn radius against the sidecut prediction. Like a ski-testing machine's instrument panel.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a lab instrument, exact and quiet.
+   IDEA: a ski-testing machine's panel; the figures are the readings.
+   PICTURE: the live turn from above, then the groove in section.
+   COLOUR and TYPE: white plate, ink, carmine for the ski, prussian for snow; Literata.
+   LAYOUT: controls, the plan view large, readings, then the sections. */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1217);--ink:light-dark(#10131a,#e6e8ec);--mute:light-dark(#5b6270,#9aa2b1);--rule:light-dark(#e3e5ea,#232833);--ski:#c1121f;--snow:light-dark(#0b4f8a,#5aa0e0);--snowf:light-dark(#dbe8f5,#16273a);--panel:light-dark(#f6f7f9,#151a22)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Literata,Georgia,serif;overflow-x:clip}
+.band{padding:clamp(16px,3vw,40px) max(4vw,14px);max-width:1240px;margin:auto}
+h1{font-size:clamp(26px,5vw,40px);line-height:1.05;margin:0 0 4px;font-weight:600;text-wrap:balance}
+.sub{color:var(--mute);margin:0 0 14px;font-size:15px}
+.ctl{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;margin-bottom:12px}
+.ctl label{display:grid;gap:2px;font-size:14px;color:var(--mute)}
+.ctl output{color:var(--ink);font-variant-numeric:tabular-nums}
+input[type=range]{width:150px;height:44px;accent-color:var(--ski)}
+select,button{font:inherit;font-size:16px;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--rule);background:var(--panel);color:var(--ink)}
+button.go{background:var(--ski);color:#fff;border-color:var(--ski)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--snow);outline-offset:2px}
+.grid{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:16px}
+@media(max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
+.fig{position:relative;background:var(--panel);border-radius:10px}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%}
+.plan{min-height:min(70vw,460px)}
+.cap{font-size:14px;color:var(--mute);margin:6px 2px 14px}
+.read{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 14px;margin:0}
+.read div{padding:7px 0;border-bottom:1px solid var(--rule)}
+.read dt{font-size:13px;color:var(--mute)}
+.read dd{margin:0;font-size:20px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.status{font-size:15px;margin:10px 0 0;min-height:1.5em}
+.side{min-height:180px}
+.cuts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.cut{min-height:170px}
+h2{font-size:20px;margin:22px 0 6px;font-weight:600}
+.note{font-size:14px;color:var(--mute);max-width:70ch}
+</style>
+</head>
+<body>
+<main class="band">
+<h1>Carve bench, live</h1>
+<p class="sub">GS ski (1.97 m) under a 43 kg carriage on flat snow, solved in this browser by the Edge core (WebAssembly, h = 2 ms, 0.5 mm snow columns).</p>
+<div class="ctl">
+  <label>Speed <output id="vs">8 m/s</output><input id="speed" type="range" min="4" max="20" step="1" value="8"></label>
+  <label>Edge angle <output id="ve">35°</output><input id="edge" type="range" min="15" max="60" step="5" value="35"></label>
+  <label>Snow<select id="snow"><option value="0">Stuben piste (Mössner)</option><option value="1">Soft piste (Federolf)</option><option value="2">Average piste (Federolf)</option><option value="3">Hard piste (Federolf)</option></select></label>
+  <button class="go" id="start">Restart</button>
+  <button id="pause">Pause</button>
+</div>
+<div class="grid">
+  <div><div class="fig plan"><canvas id="plan"></canvas></div><p class="cap">From above, following the carriage: the ski (red, darker where it carries more load) and the carriage's track. Grid 0.5 m.</p></div>
+  <div>
+    <dl class="read" id="read"></dl>
+    <p class="status" id="status">Loading the physics core…</p>
+  </div>
+</div>
+<h2>Along the ski</h2>
+<div class="fig side"><canvas id="side"></canvas></div>
+<p class="cap">Depth of the lowest edge below the untouched surface (line, mm) and load per contact station (bars, N), tail at left.</p>
+<h2>The groove in section</h2>
+<div class="cuts"><div class="fig cut"><canvas id="c0"></canvas></div><div class="fig cut"><canvas id="c1"></canvas></div><div class="fig cut"><canvas id="c2"></canvas></div></div>
+<p class="cap">Sections near the tail, waist and shovel, 1:1, centred on the cutting edge (16 mm across, snow blue). The shovel cuts the groove; behind it the waist and tail ride in it.</p>
+<p class="note">Speeds above 20 m/s need h ≤ 1 ms (0010) and are not offered. The run starts with 0.3 s of settling at rest, then launches on a carve whose lateral demand is half the edge's grip, as the 0008 cornering bench does. The simulation runs slower than real time; the slow-motion factor is shown.</p>
+</main>
+<script>
+{
+// Physics loop, run in a worker (or on the page if workers are refused).
+function engine(port) {
+  let ex = null, run = false, busy = false, chunk = 2, simT = 0, wall = 0;
+  const loop = () => {
+    if (!run || !ex) { busy = false; return; }
+    busy = true;
+    const t0 = performance.now();
+    const its = ex.edge_viewer_step(chunk);
+    const dt = performance.now() - t0;
+    chunk = Math.max(1, Math.min(50, Math.round(chunk * 60 / Math.max(dt, 1))));
+    wall += dt;
+    const p = ex.edge_viewer_frame(), n = ex.edge_viewer_frame_len();
+    const f = new Float64Array(ex.memory.buffer, p, n).slice();
+    port.post({ type: 'frame', f, its, wall }, [f.buffer]);
+    if (its < 0) { run = false; busy = false; return; }
+    setTimeout(loop, 0);
+  };
+  port.on(async m => {
+    if (m.type === 'init') {
+      try { ex = (await WebAssembly.instantiate(m.bytes, {})).instance.exports; port.post({ type: 'ready' }); }
+      catch (e) { port.post({ type: 'error', msg: String(e) }); }
+    } else if (m.type === 'start') {
+      ex.edge_viewer_new(m.speed, m.edge, m.snow); wall = 0; chunk = 2; run = true;
+      if (!busy) loop();
+    } else if (m.type === 'pause') { run = !run; if (run && !busy) loop(); }
+  });
+}
+let send;
+const onMsg = m => handle(m);
+try {
+  const src = `(${engine.toString()})({post:(m,t)=>postMessage(m,t),on:h=>onmessage=e=>h(e.data)})`;
+  const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+  w.onmessage = e => onMsg(e.data);
+  send = (m, t) => w.postMessage(m, t || []);
+} catch (e) {
+  let h;
+  engine({ post: m => setTimeout(() => onMsg(m), 0), on: f => h = f });
+  send = m => h(m);
+}
+
+const $ = id => document.getElementById(id);
+const probe = document.createElement('i'); probe.style.display = 'none'; document.body.appendChild(probe);
+const css = n => { probe.style.color = `var(${n})`; return getComputedStyle(probe).color; };
+const H = 20, PS = 11;
+let last = null, trail = [], started = 0;
+const fmt = (v, d) => Number.isFinite(v) ? v.toFixed(d) : '–';
+
+function canvas(id) {
+  const c = $(id), r = c.getBoundingClientRect(), d = devicePixelRatio || 1;
+  if (c.width !== Math.round(r.width * d) || c.height !== Math.round(r.height * d)) { c.width = Math.round(r.width * d); c.height = Math.round(r.height * d); }
+  const g = c.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, r.width, r.height);
+  return [g, r.width, r.height];
+}
+function parse(f) {
+  const nst = f[6], st = [];
+  for (let k = 0; k < nst; k++) { const o = H + k * PS; st.push({ p: [f[o], f[o + 1], f[o + 2]], y: [f[o + 3], f[o + 4], f[o + 5]], half: f[o + 9], load: f[o + 10] }); }
+  const cuts = [], maxv = f[19], ns = f[13];
+  let o = H + nst * PS;
+  for (let c = 0; c < f[12]; c++) {
+    const s = f[o], v = [];
+    for (let i = 0; i < maxv; i++) if (Number.isFinite(f[o + 1 + 2 * i])) v.push([f[o + 1 + 2 * i], f[o + 2 + 2 * i]]);
+    const g = Array.from(f.slice(o + 1 + 2 * maxv, o + 1 + 2 * maxv + ns));
+    cuts.push({ s, v, g }); o += 1 + 2 * maxv + ns;
+  }
+  return { t: f[0], phase: f[1], v: f[2], R: f[3], howe: f[4], its: f[5], c: [f[7], f[8]], heading: f[10], cols: f[11], load: f[14], failed: f[15], retries: f[16], speed: f[17], edge: f[18], st, cuts, ns };
+}
+function plan(d) {
+  const [g, W, Hh] = canvas('plan'), sc = Math.min(W, Hh) / 5, cx = d.c[0], cy = d.c[1];
+  const X = x => W / 2 + (x - cx) * sc, Y = y => Hh / 2 - (y - cy) * sc;
+  g.strokeStyle = css('--rule'); g.lineWidth = 1; g.beginPath();
+  for (let x = Math.floor((cx - 5) * 2) / 2; x < cx + 5; x += 0.5) { g.moveTo(X(x), 0); g.lineTo(X(x), Hh); }
+  for (let y = Math.floor((cy - 5) * 2) / 2; y < cy + 5; y += 0.5) { g.moveTo(0, Y(y)); g.lineTo(W, Y(y)); }
+  g.stroke();
+  g.strokeStyle = css('--snow'); g.lineWidth = 2; g.beginPath();
+  trail.forEach(([x, y], i) => i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))); g.stroke();
+  const st = d.st, maxL = Math.max(1, ...st.map(s => s.load));
+  for (let k = 0; k + 1 < st.length; k++) {
+    const a = st[k], b = st[k + 1], q = (s, sg) => [X(s.p[0] + sg * s.y[0] * s.half), Y(s.p[1] + sg * s.y[1] * s.half)];
+    g.fillStyle = `rgba(193,18,31,${0.55 + 0.45 * Math.min(1, a.load / maxL)})`;
+    g.beginPath(); g.moveTo(...q(a, 1)); g.lineTo(...q(b, 1)); g.lineTo(...q(b, -1)); g.lineTo(...q(a, -1)); g.fill();
+  }
+  g.fillStyle = css('--ink'); g.beginPath(); g.arc(X(cx), Y(cy), 4, 0, 7); g.fill();
+}
+function side(d) {
+  const [g, W, Hh] = canvas('side'), st = d.st, pad = 34;
+  const depth = st.map(s => Math.min(s.p[2] + s.y[2] * s.half, s.p[2] - s.y[2] * s.half) * 1e3);
+  const s0 = 0, s1 = st.length - 1, maxL = Math.max(5, ...st.map(s => s.load));
+  const lo = Math.min(-1, ...depth.filter(Number.isFinite)), hi = 5;
+  const X = k => pad + (W - 2 * pad) * (k - s0) / (s1 - s0), Y = z => 10 + (Hh - 30) * (hi - z) / (hi - lo);
+  g.fillStyle = css('--snowf'); g.fillRect(pad, Y(0), W - 2 * pad, Hh - 20 - Y(0));
+  g.fillStyle = 'rgba(11,79,138,.45)';
+  st.forEach((s, k) => { const h = (Hh - 40) * 0.6 * s.load / maxL; g.fillRect(X(k) - 2, Hh - 20 - h, 4, h); });
+  g.strokeStyle = css('--ski'); g.lineWidth = 2; g.beginPath();
+  depth.forEach((z, k) => k ? g.lineTo(X(k), Y(Math.min(hi, z))) : g.moveTo(X(k), Y(Math.min(hi, z)))); g.stroke();
+  g.fillStyle = css('--mute'); g.font = '13px Literata, Georgia, serif';
+  g.fillText('0 mm', 2, Y(0) + 4); g.fillText(`${lo.toFixed(1)}`, 2, Y(lo) + 4);
+  g.fillText('tail', pad, Hh - 4); g.fillText('tip', W - pad - 18, Hh - 4); g.fillText(`max ${maxL.toFixed(0)} N`, W / 2 - 30, Hh - 4);
+}
+function cut(i, c) {
+  const [g, W, Hh] = canvas('c' + i);
+  if (!c.v.length) return;
+  const low = c.v.reduce((m, v) => v[1] < m[1] ? v : m, c.v[0]);
+  const span = 0.008, sc = W / (2 * span), u0 = low[0], z0 = Math.min(low[1], 0) + span * Hh / W * 0.35;
+  const X = u => W / 2 + (u - u0) * sc, Y = z => Hh / 2 - (z - z0) * sc;
+  const du = 1e-3, n = c.g.length;
+  g.fillStyle = css('--snowf'); g.strokeStyle = css('--snow'); g.lineWidth = 1.5; g.beginPath(); g.moveTo(X(-n / 2 * du), Hh);
+  c.g.forEach((z, k) => g.lineTo(X((k - (n >> 1)) * du), Y(z))); g.lineTo(X(n / 2 * du), Hh); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = css('--ski'); g.beginPath(); c.v.forEach(([u, z], k) => k ? g.lineTo(X(u), Y(z)) : g.moveTo(X(u), Y(z))); g.closePath(); g.fill();
+  const gmin = Math.min(...c.g);
+  g.fillStyle = css('--ink'); g.font = '13px Literata, Georgia, serif';
+  g.fillText(['tail', 'waist', 'shovel'][i] + ` s ${c.s.toFixed(2)} m`, 6, 16);
+  g.fillText(`groove ${(-gmin * 1e3).toFixed(2)} mm`, 6, Hh - 8);
+}
+function draw() {
+  if (!last) return;
+  const d = last, slow = d.wall > 0 ? d.wall / 1e3 / Math.max(d.simAll, 1e-9) : NaN;
+  plan(d); side(d); d.cuts.forEach((c, i) => cut(i, c));
+  const rows = [
+    ['Time', d.phase ? `${fmt(d.t, 2)} s` : 'settling'], ['Speed', `${fmt(d.v, 2)} m/s`],
+    ['Edge-line radius', `${fmt(d.R, 1)} m`], ['Howe R·cos θ', `${fmt(d.howe, 1)} m`],
+    ['Load on snow', `${fmt(d.load, 0)} N`], ['Columns in contact', `${d.cols.toFixed(0)}`],
+    ['Newton iterations', `${d.its.toFixed(0)} / step`], ['Slow motion', `${fmt(slow, 0)}×`]];
+  $('read').innerHTML = rows.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('');
+  $('status').textContent = d.failed ? `The solve failed at t = ${fmt(d.t, 3)} s (reported, not patched).` : `${d.retries} retried steps so far. ${d.speed} m/s at ${d.edge}° on ${$('snow').selectedOptions[0].text}.`;
+}
+function handle(m) {
+  if (m.type === 'ready') start();
+  else if (m.type === 'error') $('status').textContent = 'This browser could not start the physics core: ' + m.msg;
+  else if (m.type === 'frame') {
+    const d = parse(m.f); d.wall = m.wall; d.simAll = (d.phase ? 0.3 : 0) + d.t;
+    if (d.phase) { const l = trail[trail.length - 1]; if (!l || Math.hypot(d.c[0] - l[0], d.c[1] - l[1]) > 0.02) trail.push(d.c); if (trail.length > 4000) trail.shift(); }
+    last = d; requestAnimationFrame(draw);
+  }
+}
+function start() {
+  trail = []; last = null;
+  send({ type: 'start', speed: +$('speed').value, edge: +$('edge').value, snow: +$('snow').value });
+  $('status').textContent = 'Settling the carriage on the snow…'; $('pause').textContent = 'Pause';
+}
+$('speed').oninput = () => $('vs').textContent = $('speed').value + ' m/s';
+$('edge').oninput = () => $('ve').textContent = $('edge').value + '°';
+$('start').onclick = start;
+$('pause').onclick = () => { send({ type: 'pause' }); $('pause').textContent = $('pause').textContent === 'Pause' ? 'Resume' : 'Pause'; };
+new ResizeObserver(() => requestAnimationFrame(draw)).observe(document.body);
+fetch('edge_wasm.wasm').then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+  .then(b => send({ type: 'init', bytes: b }, [b])).catch(e => $('status').textContent = 'Could not load the physics core: ' + e);
+}
+</script>
+</body>
+</html>

@@ -97,6 +97,27 @@ pub struct Plate {
     pub bilateral: bool,
     /// Wrap the plate around in x (a strip uniform along x, for benches).
     pub periodic_x: bool,
+    /// A beam lying along y on the crust (a ski on the bench), solved with
+    /// the plate.
+    pub beam: Option<Beam>,
+}
+
+/// A beam along the plate's y axis, one node per plate row: a ski lying
+/// flat on the crust under prescribed loads (bench fixture).
+#[derive(Clone, Debug)]
+pub struct Beam {
+    /// Plate x of the beam's centre line.
+    pub x: f64,
+    /// Per row: whether the beam is there, its bending stiffness EI
+    /// (N·m²), the base's half-width (m), the base's lift above the line
+    /// through its contact points (m), and the applied load (N, down).
+    pub on: Vec<bool>,
+    pub ei: Vec<f64>,
+    pub half_width: Vec<f64>,
+    pub lift: Vec<f64>,
+    pub load: Vec<f64>,
+    /// Downward displacement of the contact line (m).
+    pub v: Vec<f64>,
 }
 
 impl Plate {
@@ -104,7 +125,7 @@ impl Plate {
     pub fn new(crust: Crust, h: f64, nx: usize, ny: usize, origin: [f64; 2]) -> Self {
         assert!(nx >= 5 && ny >= 5 && nx <= ny);
         let n = nx * ny;
-        Self { crust, h, nx, ny, origin, w: vec![0.0; n], dp: vec![0.0; n], cracked: vec![false; n], bilateral: false, periodic_x: false }
+        Self { crust, h, nx, ny, origin, w: vec![0.0; n], dp: vec![0.0; n], cracked: vec![false; n], bilateral: false, periodic_x: false, beam: None }
     }
 
     pub fn len(&self) -> usize {
@@ -177,94 +198,202 @@ impl Plate {
         (self.w[self.at(k, 1, 1)] - self.w[self.at(k, 1, 0)] - self.w[self.at(k, 0, 1)] + self.w[k]) / (self.h * self.h)
     }
 
-    /// Quasi-static equilibrium: the plate under an indenter of depth
-    /// `depth` (m, positive down; ≤ 0 or NaN where absent) and applied
-    /// loads `force` (N per node, positive down), on `pack` with the
-    /// plastic memory as it stands. Minimises the plate's bending energy
-    /// plus the snow's work plus the indenter's penalty by Newton with a
-    /// backtracking line search; the energy is convex, so it converges.
+    /// Unknowns per plate row: the row's nodes, then the beam's node.
+    fn stride(&self) -> usize {
+        self.nx + usize::from(self.beam.is_some())
+    }
+    /// Unknown index of plate node k.
+    fn var(&self, k: usize) -> usize {
+        (k / self.nx) * self.stride() + k % self.nx
+    }
+    /// Unknown index of the beam's node in row j.
+    fn beam_var(&self, j: usize) -> usize {
+        j * self.stride() + self.nx
+    }
+
+    /// Quasi-static equilibrium: the plate (and the beam, if any) under an
+    /// indenter of depth `depth` (m, positive down; ≤ 0 or NaN where
+    /// absent) and applied loads `force` (N per node, positive down), on
+    /// `pack` with the plastic memory as it stands. Minimises the bending
+    /// energy plus the snow's work plus the contact penalties by Newton
+    /// with a backtracking line search; the energy is convex, so it
+    /// converges.
     pub fn solve(&mut self, pack: &Snowpack, depth: &[f64], force: &[f64]) -> Result<PlateSolve, NoConvergence> {
         let n = self.len();
-        let bw = 2 * self.nx;
+        let nv = self.ny * self.stride();
+        let bw = 2 * self.stride();
         let h2 = self.h * self.h;
         let kc = self.crust.contact_stiffness();
-        let eps = HOLD * kc;
-        let w0 = self.w.clone();
-        let mut w = self.w.clone();
+        let mut x = vec![0.0; nv];
+        for k in 0..n {
+            x[self.var(k)] = self.w[k];
+        }
+        if let Some(b) = &self.beam {
+            for j in 0..self.ny {
+                x[self.beam_var(j)] = b.v[j];
+            }
+        }
+        let x0 = x.clone();
         let mut last = f64::INFINITY;
-        for it in 1..=60 {
-            // Gradient and Hessian of the total energy.
-            let mut g = vec![0.0; n];
-            let mut a = Band::new(n, bw);
-            self.terms(|coef, c| {
-                let v: f64 = c.iter().map(|&(m, cm)| cm * w[m]).sum();
-                for &(p, cp) in c {
-                    g[p] += 2.0 * coef * v * cp;
-                    for &(q, cq) in c {
-                        if q <= p {
-                            a.add(p, q, 2.0 * coef * cp * cq);
+        for it in 1..=80 {
+            let mut g = vec![0.0; nv];
+            let mut a = Band::new(nv, bw);
+            self.each_term(&x, depth, force, pack, &x0, &mut |t| match t {
+                // coef·(c·x)² for quadratic terms ...
+                Term::Quad(coef, c) => {
+                    let v: f64 = c.iter().map(|&(m, cm)| cm * x[m]).sum();
+                    for &(p, cp) in c {
+                        g[p] += 2.0 * coef * v * cp;
+                        for &(q, cq) in c {
+                            if q <= p {
+                                a.add(p, q, 2.0 * coef * cp * cq);
+                            }
                         }
                     }
                 }
-            });
-            for k in 0..n {
-                let (p, kp) = if self.bilateral { bed(pack, w[k]) } else { foundation(pack, w[k], self.dp[k]) };
-                let mut gk = h2 * p - force[k];
-                let mut hk = h2 * kp;
-                let d = depth[k];
-                if d > w[k] {
-                    gk -= h2 * kc * (d - w[k]);
-                    hk += h2 * kc;
+                // ... and per-unknown gradient and curvature for the rest.
+                Term::Diag(m, gm, hm) => {
+                    g[m] += gm;
+                    a.add(m, m, hm);
                 }
-                g[k] += gk + h2 * eps * (w[k] - w0[k]);
-                a.add(k, k, hk + h2 * eps);
-            }
+            });
             a.factor();
-            let mut dx: Vec<f64> = g.iter().map(|x| -x).collect();
+            let mut dx: Vec<f64> = g.iter().map(|v| -v).collect();
             a.solve(&mut dx);
-            // Backtracking on the energy.
-            let e0 = self.energy(pack, &w, depth, force, &w0);
+            let e0 = self.energy(pack, &x, depth, force, &x0);
             let slope: f64 = g.iter().zip(&dx).map(|(a, b)| a * b).sum();
             let mut alpha = 1.0;
-            let mut trial = w.clone();
+            let mut trial = x.clone();
             loop {
-                for k in 0..n {
-                    trial[k] = w[k] + alpha * dx[k];
+                for m in 0..nv {
+                    trial[m] = x[m] + alpha * dx[m];
                 }
-                let e = self.energy(pack, &trial, depth, force, &w0);
+                let e = self.energy(pack, &trial, depth, force, &x0);
                 if e <= e0 + 1e-4 * alpha * slope || alpha < 1e-6 {
                     break;
                 }
                 alpha *= 0.5;
             }
-            w.copy_from_slice(&trial);
-            last = dx.iter().fold(0.0_f64, |m, x| m.max(x.abs())) * alpha;
+            x.copy_from_slice(&trial);
+            last = dx.iter().fold(0.0_f64, |m, v| m.max(v.abs())) * alpha;
             if std::env::var("PLATE_TRACE").is_ok() {
                 eprintln!("    it {it}: α {alpha:.3e} |dx| {last:.3e} E {e0:.6e}");
             }
             if last < 1e-10 {
-                self.w = w;
-                let load = (0..n).filter(|&k| depth[k] > self.w[k]).map(|k| h2 * kc * (depth[k] - self.w[k])).sum();
+                for k in 0..n {
+                    self.w[k] = x[self.var(k)];
+                }
+                let mut load: f64 = (0..n).filter(|&k| depth[k] > self.w[k]).map(|k| h2 * kc * (depth[k] - self.w[k])).sum();
+                let vars: Vec<usize> = (0..self.ny).map(|j| self.beam_var(j)).collect();
+                if let Some(b) = self.beam.as_mut() {
+                    for j in 0..self.ny {
+                        b.v[j] = x[vars[j]];
+                    }
+                }
+                if let Some(b) = &self.beam {
+                    load += (0..n).filter_map(|k| self.beam_gap(b, k).map(|(j, lift)| (k, j, lift))).map(|(k, j, lift)| h2 * kc * (b.v[j] - lift - self.w[k]).max(0.0)).sum::<f64>();
+                }
                 return Ok(PlateSolve { iterations: it, indenter_load: load, last_correction: last });
             }
         }
         Err(NoConvergence { last_correction: last })
     }
 
-    fn energy(&self, pack: &Snowpack, w: &[f64], depth: &[f64], force: &[f64], w0: &[f64]) -> f64 {
+    /// For plate node k under the beam: its row and the beam base's lift
+    /// there.
+    fn beam_gap(&self, b: &Beam, k: usize) -> Option<(usize, f64)> {
+        let j = k / self.nx;
+        let xk = self.position(k)[0];
+        (b.on[j] && (xk - b.x).abs() <= b.half_width[j]).then_some((j, b.lift[j]))
+    }
+
+    /// Walks the energy: `quad(coef, c)` for each term coef·(c·x)², and
+    /// `diag(m, g, h)` for each unknown's remaining gradient and curvature
+    /// (snow, indenter, hold, loads). Beam–crust contact is quadratic in
+    /// (v_j − w_k) while engaged and goes through `quad`.
+    #[allow(clippy::too_many_arguments)]
+    fn each_term(&self, x: &[f64], depth: &[f64], force: &[f64], pack: &Snowpack, x0: &[f64], out: &mut impl FnMut(Term)) {
+        let h2 = self.h * self.h;
+        let kc = self.crust.contact_stiffness();
+        let eps = HOLD * kc;
+        self.terms(|coef, c| {
+            let cv: Vec<(usize, f64)> = c.iter().map(|&(m, cm)| (self.var(m), cm)).collect();
+            out(Term::Quad(coef, &cv));
+        });
+        for k in 0..self.len() {
+            let m = self.var(k);
+            let w = x[m];
+            let (p, kp) = if self.bilateral { bed(pack, w) } else { foundation(pack, w, self.dp[k]) };
+            let mut gk = h2 * p - force[k] + h2 * eps * (w - x0[m]);
+            let mut hk = h2 * kp + h2 * eps;
+            if depth[k] > w {
+                gk -= h2 * kc * (depth[k] - w);
+                hk += h2 * kc;
+            }
+            out(Term::Diag(m, gk, hk));
+        }
+        if let Some(b) = &self.beam {
+            let hb = self.h;
+            for j in 0..self.ny {
+                let m = self.beam_var(j);
+                out(Term::Diag(m, -b.load[j] + h2 * eps * (x[m] - x0[m]), h2 * eps));
+                if j > 0 && j + 1 < self.ny && b.on[j - 1] && b.on[j] && b.on[j + 1] {
+                    let inv = 1.0 / (hb * hb);
+                    out(Term::Quad(0.5 * b.ei[j] * hb, &[(self.beam_var(j - 1), inv), (m, -2.0 * inv), (self.beam_var(j + 1), inv)]));
+                }
+            }
+            for k in 0..self.len() {
+                if let Some((j, lift)) = self.beam_gap(b, k) {
+                    let (mv, mw) = (self.beam_var(j), self.var(k));
+                    // Engaged at e ≥ 0 (contact closing), so an untouched
+                    // ski resting on its contact points starts definite.
+                    let e = x[mv] - lift - x[mw];
+                    if e >= 0.0 {
+                        // ½·kc·h²·(v − w − lift)²: quadratic in (v − w)
+                        // with a linear part from the lift.
+                        out(Term::Quad(0.5 * kc * h2, &[(mv, 1.0), (mw, -1.0)]));
+                        out(Term::Diag(mv, -kc * h2 * lift, 0.0));
+                        out(Term::Diag(mw, kc * h2 * lift, 0.0));
+                    }
+                }
+            }
+        }
+    }
+
+    fn energy(&self, pack: &Snowpack, x: &[f64], depth: &[f64], force: &[f64], x0: &[f64]) -> f64 {
         let h2 = self.h * self.h;
         let kc = self.crust.contact_stiffness();
         let eps = HOLD * kc;
         let mut e = 0.0;
         self.terms(|coef, c| {
-            let v: f64 = c.iter().map(|&(m, cm)| cm * w[m]).sum();
+            let v: f64 = c.iter().map(|&(m, cm)| cm * x[self.var(m)]).sum();
             e += coef * v * v;
         });
         for k in 0..self.len() {
-            e += 0.5 * h2 * eps * (w[k] - w0[k]) * (w[k] - w0[k]);
-            e += if self.bilateral { 0.5 * h2 * bed(pack, 0.0).1 * w[k] * w[k] } else { h2 * pack.energy(w[k], self.dp[k]) } - force[k] * w[k];
-            if depth[k] > w[k] {
-                e += 0.5 * h2 * kc * (depth[k] - w[k]) * (depth[k] - w[k]);
+            let m = self.var(k);
+            let w = x[m];
+            e += 0.5 * h2 * eps * (w - x0[m]) * (w - x0[m]);
+            e += if self.bilateral { 0.5 * h2 * bed(pack, 0.0).1 * w * w } else { h2 * pack.energy(w, self.dp[k]) } - force[k] * w;
+            if depth[k] > w {
+                e += 0.5 * h2 * kc * (depth[k] - w) * (depth[k] - w);
+            }
+        }
+        if let Some(b) = &self.beam {
+            for j in 0..self.ny {
+                let m = self.beam_var(j);
+                e += 0.5 * h2 * eps * (x[m] - x0[m]) * (x[m] - x0[m]) - b.load[j] * x[m];
+                if j > 0 && j + 1 < self.ny && b.on[j - 1] && b.on[j] && b.on[j + 1] {
+                    let kap = (x[self.beam_var(j - 1)] - 2.0 * x[m] + x[self.beam_var(j + 1)]) / (self.h * self.h);
+                    e += 0.5 * b.ei[j] * self.h * kap * kap;
+                }
+            }
+            for k in 0..self.len() {
+                if let Some((j, lift)) = self.beam_gap(b, k) {
+                    let pen = x[self.beam_var(j)] - lift - x[self.var(k)];
+                    if pen > 0.0 {
+                        e += 0.5 * kc * h2 * pen * pen;
+                    }
+                }
             }
         }
         e
@@ -352,6 +481,13 @@ fn bed(pack: &Snowpack, w: f64) -> (f64, f64) {
 
 /// Symmetric positive-definite band matrix, lower band stored, with an
 /// in-place Cholesky factorisation.
+/// One piece of the plate's energy, for assembling its gradient and
+/// Hessian.
+enum Term<'a> {
+    Quad(f64, &'a [(usize, f64)]),
+    Diag(usize, f64, f64),
+}
+
 struct Band {
     n: usize,
     bw: usize,
@@ -415,6 +551,47 @@ impl Band {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cambered beam pressed into the crust through a load at its middle:
+    /// the crust carries all of it (equilibrium of the coupled solve) and
+    /// the beam bends symmetrically.
+    #[test]
+    fn beam_load_balances_contact() {
+        let crust = Crust { thickness: 0.01, modulus: 50e6, poisson: 0.2, strength: f64::INFINITY };
+        let pack = Snowpack::federolf_soft();
+        let h = 0.01;
+        let (nx, ny) = (15, 61);
+        let mut p = Plate::new(crust, h, nx, ny, [-0.07, -0.05]);
+        let s_at = |j: usize| -0.05 + j as f64 * h;
+        let len = 0.5;
+        let on: Vec<bool> = (0..ny).map(|j| (0.0..=len).contains(&s_at(j))).collect();
+        let total = 200.0;
+        let mid: Vec<bool> = (0..ny).map(|j| (s_at(j) - 0.5 * len).abs() <= 0.05 + 1e-9).collect();
+        let nm = mid.iter().filter(|&&b| b).count() as f64;
+        p.beam = Some(Beam {
+            x: 0.0,
+            ei: vec![50.0; ny],
+            half_width: vec![0.03; ny],
+            lift: (0..ny)
+                .map(|j| {
+                    let u = s_at(j) / len;
+                    if on[j] { 2e-3 * 4.0 * u * (1.0 - u) } else { 0.0 }
+                })
+                .collect(),
+            load: (0..ny).map(|j| if mid[j] { total / nm } else { 0.0 }).collect(),
+            on,
+            v: vec![0.0; ny],
+        });
+        let n = p.len();
+        let s = p.solve(&pack, &vec![f64::NAN; n], &vec![0.0; n]).expect("solve");
+        assert!((s.indenter_load / total - 1.0).abs() < 1e-6, "contact {} vs load {total}", s.indenter_load);
+        let v = &p.beam.as_ref().unwrap().v;
+        // Rows 5 and 55 are the beam's ends (s = 0, len).
+        for k in 0..=25 {
+            let (a, b) = (5 + k, 55 - k);
+            assert!((v[a] - v[b]).abs() < 1e-8, "symmetric at {k}: {} vs {}", v[a], v[b]);
+        }
+    }
 
     /// A strip of uniform pressure on a two-way linear bed against Hetényi's
     /// beam on an elastic foundation (the plate in cylindrical bending).

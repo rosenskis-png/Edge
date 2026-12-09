@@ -1,6 +1,6 @@
 # 0011 — Crust as a plate on the snow below
 
-**Status:** plate and crust lab implemented 2026-12-08 (`core/src/snow/crust.rs`, `bench/examples/crustlab.rs`). Not yet coupled to the ski contact (Open). It is the lateral coupling of stiff layers that 0006 (law 5) and 0005 (B5) call for, and the Milestone 1 crust gate.
+**Status:** plate and crust lab implemented 2026-12-08 (`core/src/snow/crust.rs`, `bench/examples/crustlab.rs`). A ski lying on the crust, solved with it, passes the gate on the bench (2026-12-09, Evidence). Not yet coupled to the moving ski contact (Open 1). It is the lateral coupling of stiff layers that 0006 (law 5) and 0005 (B5) call for, and the Milestone 1 crust gate.
 
 ## Problem
 A column only feels its own depth (0002, 0010), and on pistes that locality is measured (Mössner 2013: H_V·V across 0–60° of edge angle). A crust is different: a thin stiff layer over softer snow carries load sideways by bending, so a ski on it sinks less than the snow below would let it, until the crust cracks. Columns can't do this, because no column knows its neighbour bends. "Breakable" and "supportive" crust then have to come from the crust's state and the load, with no crust type.
@@ -71,8 +71,27 @@ Crust strength and stiffness are poorly sourced. No ski- or crust-specific beam 
 - **Past it, the crust cracks along the strip's edges and its support goes.** The load then follows the bare snow under the strip within ±10 % (for example 3048 against 2940 N/m at 4.2 mm).
 - **Resolution.** The crack load moves 3–12 % between h = ℓ/6 and ℓ/16. The spread comes from the rigid strip's square edges falling on or between nodes. A ski's base has rounded edges and is not a rigid punch.
 
+**Ski on crust** (2026-12-09, `crustlab ski`): Mössner's GS ski (1.97 m, EI 742 N·m² at the boot, its width and camber from the profile) lies flat on the crust over Federolf soft. It is a beam along the plate, one node per plate row, solved with the plate in one Newton system. The base presses the crust nodes under its width through the same contact penalty as the indenter (E/t), and only while closing. A load on the boot sole (±150 mm, uniform) ramps in 50 N steps; the first crack is bisected; then the crack loop runs at that load. h = min(ℓ/4, a sixth of the waist).
+
+| Crust (t, E, σ_t) | ℓ | Holds up to | Sinkage at the boot there | After breaking, same load | No crust, same load | Cracked span along the ski |
+|---|---|---|---|---|---|---|
+| 5 mm, 50 MPa, 200 kPa | 15 mm | 324 N | 0.35 mm | 0.5 mm | 0.5 mm | 0.60 m |
+| 10 mm, 50 MPa, 200 kPa | 26 mm | 564 N (567 at h = ℓ/6) | 0.70 | 1.1 | 1.1 | 0.70 |
+| 20 mm, 50 MPa, 200 kPa | 43 mm | 1013 N | 1.20 | 2.2 | 2.2 | 0.68 |
+| 10 mm, 400 MPa, 120 kPa | 43 mm | 72 N | camber still open (base 1.25 mm above) | — | — | 0.19 |
+| 20 mm, 400 MPa, 120 kPa | 73 mm | 328 N | 0.17 | 0.5 | 0.5 | 1.10 |
+
+Sinkage is the base below the untouched surface at the boot. The camber (6.8 mm there) closes first.
+
+- **The gate passes on the bench:** the crust holds under less and breaks under load. Below its crack load it carries the ski at 35–65 % of the bare snow's sinkage. At the crack load, cracks run along the ski over 0.2–1.1 m and the sinkage jumps to the bare snow's.
+- **The crack loads span a skier's range.** A standing skier puts 300–450 N on each ski, and 1–3 kN in a turn. The thin and the stiff-weak crusts break under a standing skier. The 20 mm soft crust holds a standing skier and breaks in a turn.
+- **The stiff-weak crust breaks before the camber closes.** At 72 N, the ski bears on its contact points, and the crust cracks under them.
+- **Over a piste, breaking costs little.** The drop after breaking is 0.2–1.0 mm, because Federolf soft (10⁷ Pa/m) is firm snow. The breakable crust skiers fear is crust over powder, where the drop is centimetres (Open 2).
+- **The beam coupling** is checked by equilibrium: the crust carries the applied load to 10⁻⁶, and the beam bends symmetrically (`beam_load_balances_contact`).
+- **Cost:** 1–3 min per crust on one core (3·10⁴ plate nodes at the 5 mm crust). It is a lab bench, not the game's solve.
+
 ## Open
-1. **Coupling to the ski contact.** The plate's deflection lowers the tops of the crust's columns. The columns' pressures load the plate. In the implicit step the plate's deflection enters the ski's Jacobian through a Schur complement: the plate solve once per Newton iteration, then one back-substitution per ski degree of freedom near the crust. Cost is not yet measured.
+1. **Coupling to the moving ski contact.** The bench solves a flat ski with the plate in one system. In the game the ski moves, edges and slides. The plate's deflection lowers the tops of the crust's columns. The columns' pressures load the plate. In the implicit step the plate's deflection enters the ski's Jacobian through a Schur complement: the plate solve once per Newton iteration, then one back-substitution per ski degree of freedom near the crust. Cost is not yet measured.
 2. **The softness below.** Federolf's soft piste (10⁷ Pa/m) is the softest sourced law. Breakable crust over powder needs a sourced deep-snow law (0005). Over powder, ℓ grows to 0.1–0.2 m and the drop after breaking is far deeper.
 3. **Punching shear** as a second failure mode (shear through the thickness at the load's edge). With t ≪ ℓ, bending governs in the cases above; check it once crust shear strength is sourced.
 4. **Crust inertia at speed** (Design), and whether fast skiing holds on crust that breaks under a slow skier.
