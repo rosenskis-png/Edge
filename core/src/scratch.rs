@@ -19,6 +19,8 @@ thread_local! {
 }
 
 /// An empty `Vec<X>` from this thread's pool; back to it on drop.
+// Boxed: the pool holds it as `Box<dyn Any>`, without a second box.
+#[allow(clippy::box_collection)]
 pub(crate) struct Buf<X: 'static>(Option<Box<Vec<X>>>);
 
 impl<X: 'static> Buf<X> {

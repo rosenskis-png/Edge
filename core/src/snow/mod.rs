@@ -571,7 +571,7 @@ mod tests {
                     let fd = (law.pressure(d + h, dp).0 - law.pressure(d - h, dp).0) / (2.0 * h);
                     assert!((k - fd).abs() <= 1e-3 * sp.ke, "slope at {d}: {k} vs {fd}");
                     if let Some(kl) = last {
-                        assert!((k - kl as f64).abs() <= 0.02 * sp.ke, "slope jump at {d}");
+                        assert!(f64::abs(k - kl) <= 0.02 * sp.ke, "slope jump at {d}");
                     }
                     last = Some(k);
                     let (c, dc) = law.crush_weight(d, dp, ds);

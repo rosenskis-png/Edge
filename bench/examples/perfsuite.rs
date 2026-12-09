@@ -301,7 +301,8 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             let (v, x) = (b.v, c.world.origin + b.x);
             let hd = heading(&c);
             if i > n / 2 {
-                let ds = ((x.x - last_pos.x).powi(2) + (x.y - last_pos.y).powi(2)).sqrt();
+                let (ex, ey) = (x.x - last_pos.x, x.y - last_pos.y);
+                let ds = (ex * ex + ey * ey).sqrt();
                 let vh = (v.x * v.x + v.y * v.y).sqrt();
                 let ax = b.rot().col(0);
                 curv += (hd - last_head) / ds;
@@ -333,9 +334,10 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             println!("  retry: {l}");
         }
     }
-    let cv = if nl > 0.0 { ((l2 / nl - (l1 / nl).powi(2)).max(0.0)).sqrt() / (l1 / nl) } else { f64::NAN };
+    let cv = if nl > 0.0 { ((l2 / nl - (l1 / nl) * (l1 / nl)).max(0.0)).sqrt() / (l1 / nl) } else { f64::NAN };
     let x = c.world.origin + c.world.bodies[c.carriage].x;
-    let drift = ((x.x - start.x).powi(2) + (x.y - start.y).powi(2)).sqrt() * 1e3;
+    let (ex, ey) = (x.x - start.x, x.y - start.y);
+    let drift = (ex * ex + ey * ey).sqrt() * 1e3;
     out.behaviour = match sc.mode {
         Mode::Carve(_) if ns > 0.0 => {
             let (rp, re, slip) = (ns / curv, re_sum / ns, slip_sum / ns);

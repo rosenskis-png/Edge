@@ -35,7 +35,7 @@ impl Terrain {
     /// moved to `d`).
     pub fn shift(&mut self, d: Vec3) {
         if let Terrain::Slope { origin, waves, .. } = self {
-            *origin = *origin - d;
+            *origin -= d;
             for w in waves.iter_mut() {
                 w.phase = (w.phase + w.kx * d.x + w.ky * d.y).rem_euclid(core::f64::consts::TAU);
             }

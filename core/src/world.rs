@@ -182,16 +182,16 @@ impl World {
         let d = Vec3::new(cols.0 as f64 * cell, cols.1 as f64 * cell, (p.z * 1024.0).round() / 1024.0);
         let s = Shift { d, cols, tiles: (ti, tj) };
         for b in self.bodies.iter_mut() {
-            b.x = b.x - d;
+            b.x -= d;
             if let Some(h) = b.hist.as_mut() {
-                h.x = h.x - d;
+                h.x -= d;
             }
         }
         self.snow.shift_origin(&s);
         for sys in self.systems.iter_mut() {
             sys.shift_origin(&s);
         }
-        self.origin = self.origin + d;
+        self.origin += d;
         d
     }
     /// The dynamic bodies' mass centre.
@@ -199,7 +199,7 @@ impl World {
         let (mut m, mut mx) = (0.0, Vec3::ZERO);
         for b in self.bodies.iter().filter(|b| matches!(b.motion, crate::body::Motion::Dynamic)) {
             m += b.mass;
-            mx = mx + b.x * b.mass;
+            mx += b.x * b.mass;
         }
         if m > 0.0 { mx * (1.0 / m) } else { Vec3::ZERO }
     }

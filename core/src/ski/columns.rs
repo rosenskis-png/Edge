@@ -1134,7 +1134,8 @@ impl ColumnContact {
                     };
                     let lmax = (0..3).fold(0.0_f64, |m, i| {
                         let (p, r) = (plan[i], plan[(i + 1) % 3]);
-                        m.max((r[0] - p[0]).hypot(r[1] - p[1]))
+                        let (ex, ey) = (r[0] - p[0], r[1] - p[1]);
+                        m.max((ex * ex + ey * ey).sqrt())
                     });
                     let floor = -(law.eps + 0.5 * slack * lmax * lmax + 1e-9);
                     let clip = !all_dual && gx.is_finite() && gy.is_finite();
@@ -1192,10 +1193,8 @@ impl ColumnContact {
                         } else {
                             (f64::INFINITY, f64::NEG_INFINITY)
                         };
-                        if xc_lo > xb + EDGE_TOL || xc_hi < xa - EDGE_TOL {
-                            if runs.is_empty() {
-                                continue;
-                            }
+                        if (xc_lo > xb + EDGE_TOL || xc_hi < xa - EDGE_TOL) && runs.is_empty() {
+                            continue;
                         }
                         for ii in ia..=ib {
                             let x = (ii as f64 + 0.5) * c;
@@ -1913,10 +1912,10 @@ impl ForceSystem for ColumnContact {
         assert!(!self.begun, "ColumnContact::shift_origin within a step");
         let d = s.d;
         for v in self.start.iter_mut().flatten().flatten() {
-            *v = *v - d;
+            *v -= d;
         }
         for p in self.ring_last.iter_mut().flatten() {
-            *p = *p - d;
+            *p -= d;
         }
         for p in self.outline.iter_mut().chain(self.ahead.iter_mut().flatten()) {
             *p = [p[0] - d.x, p[1] - d.y];
@@ -1930,7 +1929,7 @@ impl ForceSystem for ColumnContact {
             }
         }
         for r in self.reports.iter_mut() {
-            r.centroid = r.centroid - d;
+            r.centroid -= d;
         }
         // Rebuilt by the next `begin_step`; keyed on world poses.
         for sw in self.sweeps.iter_mut() {
