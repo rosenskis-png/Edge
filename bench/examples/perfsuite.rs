@@ -18,7 +18,7 @@
 //! `=name` matches the whole name).
 //! Env: EDGE_THREADS, T (s run after launch; 1), H (ms; default 2 up to
 //! 20 m/s, 1 above), CELL (mm; default `Snowpack::column_cell`), RING (mm), ROUND (µm), TOL, CHORD (0/1),
-//! FILTER (crease filter, cells), FDEPTH, DY (µm lateral offset of the
+//! FILTER (crease filter, cells), FDEPTH, V (m/s, overrides the speed), DY (µm lateral offset of the
 //! rig against the grid), ORIGIN (m: the rig moved by this in x and y,
 //! flat terrain only), RECENTRE (m: `World::recentre`), PAIR (m: two skis
 //! this far apart, `Corner::build_pair`). TRACE=i prints the Newton trace of
@@ -131,7 +131,10 @@ struct Out {
 }
 
 fn run(sc: &Sc, t_run: f64) -> Out {
-    let h = env("H").map_or(if sc.v > 20.0 { 1e-3 } else { 2e-3 }, |x| x * 1e-3);
+    // V (m/s) overrides the scenario's speed (the time step stays its own).
+    let h0 = if sc.v > 20.0 { 1e-3 } else { 2e-3 };
+    let sc = &Sc { v: env("V").unwrap_or(sc.v), ..sc.clone() };
+    let h = env("H").map_or(h0, |x| x * 1e-3);
     let spec = CornerSpec {
         ski: mossner_ski("gs"),
         // SNOW (a preset name) or HV (N/mm³: a Mössner snow) overrides the
