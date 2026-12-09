@@ -432,6 +432,9 @@ struct Pass {
     max_sink: f64,
     /// This step's column lists, recorded by the last full pass.
     frozen: Option<Frozen>,
+    /// The last step's lists, cleared: their allocations, for the next
+    /// recording.
+    spare: Option<Frozen>,
 }
 
 /// The columns a full f64 pass found under each lower triangle, within
@@ -456,6 +459,9 @@ struct Frozen {
     /// Columns swept this step or near a crease, classified each pass.
     special: Vec<SweptCol>,
     rel: Vec<usize>,
+    /// Scratch of the recording pass: one strip's lower triangles (index
+    /// in `lower`, plan box).
+    strip_lower: Vec<(u32, [f64; 4])>,
 }
 
 impl Frozen {
@@ -468,6 +474,7 @@ impl Frozen {
         self.near_tris.clear();
         self.special.clear();
         self.rel.clear();
+        self.strip_lower.clear();
     }
 }
 
@@ -948,7 +955,7 @@ impl ColumnContact {
         // for the depth of columns near a crease (`FCol`).
         let band = crease_band();
         let (mut nrows, mut nvisits) = (0u64, 0u64);
-        let mut strip_lower: Vec<(u32, [f64; 4])> = Vec::new();
+        let mut strip_lower: Vec<(u32, [f64; 4])> = rec.as_deref_mut().map(|r| std::mem::take(&mut r.strip_lower)).unwrap_or_default();
         for j in 0..nr - 1 {
             let tr_v = match (travel(j), travel(j + 1)) {
                 (Some(x), Some(y)) => Some((x + y) * 0.5),
@@ -1239,6 +1246,10 @@ impl ColumnContact {
         }
         crate::stats::count(crate::stats::N_ROWS, nrows);
         crate::stats::count(crate::stats::N_VISITS, nvisits);
+        if let Some(r) = rec {
+            strip_lower.clear();
+            r.strip_lower = strip_lower;
+        }
     }
 
     /// The f64 pass from the frozen column lists of this step (see
@@ -1443,7 +1454,7 @@ impl ColumnContact {
                 }
                 old if cache.is_some() => {
                     // Record anew, into the stale lists' allocations.
-                    let mut fr = old.unwrap_or_default();
+                    let mut fr = old.or_else(|| pass.spare.take()).unwrap_or_default();
                     fr.clear();
                     self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr));
                     crate::stats::count(crate::stats::N_RECORD, 1);
@@ -1829,7 +1840,9 @@ impl ForceSystem for ColumnContact {
         for p in self.passes.iter_mut() {
             let p = p.get_mut().expect("pass cache");
             p.key = None;
-            p.frozen = None;
+            if let Some(f) = p.frozen.take() {
+                p.spare = Some(f);
+            }
         }
         self.begun = true;
     }
