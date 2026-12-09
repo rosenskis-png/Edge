@@ -112,6 +112,17 @@ impl Tile {
             self.cells()[k].fetch_max(v.to_bits(), Relaxed);
         }
     }
+    /// [`Tile::raise`] by a plain load and store, for a caller that is the
+    /// tile's only writer and reader meanwhile (settle, one task per tile):
+    /// no locked read-modify-write.
+    fn raise_owned(&self, k: usize, v: f64) {
+        if v > 0.0 {
+            let c = &self.cells()[k];
+            if v.to_bits() > c.load(Relaxed) {
+                c.store(v.to_bits(), Relaxed);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -334,9 +345,16 @@ impl Columns {
                     continue;
                 }
                 let tol = 1e-6 * cell + corners.iter().fold(0.0_f64, |m, q| m.max(q[0].abs()).max(q[1].abs())) * 1e-12;
+                // The patch's plan map once; the bounds test as the
+                // reader's (`patch_in`), so a column reads the same.
+                let inv = patch_bilinear(p);
                 hull_cells_tol(&corners, cell, Some(clamp), tol, |i, j| {
-                    if let Some(v) = patch_in(p, b, (i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell, mem) {
-                        tile.raise(split(j).1 * TILE as usize + split(i).1, v);
+                    let (x, y) = ((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell);
+                    if x < b[0] || x > b[1] || y < b[2] || y > b[3] {
+                        return;
+                    }
+                    if let Some(v) = patch_inv(p, &inv, x, y, mem) {
+                        tile.raise_owned(split(j).1 * TILE as usize + split(i).1, v);
                     }
                 });
             }
@@ -515,8 +533,20 @@ fn patch_in(p: &Patch, b: &[f64; 4], x: f64, y: f64, mem: PatchMemory) -> Option
     if x < b[0] || x > b[1] || y < b[2] || y > b[3] {
         return None;
     }
+    patch_inv(p, &patch_bilinear(p), x, y, mem)
+}
+
+/// The plan map of patch `p`, for [`patch_inv`].
+#[inline]
+fn patch_bilinear(p: &Patch) -> Bilinear {
     let pl = |q: [f64; 3]| [q[0], q[1]];
-    let (s, t) = invert_bilinear(pl(p[0]), pl(p[1]), pl(p[2]), pl(p[3]), x, y)?;
+    Bilinear::new(pl(p[0]), pl(p[1]), pl(p[2]), pl(p[3]))
+}
+
+/// [`patch_in`] past its bounds test, with the plan map `inv` of `p`.
+#[inline]
+fn patch_inv(p: &Patch, inv: &Bilinear, x: f64, y: f64, mem: PatchMemory) -> Option<f64> {
+    let (s, t) = inv.invert(x, y)?;
     let z = (1.0 - s) * (1.0 - t) * p[0][2] + s * (1.0 - t) * p[1][2] + (1.0 - s) * t * p[2][2] + s * t * p[3][2];
     Some(mem(x, y, z))
 }
@@ -533,32 +563,61 @@ fn patch_in(p: &Patch, b: &[f64; 4], x: f64, y: f64, mem: PatchMemory) -> Option
 /// `None` unless (σ, τ) maps to the point (within 10⁻¹⁰ m) inside the unit
 /// square.
 pub fn invert_bilinear(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], x: f64, y: f64) -> Option<(f64, f64)> {
-    let (b, c, d) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]], [d[0] - a[0], d[1] - a[1]]);
-    let q = [x - a[0], y - a[1]];
-    let w = [d[0] - b[0] - c[0], d[1] - b[1] - c[1]];
-    let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
-    let (ka, kb, kc) = (cross(b, w), cross(b, c) - cross(q, w), -cross(q, c));
-    let disc = kb * kb - 4.0 * ka * kc;
-    if disc < 0.0 {
-        return None;
+    Bilinear::new(a, b, c, d).invert(x, y)
+}
+
+/// [`invert_bilinear`] with the point-independent part done once, for
+/// many points of one patch: the same operations in the same order, so
+/// the same result bit for bit.
+#[derive(Clone, Copy, Debug)]
+pub struct Bilinear {
+    a: [f64; 2],
+    b: [f64; 2],
+    c: [f64; 2],
+    w: [f64; 2],
+    ka: f64,
+    bc: f64,
+}
+
+impl Bilinear {
+    #[inline]
+    pub fn new(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> Self {
+        let (b, c, d) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]], [d[0] - a[0], d[1] - a[1]]);
+        let w = [d[0] - b[0] - c[0], d[1] - b[1] - c[1]];
+        Self { a, b, c, w, ka: cross2(b, w), bc: cross2(b, c) }
     }
-    let den = kb + if kb < 0.0 { -disc.sqrt() } else { disc.sqrt() };
-    let eps = 1e-12;
-    let solve = |s: f64| {
-        let e = [c[0] + s * w[0], c[1] + s * w[1]];
-        let ee = e[0] * e[0] + e[1] * e[1];
-        if ee <= 0.0 {
+    #[inline]
+    pub fn invert(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let Self { a, b, c, w, ka, bc } = *self;
+        let q = [x - a[0], y - a[1]];
+        let (kb, kc) = (bc - cross2(q, w), -cross2(q, c));
+        let disc = kb * kb - 4.0 * ka * kc;
+        if disc < 0.0 {
             return None;
         }
-        let r = [q[0] - s * b[0], q[1] - s * b[1]];
-        let t = (r[0] * e[0] + r[1] * e[1]) / ee;
-        let (rx, ry) = (r[0] - t * e[0], r[1] - t * e[1]);
-        // To the point within 10⁻¹⁰ m.
-        let on = rx * rx + ry * ry <= 1e-20;
-        (on && s >= -eps && s <= 1.0 + eps && t >= -eps && t <= 1.0 + eps).then_some((s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)))
-    };
-    let first = if den != 0.0 { solve(-2.0 * kc / den) } else { None };
-    first.or_else(|| if ka != 0.0 { solve(-den / (2.0 * ka)) } else { None })
+        let den = kb + if kb < 0.0 { -disc.sqrt() } else { disc.sqrt() };
+        let eps = 1e-12;
+        let solve = |s: f64| {
+            let e = [c[0] + s * w[0], c[1] + s * w[1]];
+            let ee = e[0] * e[0] + e[1] * e[1];
+            if ee <= 0.0 {
+                return None;
+            }
+            let r = [q[0] - s * b[0], q[1] - s * b[1]];
+            let t = (r[0] * e[0] + r[1] * e[1]) / ee;
+            let (rx, ry) = (r[0] - t * e[0], r[1] - t * e[1]);
+            // To the point within 10⁻¹⁰ m.
+            let on = rx * rx + ry * ry <= 1e-20;
+            (on && s >= -eps && s <= 1.0 + eps && t >= -eps && t <= 1.0 + eps).then_some((s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)))
+        };
+        let first = if den != 0.0 { solve(-2.0 * kc / den) } else { None };
+        first.or_else(|| if ka != 0.0 { solve(-den / (2.0 * ka)) } else { None })
+    }
+}
+
+#[inline]
+fn cross2(u: [f64; 2], v: [f64; 2]) -> f64 {
+    u[0] * v[1] - u[1] * v[0]
 }
 
 /// Convex hull, counter-clockwise, without collinear points (Andrew's

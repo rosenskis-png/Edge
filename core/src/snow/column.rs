@@ -30,7 +30,9 @@ pub struct Layer {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnLaw {
-    pub layers: Vec<Layer>,
+    layers: Vec<Layer>,
+    /// [`ColumnLaw::linear_hardness`], kept: the pressure asks it per call.
+    linear: Option<f64>,
 }
 
 impl ColumnLaw {
@@ -38,7 +40,13 @@ impl ColumnLaw {
         assert!(!layers.is_empty(), "a snowpack needs at least one layer");
         assert!(layers.iter().any(|l| l.capacity.is_infinite()), "the bottom of the column must stay finite-stiff (one layer with infinite capacity)");
         assert!(layers.iter().all(|l| l.hardness > 0.0 && l.capacity > 0.0));
-        Self { layers }
+        let mut law = Self { layers, linear: None };
+        law.linear = law.layers.iter().all(|l| l.capacity.is_infinite()).then(|| law.max_slope());
+        law
+    }
+
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
     }
 
     /// Sinkage under virgin stress σ ≥ 0, and dδ/dσ.
@@ -131,7 +139,7 @@ impl ColumnLaw {
     /// The column's hardness if it is linear (no finite-capacity layer):
     /// then p_col(δ) = H·δ exactly.
     pub fn linear_hardness(&self) -> Option<f64> {
-        self.layers.iter().all(|l| l.capacity.is_infinite()).then(|| self.max_slope())
+        self.linear
     }
 
     /// Virgin pressure at sinkage δ ≥ 0 (f64).
