@@ -17,7 +17,7 @@
 //! Usage: perfsuite [filter…] (scenarios whose name contains any filter;
 //! `=name` matches the whole name).
 //! Env: EDGE_THREADS, T (s run after launch; 1), H (ms; default 2 up to
-//! 20 m/s, 1 above), CELL (mm), RING (mm), ROUND (µm), TOL, CHORD (0/1),
+//! 20 m/s, 1 above), CELL (mm; default `Snowpack::column_cell`), RING (mm), ROUND (µm), TOL, CHORD (0/1),
 //! FILTER (crease filter, cells), FDEPTH, DY (µm lateral offset of the
 //! rig against the grid), ORIGIN (m: the rig moved by this in x and y,
 //! flat terrain only), RECENTRE (m: `World::recentre`), PAIR (m: two skis
@@ -186,7 +186,8 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     if let Some(cell) = env("CELL") {
         c.world.snow.columns = Columns::new(cell * 1e-3);
     } else {
-        c.world.snow.columns = Columns::new(0.5e-3);
+        let cell = c.world.snow.pack.column_cell();
+        c.world.snow.columns = Columns::new(cell);
     }
     if let Some(tol) = env("TOL") {
         c.world.newton.tol_velocity = tol;

@@ -243,6 +243,25 @@ impl Snowpack {
         (delta - self.virgin_f64(delta) / self.ke).max(0.0)
     }
 
+    /// The column cell (m) to resolve this snow's contact with at play:
+    /// a sixteenth of the depth the virgin curve needs to reach 1 MPa, held
+    /// to 0.5–2 mm. Calibrated on the perf suite (0010, "A cell per snow"):
+    /// a snow that lets the ski sink centimetres resolves at 1–2 mm as at
+    /// 0.25 mm, while on stiff snow a coarser cell costs Newton iterations
+    /// (ice is not converged even at 0.5 mm). Numerical, not a property.
+    pub fn column_cell(&self) -> f64 {
+        const P: f64 = 1e6;
+        let (mut lo, mut hi) = (0.0, 1.0);
+        if self.virgin_f64(hi) < P {
+            return CELL_MAX;
+        }
+        for _ in 0..64 {
+            let m = 0.5 * (lo + hi);
+            if self.virgin_f64(m) < P { lo = m } else { hi = m }
+        }
+        (hi / 16.0).clamp(CELL_MIN, CELL_MAX)
+    }
+
     /// [`Snowpack::plastic_after`] continued below the crush onset δ_e
     /// along its tangent there (negative), and its slope dδ_p/dδ: the
     /// memory finds where an imprint starts crushing by where this crosses
@@ -477,6 +496,10 @@ impl ColumnEval<'_> {
         self.pack.virgin_f64(b) - (b - delta) * self.ke <= -self.ke * self.eps
     }
 }
+
+/// Bounds of [`Snowpack::column_cell`] (m): numerical (0010).
+const CELL_MIN: f64 = 0.5e-3;
+const CELL_MAX: f64 = 2e-3;
 
 /// Provisional constants (docs/constants.md): no source yet.
 pub const KE_FACTOR: f64 = 10.0;
