@@ -127,6 +127,14 @@ The reference tier after both fixes matches its records within their spread, wit
 
 **A stalled Newton fails at once** (`NewtonSettings::stall_iters`, 3). Every remaining failed step stalls the same way. The line search finds no descent, the iterate moves less than the tolerance, and the next iteration computes the same direction again: the frozen lists, and so the function and its Jacobian, have not changed. It went on doing that until the 40th iteration, then retried. Now it fails after 3 stalled iterations in a row. Retries and behaviour readings are the same at 2, 3 and 5 on the retry-heavy scenarios. At 3 they are identical on all 41, as are Newton iterations, so no stalled step ever recovered. Only time changes: the 45 m/s ice carve goes from RT 3.51 to 2.80 (worst frame 8.2 → 5.9), and the 30 m/s 50° carve on hard snow from 3.40 to 2.96 (8.1 → 4.5). Suite mean RT 1.85, worst frame 16.9: the 30 m/s carve over 5 cm waves, whose landing is not a stall (Open).
 
+**Where the fresh-snow skid's time goes (2026-12-09 e).** The skid at 10 m/s and 30° slip in fresh soft snow is the slowest scenario: 116 000 recorded and 254 000 frozen column evaluations per step, ten times the skid on stuben, because the base sinks and wets. `POOLSTAT=1` prints the counts (`stats::COUNTS`). A recorded column costs ≈ 40–50 ns, a frozen one ≈ 14 ns. Most recordings are the one each step needs (`begin_step` clears the lists, and the ski has moved 20 mm). Of the later Jacobian evaluations, 73–79 % stay within `FREEZE_MOVE` and reuse the lists.
+- **Kept:** each pending patch stores its plan bounds. `Reader::get` recomputed them for every pending patch of a column's tile on every read, a quarter of the recording pass. Single thread, ms per step: fresh-snow skid 25.9 → 21.7, 20° skid on stuben 12.2 → 10.7. Bit-identical.
+- **Tried, not kept:**
+  - A wider freeze (`FREEZE_MARGIN`/`FREEZE_MOVE` 80/30 µm) breaks ice: the 15 m/s carve spins out (slip −33°), and at 200/90 the hold slides 2.4 m. It is limited by the frozen force direction at the edge, not by the margin. The fresh-snow skid gained only 14 %.
+  - Raises only in the commit's pass (a raises-only rerun at the commit): fresh snow −2 %, carve +3 %.
+  - The crease-band test by squared distance (no root, no division): 2–3 % slower.
+  - A rate-based Newton stopping test (θ/(1 − θ)·‖d‖): most steps already converge in two iterations, and it cannot fire before the second, so it saves none.
+
 **Chord iterations** (`NewtonSettings::chord`: reuse the factored Jacobian after a full step that cut the residual more than 10×; converge on a chord step only if it cut the residual below 0.25 of the last) save 12–15 % and are off by default.
 
 ## Results
