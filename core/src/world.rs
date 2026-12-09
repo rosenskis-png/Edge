@@ -806,22 +806,22 @@ fn threads() -> usize {
     })
 }
 
-/// f(0), …, f(n − 1), computed on up to [`threads`] threads (term t on
-/// thread t mod k: neighbouring terms cost alike, so this balances).
+/// f(0), …, f(n − 1), computed on up to [`threads`] threads of the
+/// persistent pool ([`crate::pool`]), in index order whichever thread ran
+/// each.
 pub(crate) fn par_map<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
     let k = threads().min(n);
-    if k <= 1 {
+    if k <= 1 || crate::pool::in_worker() {
         return (0..n).map(f).collect();
     }
-    let f = &f;
-    let mut parts: Vec<Vec<R>> = std::thread::scope(|sc| {
-        let handles: Vec<_> = (1..k).map(|w| sc.spawn(move || (w..n).step_by(k).map(f).collect::<Vec<R>>())).collect();
-        let mut parts = vec![(0..n).step_by(k).map(f).collect::<Vec<R>>()];
-        parts.extend(handles.into_iter().map(|h| h.join().expect("term worker")));
-        parts
-    });
-    let mut iters: Vec<_> = parts.iter_mut().map(|p| std::mem::take(p).into_iter()).collect();
-    (0..n).map(|t| iters[t % k].next().expect("term output")).collect()
+    let slots = crate::pool::Slots((0..n).map(|_| std::cell::UnsafeCell::new(None)).collect());
+    let task = |i: usize| {
+        let v = f(i);
+        // SAFETY: index i is claimed by exactly one task.
+        unsafe { slots.put(i, v) };
+    };
+    crate::pool::Pool::get(threads()).run(n, &task);
+    slots.0.into_iter().map(|c| c.into_inner().expect("term output")).collect()
 }
 
 /// One term's wrenches on its bodies: values and derivatives (body a,

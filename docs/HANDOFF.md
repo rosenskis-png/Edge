@@ -103,6 +103,7 @@ Read first:
   - All rig constants.
   - Ski torsion modulus and loss factors.
 - **Performance:** one ski on fresh snow is ~13× slower than real time at h = 0.5 ms (6.5 ms/step).
+  - **Toward real time (2026-12-09).** The carve bench at the game's settings (0.5 mm cells, h = 2 ms, 8 m/s, 35°) runs 7.2 / 4.6 / 2.6 ms per step on 1 / 2 / 4 threads; real time is 2.0. Term evaluation now runs on a persistent worker pool (`core/src/pool.rs`) that claims terms one at a time. Spawning threads per evaluation, as before, gave 4.0 ms on 4 threads. Results are bit-identical at any thread count (golden).
   - Sledge (two skis, 1–3·10⁴ facets, h = 1 ms), GS, first 100 run steps: 1386 ms/step on 2026-12-08 before these changes; 366 ms/step on one thread now, 244 on two. Settle: 254 → 46 s.
   - Edge memory (0009): GS settle 44 s on two threads, 3·10⁴ kinks; GS without the sweep 173 ms/step on one thread (other jobs running). On the cornering bench the memory (stamp, cell rebuilds, lookups) is ~45 % of the time, with ~22 pieces per cell that has kinks, mostly fans where near-parallel kink lines did not pair. Better pairing is the next speedup.
   - Results are bit-identical on the cornering bench and the sledge settle: plan cache per pose, imprint bucketing, envelope walk, hashed tiles, tan(slope) kept, δ_p looked up once per breakpoint window, parallel terms.
