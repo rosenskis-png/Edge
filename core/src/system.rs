@@ -76,6 +76,14 @@ pub trait ForceSystem: Any + Send + Sync {
     /// step's evaluations share. A retried step calls it again.
     fn begin_step(&mut self, _ctx: &EvalCtx, _guess: &[BodyState<f64>]) {}
 
+    /// Whether the residual last evaluated came from a linearization the
+    /// system still holds valid (the column contact's frozen lists within
+    /// their recording's reach), so that a chord step may reuse the
+    /// factored Jacobian without re-recording. True by default.
+    fn chord_ok(&self) -> bool {
+        true
+    }
+
     /// Called once per accepted step with the final states of all bodies
     /// (indexed by `BodyId`). History-dependent systems update their own
     /// state here; the snow is still as it was during the step.

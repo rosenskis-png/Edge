@@ -29,7 +29,7 @@ run() {
 }
 CO=$B/cornering
 # Native/WASM identity (needs the wasm32 target and node).
-run identity-columns "identical, de25e85b565122bd at 1000 steps" "identical|native|wasm" sh wasm/identity.sh 1000
+run identity-columns "identical, 34ef6563cc243d8c at 1000 steps" "identical|native|wasm" sh wasm/identity.sh 1000
 run identity-stations "identical" "identical|native|wasm" sh wasm/identity.sh 1000 stations
 # Carve at 8 m/s, 35°, DEMAND 0.5, pitch free: cell and step ladders, reference sweep (0010 Results).
 for cell in 0.5 0.25 0.125; do
@@ -40,12 +40,12 @@ for h in 2 1 0.5; do
 done
 run carve8-sweep-all "R_path 22.2 m (sweep modes agree)" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=0.5 SWEEP_EDGES=all $CO gs
 run carve40 "R_path 26.7 m, ratio 0.88 (h 1 ms; sil 26.6, all 27.3; at h 2 ms 27.7: 0010 Open)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 H=1 $CO gs
-run carve40-sweep-all "R_path 27.3 m (h 1 ms; 27.0 before the reload fix, 0010 2026-12-09 d)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 H=1 SWEEP_EDGES=all $CO gs
+run carve40-sweep-all "R_path 26.8 m (h 1 ms, Newton 1e-7 with chord; 27.3 at 1e-6, 27.0 before the reload fix, 0010)" "second half" PITCH_FREE=1 V=40 DEMAND=0.5 EDGE=35 CELL=0.5 T=1 H=1 SWEEP_EDGES=all $CO gs
 # Speed limit and static hold (0008, on columns, 0.25 mm, F = 0).
 for v in 8 14; do
     run "speed$v" "v 8: R_path 22.7, ratio 0.99; v 14: R_path 37.1–37.2, ratio 0.61" "second half" V=$v EDGE=35 $CO gs
 done
-run hold170 "drift 0.955 mm at 0.3 s, 1.135 mm at 1.5 and at 3 s (no creep), Newton 1e-6" "^ +(0\.30|1\.50|3\.00) " V=0 F=-170 T=3 EDGE=35 $CO gs
+run hold170 "drift 1.070 mm at 0.3 s, 1.195 mm at 1.5 and at 3 s (no creep), Newton 1e-7 with chord (1e-6: 0.955, 1.135)" "^ +(0\.30|1\.50|3\.00) " V=0 F=-170 T=3 EDGE=35 $CO gs
 # Steady skid (0010 Results), cell and step ladders and the reference sweep.
 for args in "CELL=0.5 H=2" "CELL=0.25 H=2" "CELL=0.5 H=1" "CELL=0.5 H=2 SWEEP_EDGES=all"; do
     run "skid45-$(echo $args | tr ' =' '_-')" "drag 0.391, side +0.588 (−30°, 45 m/s; the all sweep 0.387, +0.582)" "snow force|second half" $args V=45 EDGE=35 DRIVE=path SLIP=-30 PITCH_FREE=1 T=0.5 $CO gs

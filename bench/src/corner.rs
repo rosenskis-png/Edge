@@ -195,6 +195,7 @@ impl Corner {
         if spec.columns.is_some() {
             world.newton.tol_velocity = crate::rig::COLUMN_NEWTON_TOL;
             world.newton.tol_residual = crate::rig::COLUMN_NEWTON_TOL;
+            world.newton.chord = crate::rig::COLUMN_CHORD;
         }
         let terrain = Terrain::slope(Vec3::ZERO, 0.0, vec![]);
         let rot = Mat3::exp_rot(Vec3::new(spec.edge_angle, 0.0, 0.0));

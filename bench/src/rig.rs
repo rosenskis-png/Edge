@@ -31,9 +31,14 @@ pub const GUIDE_BETA: f64 = 2.0e-3;
 
 /// Newton tolerance (m/s and N·s) on the column contact. Its force
 /// changes stepwise as columns change faces, so Newton stalls near
-/// 10⁻⁹ m/s and the default 10⁻¹² only buys retries. At 10⁻⁶ (1 nm per
-/// 1 ms step) the 8 m/s carve's means match 10⁻¹² and cost half (0010).
-pub const COLUMN_NEWTON_TOL: f64 = 1e-6;
+/// 10⁻⁹ m/s and the default 10⁻¹² only buys retries. 10⁻⁶ matched 10⁻¹²
+/// on the 8 m/s carve but not on ice (15 m/s carve R_path 25.8 m against
+/// 25.0 at 10⁻⁷ and 10⁻⁸); 10⁻⁷ with [`COLUMN_CHORD`] costs less than
+/// 10⁻⁶ without it (0010).
+pub const COLUMN_NEWTON_TOL: f64 = 1e-7;
+/// Chord iterations on the column contact, gated on its frozen lists
+/// (`ForceSystem::chord_ok`, 0010).
+pub const COLUMN_CHORD: bool = true;
 
 #[derive(Clone, Debug)]
 pub struct RigSpec {
@@ -86,6 +91,7 @@ impl Rig {
         if spec.columns.is_some() {
             world.newton.tol_velocity = COLUMN_NEWTON_TOL;
             world.newton.tol_residual = COLUMN_NEWTON_TOL;
+            world.newton.chord = COLUMN_CHORD;
         }
         // Snow plane through the origin, fall line −x.
         let terrain = Terrain::slope(Vec3::ZERO, spec.slope, vec![]);

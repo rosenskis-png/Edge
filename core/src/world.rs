@@ -527,7 +527,9 @@ impl World {
             } else {
                 stalled = 0;
             }
-            chord_next = settings.chord && alpha == 1.0 && cut < 0.1;
+            // Not where a system's linearization went stale at the new
+            // iterate (the column lists: a chord step would never re-record).
+            chord_next = settings.chord && alpha == 1.0 && cut < 0.1 && self.systems.iter().all(|s| s.chord_ok());
             if chord_next {
                 g.clone_from(&g_try);
             }

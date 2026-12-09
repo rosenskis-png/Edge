@@ -28,7 +28,7 @@ Read the result by what the change was meant to do:
 - **Rare branches that 0.2 s doesn't reach**, such as tile boundaries far from the start or deep Newton retries. The reference tier's longer runs reach them.
 
 ## Reference: convergence and the gates
-The defaults are fast because they have converged: 0.5 mm cells against 0.25 and 0.125 mm, h = 2 ms against 1 and 0.5 ms, `sil-lines` against `all`, Newton tolerance 10⁻⁶ against 10⁻¹² (0008, 0010, constants). These are convergent, not bit-identical. A physics change can move them, so the reference tier reruns them.
+The defaults are fast because they have converged: 0.5 mm cells against 0.25 and 0.125 mm, h = 2 ms against 1 and 0.5 ms, `sil-lines` against `all`, Newton tolerance 10⁻⁷ (with gated chord) against 10⁻⁸ and 10⁻¹² (0008, 0010, constants). These are convergent, not bit-identical. A physics change can move them, so the reference tier reruns them.
 
 `bench/reference.sh` runs:
 - native/WASM identity over 1000 steps on both contacts;

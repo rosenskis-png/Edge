@@ -446,6 +446,9 @@ struct Pass {
     /// The last step's lists, cleared: their allocations, for the next
     /// recording.
     spare: Option<Frozen>,
+    /// The last f64 pass used lists recorded more than FREEZE_MOVE away
+    /// ([`ForceSystem::chord_ok`]).
+    far: bool,
 }
 
 /// The columns a full f64 pass found under each lower triangle, within
@@ -1508,6 +1511,7 @@ impl ColumnContact {
         if !same || stale {
             match pass.frozen.take() {
                 Some(fr) if !stale => {
+                    pass.far = !has_d && moved(&fr) > freeze_move();
                     self.frozen_pass(e, snow, &vv, &fr, pass);
                     crate::stats::count(crate::stats::N_FROZEN, 1);
                     crate::stats::count(crate::stats::N_FROZEN_COLS, (fr.cols.len() + fr.special.len()) as u64);
@@ -1517,6 +1521,7 @@ impl ColumnContact {
                     // Record anew, into the stale lists' allocations.
                     let mut fr = old.or_else(|| pass.spare.take()).unwrap_or_default();
                     fr.clear();
+                    pass.far = false;
                     self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr));
                     crate::stats::count(crate::stats::N_RECORD, 1);
                     crate::stats::count(crate::stats::N_RECORD_COLS, pass.ncols as u64);
@@ -1527,6 +1532,7 @@ impl ColumnContact {
                     pass.frozen = Some(fr);
                 }
                 _ => {
+                    pass.far = false;
                     self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, None);
                     crate::stats::count(crate::stats::N_PLAIN, 1);
                 }
@@ -1891,6 +1897,9 @@ impl super::contact::ContactView for ColumnContact {
 impl ForceSystem for ColumnContact {
     fn name(&self) -> &str {
         &self.name
+    }
+    fn chord_ok(&self) -> bool {
+        self.passes.iter().all(|p| !p.lock().expect("pass cache").far)
     }
     fn term_count(&self) -> usize {
         self.elems.len()
