@@ -15,3 +15,4 @@ pub mod system;
 pub mod stats;
 pub mod world;
 mod pool;
+mod scratch;

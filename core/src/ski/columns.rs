@@ -70,7 +70,8 @@ use crate::body::{BodyId, BodyState, Wrench};
 use crate::math::{Real, Vec3};
 use crate::snow::{Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
-use crate::snow::columns::{FixedMap, Patch, hull, hull_cells, invert_bilinear};
+use crate::scratch::Buf;
+use crate::snow::columns::{FixedMap, Patch, hull, hull_cells, hull_into, invert_bilinear};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,12 +211,21 @@ fn swept_depth<T: Real>(start: &[Option<Vec<Vec3>>], nv: usize, verts: &[Vec3<T>
 /// of its own such points, so the faces' columns read in contact lie in
 /// the hull of these.
 fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    wet_points_into(vv, nv, terrain, &mut out);
+    out
+}
+
+/// [`wet_points`] into `out` (cleared first).
+fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: &mut Vec<[f64; 2]>) {
+    out.clear();
     let affine = matches!(terrain, crate::snow::Terrain::Slope { waves, .. } if waves.is_empty());
     if !affine {
-        return vv.iter().map(|q| [q.x, q.y]).collect();
+        out.extend(vv.iter().map(|q| [q.x, q.y]));
+        return;
     }
-    let dz: Vec<f64> = vv.iter().map(|q| terrain.height(q.x, q.y) - q.z).collect();
-    let mut out = Vec::new();
+    let mut dz = Buf::<f64>::take();
+    dz.extend(vv.iter().map(|q| terrain.height(q.x, q.y) - q.z));
     for r in 0..vv.len() / nv {
         for k in 0..nv {
             let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
@@ -231,7 +241,6 @@ fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f6
             }
         }
     }
-    out
 }
 
 /// The plane z = a + b·x + c·y of lower triangle `t3` at vertices `vv`
@@ -359,6 +368,8 @@ struct Sweep {
     /// region, for the memory ([`Columns::sweep`]); the candidates keep
     /// their own swept depth.
     patches: Vec<Patch>,
+    /// Scratch of [`ColumnContact::scan_into`], kept for its allocation.
+    map: FixedMap<(i64, i64), Cand>,
 }
 
 impl Sweep {
@@ -753,10 +764,24 @@ impl ColumnContact {
     /// commit and the poses `a`, `b`, each with its deepest swept sinkage
     /// and where on the sweep that was, and the plan boxes of the sweeps.
     fn scan(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>) -> Sweep {
+        let mut sw = Sweep::default();
+        self.scan_into(e, snow, a, b, &mut sw);
+        sw
+    }
+    /// [`ColumnContact::scan`] into `sw`, reusing its allocations.
+    fn scan_into(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>, sw: &mut Sweep) {
         let el = &self.elems[e];
-        let mut cands: FixedMap<(i64, i64), Cand> = FixedMap::default();
+        let mut cands = std::mem::take(&mut sw.map);
+        cands.clear();
+        sw.row0 = 0;
+        sw.rows.clear();
+        sw.runs.clear();
+        sw.cands.clear();
+        sw.bounds = [0; 4];
+        sw.patches.clear();
         if !self.settings.step_sweep || !el.rings.clone().all(|ri| self.start[ri].is_some()) {
-            return Sweep::default();
+            sw.map = cands;
+            return;
         }
         let pack = &snow.pack;
         let cols = &snow.columns;
@@ -766,9 +791,9 @@ impl ColumnContact {
         let mut reader = cols.reader_with(&mem);
         let nr = el.rings.len();
         let nv = self.sections[el.rings.start].len();
-        let mut vv = Vec::with_capacity(nr * nv);
-        let mut lower = Vec::with_capacity(nr * nv);
-        let mut outn = Vec::with_capacity(nr * nv);
+        let mut vv = Buf::<Vec3>::take();
+        let mut lower = Buf::<bool>::take();
+        let mut outn = Buf::<Vec3>::take();
         for ri in el.rings.clone() {
             let (p, r) = self.rings[ri].pose(a, b);
             let rv = r.val();
@@ -783,16 +808,18 @@ impl ColumnContact {
         // Where the element's faces lie below the surface at the guess:
         // the columns its contact reads at the end of the step lie within
         // `SWEEP_MARGIN` of it.
-        let shape = hull(wet_points(&vv, nv, &snow.terrain));
+        let (mut wet, mut shape) = (Buf::<[f64; 2]>::take(), Buf::<[f64; 2]>::take());
+        wet_points_into(&vv, nv, &snow.terrain, &mut wet);
+        hull_into(&mut wet, &mut shape);
         let reach = SWEEP_MARGIN;
-        let mut patches = Vec::new();
+        let patches = &mut sw.patches;
         let ri0 = el.rings.start;
         let at0 = |r: usize, k: usize| self.start[ri0 + r].as_ref().unwrap()[k];
         // Outward normals of the two triangles of each quad (j, k), as the
         // f64 pass splits it ([A, B, C], [A, C, D] with A = (j, k),
         // B = (j, k+1), C = (j+1, k+1), D = (j+1, k)), at the guess and at
         // the start.
-        let mut tn = vec![[[Vec3::ZERO; 2]; 2]; (nr - 1) * nv];
+        let mut tn = Buf::filled((nr - 1) * nv, [[Vec3::ZERO; 2]; 2]);
         for j in 0..nr - 1 {
             for k in 0..nv {
                 let k1 = (k + 1) % nv;
@@ -811,7 +838,7 @@ impl ColumnContact {
         // translation only an edge whose two triangles lie on opposite
         // sides of the motion (a silhouette) can be on that bottom.
         let mode = sweep_edges();
-        let mut edges: Vec<SweptEdge> = Vec::new();
+        let mut edges = Buf::<SweptEdge>::take();
         for j in 0..nr {
             for k in 0..nv {
                 let (k1, km) = ((k + 1) % nv, (k + nv - 1) % nv);
@@ -829,8 +856,14 @@ impl ColumnContact {
                 }
             }
         }
-        for &((ja, ka), (jb, kb), adj) in &edges {
-            let tris: Vec<[Vec3; 2]> = adj.iter().flatten().map(|&(q, t)| [tn[q][0][t], tn[q][1][t]]).collect();
+        for &((ja, ka), (jb, kb), adj) in edges.iter() {
+            let mut tri_buf = [[Vec3::ZERO; 2]; 2];
+            let mut nt = 0;
+            for &(q, t) in adj.iter().flatten() {
+                tri_buf[nt] = [tn[q][0][t], tn[q][1][t]];
+                nt += 1;
+            }
+            let tris = &tri_buf[..nt];
             // Only edges of triangles facing down (at the guess or start).
             if mode == SweepEdges::Lines {
                 if !(lower[vi(ja, ka)] || lower[vi(ja, (ka + nv - 1) % nv)]) {
@@ -865,14 +898,16 @@ impl ColumnContact {
             if !within {
                 patches.push(corners.map(|q| [q.x, q.y, q.z]));
             }
-            let under = if within {
-                pts.to_vec()
+            let clipped;
+            let under: &[[f64; 2]] = if within {
+                &pts
             } else if shape.is_empty() {
-                Vec::new()
+                &[]
             } else {
-                clip_convex(hull(pts.to_vec()), &shape, reach)
+                clipped = clip_convex(hull(pts.to_vec()), &shape, reach);
+                &clipped
             };
-            hull_cells(&under, cols.cell(), None, |ii, jj| {
+            hull_cells(under, cols.cell(), None, |ii, jj| {
                 let (x, y) = cols.centre(ii, jj);
                 let Some((s, t)) = invert_bilinear(pts[0], pts[1], pts[2], pts[3], x, y) else { return };
                 let z = (1.0 - s) * (1.0 - t) * a0.z + s * (1.0 - t) * b0.z + (1.0 - s) * t * a1.z + s * t * b1.z;
@@ -888,13 +923,16 @@ impl ColumnContact {
             });
         }
         // Dense by row: runs of consecutive columns.
-        let mut keys: Vec<(i64, i64)> = cands.keys().map(|&(ii, jj)| (jj, ii)).collect();
+        let mut keys = Buf::<(i64, i64)>::take();
+        keys.extend(cands.keys().map(|&(ii, jj)| (jj, ii)));
         keys.sort_unstable();
-        let mut sw = Sweep { patches, ..Sweep::default() };
-        let Some(&(jlo, _)) = keys.first() else { return sw };
+        let Some(&(jlo, _)) = keys.first() else {
+            sw.map = cands;
+            return;
+        };
         let jhi = keys.last().expect("nonempty").0;
         sw.row0 = jlo;
-        sw.rows = vec![(0, 0); (jhi - jlo + 1) as usize];
+        sw.rows.resize((jhi - jlo + 1) as usize, (0, 0));
         sw.bounds = [i64::MAX, i64::MIN, jlo, jhi];
         for (n, &(jj, ii)) in keys.iter().enumerate() {
             let r = (jj - jlo) as usize;
@@ -912,7 +950,7 @@ impl ColumnContact {
             sw.bounds[0] = sw.bounds[0].min(ii);
             sw.bounds[1] = sw.bounds[1].max(ii);
         }
-        sw
+        sw.map = cands;
     }
 
     /// The f64 pass of element `e` at ring poses `pv`, `rvs` and vertices
@@ -1366,9 +1404,9 @@ impl ColumnContact {
         let first_ring = el.rings.start;
         // Ring poses and vertices in f64; over T (`ensure!`) only for the
         // rings of faces with columns in contact.
-        let mut pv = Vec::with_capacity(nr);
-        let mut rvs = Vec::with_capacity(nr);
-        let mut vv: Vec<Vec3> = Vec::with_capacity(nr * nv);
+        let mut pv = Buf::<Vec3>::take();
+        let mut rvs = Buf::<crate::math::Mat3>::take();
+        let mut vv = Buf::<Vec3>::take();
         let rel = Station::rel_log(&av, &bv);
         for ri in el.rings.clone() {
             let (p, r) = self.rings[ri].pose_rel(&av, &bv, rel);
@@ -1378,11 +1416,13 @@ impl ColumnContact {
             pv.push(p);
             rvs.push(r);
         }
-        let mut verts: Vec<Vec3<T>> = vv.iter().map(|&q| Vec3::cst(q)).collect();
-        let mut ps: Vec<Vec3<T>> = pv.iter().map(|&q| Vec3::cst(q)).collect();
-        let mut have = vec![false; nr];
+        let mut verts = Buf::<Vec3<T>>::take();
+        verts.extend(vv.iter().map(|&q| Vec3::cst(q)));
+        let mut ps = Buf::<Vec3<T>>::take();
+        ps.extend(pv.iter().map(|&q| Vec3::cst(q)));
+        let mut have = Buf::filled(nr, false);
         let vi = |r: usize, k: usize| r * nv + k;
-        let mut fv: Vec<Vec3<T>> = vec![Vec3::zero(); nr * nv];
+        let mut fv = Buf::filled(nr * nv, Vec3::<T>::zero());
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         // Lower creases per strip (both faces facing down), f64, and over T
         // on demand; ρ the filter width.
@@ -1393,10 +1433,9 @@ impl ColumnContact {
             let n = self.sections[first_ring + j].normals[k];
             rvs[j].m[2][1] * n[0] + rvs[j].m[2][2] * n[1] < 0.0
         };
-        let creases: Vec<Vec<(usize, [f64; 5])>> = (0..nr - 1)
-            .map(|j| if rho > 0.0 { (0..nv).filter(|&k| lowerf(j, (k + nv - 1) % nv) && lowerf(j, k)).map(|k| (k, crease_geom(&vv, nv, j, k))).collect() } else { Vec::new() })
-            .collect();
-        let mut creases_t: Vec<Option<Vec<[T; 5]>>> = vec![None; nr - 1];
+        let mut creases = Buf::<Vec<(usize, [f64; 5])>>::take();
+        creases.extend((0..nr - 1).map(|j| if rho > 0.0 { (0..nv).filter(|&k| lowerf(j, (k + nv - 1) % nv) && lowerf(j, k)).map(|k| (k, crease_geom(&vv, nv, j, k))).collect() } else { Vec::new() }));
+        let mut creases_t = Buf::<Option<Vec<[T; 5]>>>::filled(nr - 1, None);
         // The filter's lift at crease k* of strip js, from the strip's
         // creases at their offsets from it (the swept depth is the crease's
         // own, so a swept column sees it rounded as the trial surface is).
@@ -1442,7 +1481,7 @@ impl ColumnContact {
         // iteration sees one function. Only a Jacobian evaluation records
         // anew, when the pose has moved more than FREEZE_MOVE.
         let has_d = std::mem::size_of::<T>() != std::mem::size_of::<f64>();
-        let moved = |f: &Frozen| f.vv.iter().zip(&vv).fold(0.0f64, |m, (a, b)| m.max((a.x - b.x).abs()).max((a.y - b.y).abs()).max((a.z - b.z).abs()));
+        let moved = |f: &Frozen| f.vv.iter().zip(vv.iter()).fold(0.0f64, |m, (a, b)| m.max((a.x - b.x).abs()).max((a.y - b.y).abs()).max((a.z - b.z).abs()));
         let stale = has_d && pass.frozen.as_ref().is_some_and(|f| moved(f) > freeze_move());
         if !same || stale {
             match pass.frozen.take() {
@@ -1708,13 +1747,17 @@ impl ColumnContact {
         }
         // To the nodes.
         let mut out = [Wrench::<T>::zero(), Wrench::<T>::zero()];
-        let mut ring_force = Vec::with_capacity(nr);
-        let mut ring_moment = Vec::with_capacity(nr);
+        // Per-ring wrenches for the commit's reports and the diagnostics;
+        // a Newton term (cached pass, nothing collected) discards them.
+        let rings_out = cache.is_none() || collect.is_some();
+        let (mut ring_force, mut ring_moment) = if rings_out { (Vec::with_capacity(nr), Vec::with_capacity(nr)) } else { (Vec::new(), Vec::new()) };
         for r in 0..nr {
             let (mut f, mut m) = (Vec3::<T>::zero(), Vec3::<T>::zero());
             if !have[r] {
-                ring_force.push(Vec3::ZERO);
-                ring_moment.push(Vec3::ZERO);
+                if rings_out {
+                    ring_force.push(Vec3::ZERO);
+                    ring_moment.push(Vec3::ZERO);
+                }
                 continue;
             }
             for k in 0..nv {
@@ -1725,8 +1768,10 @@ impl ColumnContact {
                 f += fk;
                 m += (verts[vi(r, k)] - ps[r]).cross(fk);
             }
-            ring_force.push(f.val());
-            ring_moment.push(m.val());
+            if rings_out {
+                ring_force.push(f.val());
+                ring_moment.push(m.val());
+            }
             force += f;
             if f.val() == Vec3::ZERO && m.val() == Vec3::ZERO {
                 continue;
@@ -1833,9 +1878,13 @@ impl ForceSystem for ColumnContact {
         TermBodies::two(self.nodes[n], self.nodes[n + 1])
     }
     fn begin_step(&mut self, ctx: &EvalCtx, guess: &[BodyState<f64>]) {
+        // Each element refills its last sweep, keeping the allocations.
+        let old: Vec<Mutex<Sweep>> = std::mem::take(&mut self.sweeps).into_iter().map(Mutex::new).collect();
         self.sweeps = crate::world::par_map(self.elems.len(), |e| {
             let (a, b) = self.elem_states(e, guess);
-            self.scan(e, ctx.snow, &a, &b)
+            let mut sw = old.get(e).map(|m| std::mem::take(&mut *m.lock().expect("sweep"))).unwrap_or_default();
+            self.scan_into(e, ctx.snow, &a, &b, &mut sw);
+            sw
         });
         for p in self.passes.iter_mut() {
             let p = p.get_mut().expect("pass cache");

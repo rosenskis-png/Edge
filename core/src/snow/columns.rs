@@ -468,13 +468,22 @@ pub fn invert_bilinear(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], x: f6
 /// Convex hull, counter-clockwise, without collinear points (Andrew's
 /// monotone chain).
 pub fn hull(mut p: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let mut h = Vec::new();
+    hull_into(&mut p, &mut h);
+    h
+}
+
+/// [`hull`] of `p` (sorted and deduplicated in place) into `h`.
+pub fn hull_into(p: &mut Vec<[f64; 2]>, h: &mut Vec<[f64; 2]>) {
+    h.clear();
     p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     p.dedup();
     if p.len() < 3 {
-        return p;
+        h.extend_from_slice(p);
+        return;
     }
     let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-    let mut h: Vec<[f64; 2]> = Vec::with_capacity(2 * p.len());
+    h.reserve(2 * p.len());
     for pass in 0..2 {
         let start = h.len();
         for k in 0..p.len() {
@@ -486,7 +495,6 @@ pub fn hull(mut p: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
         }
         h.pop();
     }
-    h
 }
 
 /// How far `q` lies outside the convex hull `h` (≤ 0 inside). For three or

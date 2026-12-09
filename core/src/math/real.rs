@@ -11,7 +11,8 @@ use core::fmt::Debug;
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 pub trait Real:
-    Copy
+    'static
+    + Copy
     + Debug
     + Add<Output = Self>
     + Sub<Output = Self>
