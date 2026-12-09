@@ -62,7 +62,7 @@
 use super::model::{SkiModel, Station};
 use super::section::Section;
 use crate::body::{BodyId, BodyState, Wrench};
-use crate::math::{Dual, Mat3, Real, Vec3, perturb_rot};
+use crate::math::{Mat3, Real, Vec3};
 use crate::snow::{Breakpoint, GridLine, Part, Snow};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 
@@ -668,34 +668,83 @@ pub(crate) fn station_jacobian(st: &Station, a: &BodyState<f64>, b: &BodyState<f
     station_jacobian_with(st, &JacobianSeeds::new(a, b))
 }
 
-/// The nodes' states seeded with their 12 coordinates (positions, then
-/// world-frame rotation increments, a before b), and their relative
-/// rotation's log over them: what the Jacobians of all stations of an
-/// element share.
+/// What the Jacobians of all stations of an element share: the nodes'
+/// states, their relative rotation's log φ = log(R_aᵀ R_b), and
+/// J_l⁻¹(φ)·R_aᵀ, which maps the nodes' world-frame rotation increments'
+/// difference δθ_b − δθ_a to φ's.
 pub(crate) struct JacobianSeeds {
-    a: BodyState<Dual<12>>,
-    b: BodyState<Dual<12>>,
-    rel: Vec3<Dual<12>>,
+    a: BodyState<f64>,
+    b: BodyState<f64>,
+    phi: Vec3,
+    g: Mat3,
 }
 
 impl JacobianSeeds {
     pub(crate) fn new(a: &BodyState<f64>, b: &BodyState<f64>) -> Self {
-        let var = |k: usize| Dual::<12>::var(0.0, k);
-        let seed = |s: &BodyState<f64>, o: usize| BodyState::<Dual<12>> {
-            x: Vec3::cst(s.x) + Vec3::new(var(o), var(o + 1), var(o + 2)),
-            r: perturb_rot(&s.r, Vec3::new(var(o + 3), var(o + 4), var(o + 5))),
-            v: Vec3::cst(s.v),
-            w: Vec3::cst(s.w),
-        };
-        let (a, b) = (seed(a, 0), seed(b, 6));
-        let rel = Station::rel_log(&a, &b);
-        Self { a, b, rel }
+        let phi = Station::rel_log(a, b);
+        Self { a: *a, b: *b, phi, g: crate::math::rot::jl_inv(phi).mul(&a.r.transpose()) }
     }
 }
 
-/// [`station_jacobian`] from an element's [`JacobianSeeds`].
-pub(crate) fn station_jacobian_with(st: &Station, seeds: &JacobianSeeds) -> [[f64; 12]; 6] {
-    let (p, r) = st.pose_rel(&seeds.a, &seeds.b, seeds.rel);
+/// [`station_jacobian`] from an element's [`JacobianSeeds`], in closed
+/// form. With δ the nodes' increments (positions, then world-frame
+/// rotations, a before b): the interpolated frame R_w = R_a·exp(wφ) turns
+/// by δθ_w = (I − A)·δθ_a + A·δθ_b, A = w·R_a·J_l(wφ)·J_l⁻¹(φ)·R_aᵀ (the
+/// station's frame with it, its rest correction being fixed). Its point,
+/// the Hermite blend of the nodes' points and tangents plus R_w·c_off,
+/// moves by the blend of their increments (δx − [R l]×δθ for a point,
+/// −[t]×δθ for a tangent) less [R_w·c_off]×δθ_w. Agrees with the pose map
+/// differentiated over duals to roundoff (`station_jacobian_dual`).
+pub(crate) fn station_jacobian_with(st: &Station, sd: &JacobianSeeds) -> [[f64; 12]; 6] {
+    use crate::math::rot::{exp_rot, jl, skew};
+    let (ra, rb) = (&sd.a.r, &sd.b.r);
+    let w = st.w;
+    let (w2, w3) = (w * w, w * w * w);
+    let (h00, h10, h01, h11) = (2.0 * w3 - 3.0 * w2 + 1.0, w3 - 2.0 * w2 + w, -2.0 * w3 + 3.0 * w2, w3 - w2);
+    let (ta, tb) = (ra.col(0) * st.arc, rb.col(0) * st.arc);
+    let (qa, qb) = (ra.mul_vec(st.la), rb.mul_vec(st.lb));
+    let psi = sd.phi * w;
+    let rw = ra.mul(&exp_rot(psi));
+    let o = skew(rw.mul_vec(st.c_off));
+    let am = ra.mul(&jl(psi)).mul(&sd.g);
+    let mut ia = Mat3::identity();
+    let mut a_ = am;
+    for i in 0..3 {
+        for k in 0..3 {
+            a_.m[i][k] *= w;
+            ia.m[i][k] -= a_.m[i][k];
+        }
+    }
+    let (oa, ob) = (o.mul(&ia), o.mul(&a_));
+    let (sqa, sta, sqb, stb) = (skew(qa), skew(ta), skew(qb), skew(tb));
+    let mut j = [[0.0; 12]; 6];
+    for i in 0..3 {
+        j[i][i] = h00;
+        j[i][6 + i] = h01;
+        for k in 0..3 {
+            j[i][3 + k] = -h00 * sqa.m[i][k] - h10 * sta.m[i][k] - oa.m[i][k];
+            j[i][9 + k] = -h01 * sqb.m[i][k] - h11 * stb.m[i][k] - ob.m[i][k];
+            j[3 + i][3 + k] = ia.m[i][k];
+            j[3 + i][9 + k] = a_.m[i][k];
+        }
+    }
+    j
+}
+
+/// [`station_jacobian`] by differentiating the pose map over duals (the
+/// reference the closed form is tested against).
+#[cfg(test)]
+pub(crate) fn station_jacobian_dual(st: &Station, a: &BodyState<f64>, b: &BodyState<f64>) -> [[f64; 12]; 6] {
+    use crate::math::{Dual, perturb_rot};
+    let var = |k: usize| Dual::<12>::var(0.0, k);
+    let seed = |s: &BodyState<f64>, o: usize| BodyState::<Dual<12>> {
+        x: Vec3::cst(s.x) + Vec3::new(var(o), var(o + 1), var(o + 2)),
+        r: perturb_rot(&s.r, Vec3::new(var(o + 3), var(o + 4), var(o + 5))),
+        v: Vec3::cst(s.v),
+        w: Vec3::cst(s.w),
+    };
+    let (sa, sb) = (seed(a, 0), seed(b, 6));
+    let (p, r) = st.pose(&sa, &sb);
     let rv = r.val();
     let mut j = [[0.0; 12]; 6];
     for k in 0..12 {
@@ -1321,5 +1370,49 @@ impl ForceSystem for SkiContact {
             (terrain.height(x, y), gx, gy)
         };
         snow.memory.stamp(&parts, &ground, &|d| pack.plastic_raw(d));
+    }
+}
+
+#[cfg(test)]
+mod jacobian_tests {
+    use super::*;
+    use crate::math::rot::exp_rot;
+
+    /// The closed-form station Jacobian against the pose map over duals,
+    /// for bent and twisted elements (relative rotations up to ~0.6 rad,
+    /// and below the series threshold) and stations along them.
+    #[test]
+    fn station_jacobian_closed_form_matches_duals() {
+        let mut worst = 0.0f64;
+        let rots = [Vec3::new(0.3, -0.2, 0.5), Vec3::new(1e-4, 2e-3, -3e-3), Vec3::new(0.0, 0.0, 0.0), Vec3::new(-0.1, 0.05, 0.02)];
+        for (n, rel) in rots.iter().enumerate() {
+            let ra = exp_rot(Vec3::new(0.2, 0.4 - 0.1 * n as f64, -0.7));
+            let rb = ra.mul(&exp_rot(*rel));
+            let a = BodyState { x: Vec3::new(1.0, -2.0, 0.3), r: ra, v: Vec3::ZERO, w: Vec3::ZERO };
+            let b = BodyState { x: Vec3::new(1.06, -1.98, 0.31), r: rb, v: Vec3::ZERO, w: Vec3::ZERO };
+            let sd = JacobianSeeds::new(&a, &b);
+            for &w in &[0.0, 0.13, 0.5, 0.91, 1.0] {
+                let st = Station {
+                    s: 0.0,
+                    tributary: 0.01,
+                    node: 0,
+                    w,
+                    la: Vec3::new(0.002, 0.0, -0.004),
+                    lb: Vec3::new(-0.001, 0.0, -0.003),
+                    arc: 0.061,
+                    c_off: Vec3::new(0.0003, 0.001, -0.006),
+                    c_rot: exp_rot(Vec3::new(0.01, -0.02, 0.005)),
+                    half_width: 0.035,
+                    thickness: 0.012,
+                };
+                let (jc, jd) = (station_jacobian_with(&st, &sd), station_jacobian_dual(&st, &a, &b));
+                for i in 0..6 {
+                    for k in 0..12 {
+                        worst = worst.max((jc[i][k] - jd[i][k]).abs());
+                    }
+                }
+            }
+        }
+        assert!(worst < 1e-12, "closed form vs duals: {worst:e}");
     }
 }

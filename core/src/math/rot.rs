@@ -239,6 +239,29 @@ pub fn exp_rot<T: Real>(r: Vec3<T>) -> Mat3<T> {
     out
 }
 
+/// The left Jacobian of SO(3): exp(φ + δ) = exp([J_l(φ)·δ]×)·exp(φ) +
+/// O(δ²). J_l = I + (1 − cosθ)/θ²·[φ]× + (θ − sinθ)/θ³·[φ]×², by series
+/// for small θ.
+pub fn jl(phi: Vec3) -> Mat3 {
+    let th2 = phi.norm2();
+    let (a, b) = if th2 < 1e-4 {
+        (0.5 - th2 / 24.0 + th2 * th2 / 720.0, 1.0 / 6.0 - th2 / 120.0 + th2 * th2 / 5040.0)
+    } else {
+        let th = th2.sqrt();
+        let s = det::sin(0.5 * th);
+        (2.0 * s * s / th2, (th - det::sin(th)) / (th2 * th))
+    };
+    let k = skew(phi);
+    let k2 = k.mul(&k);
+    let mut out = Mat3::identity();
+    for i in 0..3 {
+        for j in 0..3 {
+            out.m[i][j] += a * k.m[i][j] + b * k2.m[i][j];
+        }
+    }
+    out
+}
+
 /// Inverse of the left Jacobian of SO(3): for φ = log(R),
 /// log(exp([ε]×)·R) = φ + J_l⁻¹(φ)·ε + O(ε²).
 pub fn jl_inv<T: Real>(phi: Vec3<T>) -> Mat3<T> {
