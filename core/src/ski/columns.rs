@@ -552,6 +552,9 @@ pub struct ColumnContact {
     reports: Vec<StationReport>,
     /// Per ring: section vertices (world) and ring point at the last commit.
     start: Vec<Option<Vec<Vec3>>>,
+    /// Per element: its rings' vertex buffers from the commit before the
+    /// last, refilled by the next commit (keeping the allocations).
+    start_spare: Vec<Vec<Vec<Vec3>>>,
     ring_last: Vec<Option<Vec3>>,
     /// Each element's raises at the last commit and the tiles they reach.
     pending: Vec<crate::snow::columns::RaiseList>,
@@ -691,6 +694,7 @@ impl ColumnContact {
             bristles: vec![Bristle::default(); ne],
             reports: vec![StationReport::default(); nr],
             start: vec![None; nr],
+            start_spare: Vec::new(),
             ring_last: vec![None; nr],
             pending: Vec::new(),
             outline: Vec::new(),
@@ -1963,13 +1967,20 @@ impl ForceSystem for ColumnContact {
         // broke the machining bench, 2026-12-09).
         assert!(std::mem::take(&mut self.begun), "ColumnContact::commit without begin_step");
         let pack = ctx.snow.pack.clone();
-        let before = self.ring_last.clone();
-        // The step's own sweeps, so that each element reuses its last
-        // residual's pass when at the same pose.
-        // Each element refills its last raise lists (applied in `imprint`),
-        // keeping the allocations.
+        let nr = self.rings.len();
+        // Each element refills its last raise lists (applied in `imprint`)
+        // and its rings' vertex buffers from two commits ago, keeping the
+        // allocations.
         let old: Vec<Mutex<crate::snow::columns::RaiseList>> = std::mem::take(&mut self.pending).into_iter().map(Mutex::new).collect();
+        let spare: Vec<Mutex<Vec<Vec<Vec3>>>> = std::mem::take(&mut self.start_spare).into_iter().map(Mutex::new).collect();
+        // Everything per element on the pool: its evaluation (each element
+        // reuses its last residual's pass when at the same pose), its ring
+        // poses and section vertices at the accepted state, its rings'
+        // outline points and the region ahead. A ring's outline is across
+        // the chord between its neighbours, so the end rings read one pose
+        // of the neighbouring element.
         let evs = crate::world::par_map(self.elems.len(), |e| {
+            let el = &self.elems[e];
             let (a, b) = self.elem_states(e, states);
             let mut col = Collect::default();
             if let Some(m) = old.get(e) {
@@ -1986,20 +1997,65 @@ impl ForceSystem for ColumnContact {
                     col.tiles.push(k);
                 }
             }
-            // Ring poses and section vertices at the accepted state.
             let rel = Station::rel_log(&a, &b);
-            let (mut poses, mut verts) = (Vec::with_capacity(self.elems[e].rings.len()), Vec::new());
-            for ri in self.elems[e].rings.clone() {
+            let mut verts = spare.get(e).map(|m| std::mem::take(&mut *m.lock().expect("start"))).unwrap_or_default();
+            verts.resize_with(el.rings.len(), Vec::new);
+            let mut poses = Vec::with_capacity(el.rings.len());
+            for (ri, vs) in el.rings.clone().zip(verts.iter_mut()) {
                 let (p, rot) = self.rings[ri].pose_rel(&a, &b, rel);
                 poses.push(p);
-                verts.extend(self.sections[ri].verts.iter().map(|v| p + rot.mul_vec(Vec3::new(0.0, v[0], v[1]))));
+                vs.clear();
+                vs.extend(self.sections[ri].verts.iter().map(|v| p + rot.mul_vec(Vec3::new(0.0, v[0], v[1]))));
             }
-            (ev, col, poses, verts)
+            let pose = |ri: usize| -> Vec3 {
+                if el.rings.contains(&ri) {
+                    return poses[ri - el.rings.start];
+                }
+                // Elements hold consecutive runs of rings.
+                let f = if ri < el.rings.start { e - 1 } else { e + 1 };
+                debug_assert!(self.elems[f].rings.contains(&ri));
+                let (a, b) = self.elem_states(f, states);
+                self.rings[ri].pose_rel(&a, &b, Station::rel_log(&a, &b)).0
+            };
+            let mut outline = Vec::with_capacity(2 * el.rings.len());
+            for (ri, vs) in el.rings.clone().zip(&verts) {
+                // Across the ski in plan: perpendicular to the ring-to-ring chord.
+                let (p0, p1) = (pose(ri.saturating_sub(1)), pose((ri + 1).min(nr - 1)));
+                let (ax, ay) = (p1.x - p0.x, p1.y - p0.y);
+                let key = |q: &Vec3| q.y * ax - q.x * ay;
+                // The first vertex with the least key, and with the greatest.
+                let (mut lo, mut hi) = (vs[0], vs[0]);
+                let (mut klo, mut khi) = (key(&lo), key(&hi));
+                for q in vs.iter() {
+                    let k = key(q);
+                    if k < klo {
+                        (lo, klo) = (*q, k);
+                    }
+                    if k > khi {
+                        (hi, khi) = (*q, k);
+                    }
+                }
+                outline.push([lo.x, lo.y]);
+                outline.push([hi.x, hi.y]);
+            }
+            // Where the element will stand next (its wet points' hull),
+            // from this step's motion.
+            let nv = self.sections[el.rings.start].len();
+            let mut vv = Vec::with_capacity(el.rings.len() * nv);
+            for ((ri, vs), &p) in el.rings.clone().zip(&verts).zip(&poses) {
+                let d = self.ring_last[ri].map_or(Vec3::ZERO, |q| p - q);
+                vv.extend(vs.iter().map(|&q| q + d));
+            }
+            let ahead = (vv.len() == el.rings.len() * nv).then(|| hull(wet_points(&vv, nv, &ctx.snow.terrain)));
+            (ev, col, poses, verts, outline, ahead)
         });
-        let max_sinkage = evs.iter().fold(0.0f64, |m, (_, c, _, _)| m.max(c.max_sinkage));
+        let max_sinkage = evs.iter().fold(0.0f64, |m, (_, c, ..)| m.max(c.max_sinkage));
         let mut raises = Vec::with_capacity(evs.len());
         let mut columns = 0;
-        for (e, (ev, col, poses, verts)) in evs.into_iter().enumerate() {
+        self.outline.clear();
+        self.ahead.clear();
+        self.start_spare.clear();
+        for (e, (ev, col, poses, mut verts, outline, ahead)) in evs.into_iter().enumerate() {
             raises.push((col.raises, col.tiles));
             columns += col.columns;
             let br = &mut self.bristles[e];
@@ -2023,57 +2079,18 @@ impl ForceSystem for ColumnContact {
                 }
             }
             let sliding = br.sliding;
-            let mut vs = verts.as_slice();
-            for (r, ri) in self.elems[e].rings.clone().enumerate() {
+            for ((r, ri), vs) in self.elems[e].rings.clone().enumerate().zip(verts.iter_mut()) {
                 let p = poses[r];
                 let f = ev.ring_force[r];
                 self.reports[ri] = StationReport { load: f.norm(), force: f, friction: ev.friction * (f.norm() / ev.force.norm().max(1e-300)), centroid: p, max_sinkage, sliding };
-                let (mine, rest) = vs.split_at(self.sections[ri].verts.len());
-                vs = rest;
-                let st = self.start[ri].get_or_insert_with(Vec::new);
-                st.clear();
-                st.extend_from_slice(mine);
+                // The new vertices in, the old buffer out to be refilled.
+                let new = std::mem::take(vs);
+                *vs = std::mem::replace(&mut self.start[ri], Some(new)).unwrap_or_default();
                 self.ring_last[ri] = Some(p);
             }
-        }
-        self.outline.clear();
-        // Where each element will stand next (its wet points' hull), from
-        // this step's motion.
-        let ahead = crate::world::par_map(self.elems.len(), |e| {
-            let el = &self.elems[e];
-            let nv = self.sections[el.rings.start].len();
-            let mut vv = Vec::with_capacity(el.rings.len() * nv);
-            for ri in el.rings.clone() {
-                let d = match (self.ring_last[ri], before[ri]) {
-                    (Some(p), Some(q)) => p - q,
-                    _ => Vec3::ZERO,
-                };
-                vv.extend(self.start[ri].iter().flatten().map(|&q| q + d));
-            }
-            (vv.len() == el.rings.len() * nv).then(|| hull(wet_points(&vv, nv, &ctx.snow.terrain)))
-        });
-        self.ahead = ahead.into_iter().flatten().collect();
-        for ri in 0..self.rings.len() {
-            let Some(vs) = &self.start[ri] else { continue };
-            // Across the ski in plan: perpendicular to the ring-to-ring chord.
-            let (p0, p1) = (self.ring_last[ri.saturating_sub(1)], self.ring_last[(ri + 1).min(self.rings.len() - 1)]);
-            let (Some(p0), Some(p1)) = (p0, p1) else { continue };
-            let (ax, ay) = (p1.x - p0.x, p1.y - p0.y);
-            let key = |q: &Vec3| q.y * ax - q.x * ay;
-            // The first vertex with the least key, and with the greatest.
-            let (mut lo, mut hi) = (vs[0], vs[0]);
-            let (mut klo, mut khi) = (key(&lo), key(&hi));
-            for q in vs.iter() {
-                let k = key(q);
-                if k < klo {
-                    (lo, klo) = (*q, k);
-                }
-                if k > khi {
-                    (hi, khi) = (*q, k);
-                }
-            }
-            self.outline.push([lo.x, lo.y]);
-            self.outline.push([hi.x, hi.y]);
+            self.start_spare.push(verts);
+            self.outline.extend(outline);
+            self.ahead.extend(ahead);
         }
         self.pending = raises;
         self.last_columns = columns;
