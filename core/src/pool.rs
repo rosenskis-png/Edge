@@ -4,11 +4,13 @@
 //! the default resolution (measured 2026-12-09: the carve bench at 0.5 mm
 //! cells ran 7.1 / 7.5 / 8.6 ms per step on 1 / 2 / 4 threads). The pool's
 //! workers live for the process, spin briefly between jobs (a step's jobs
-//! come back to back) and then sleep. Indices are claimed one at a time from
-//! a shared counter, so expensive terms (the contact's elements) and cheap
-//! ones (rods, joints) balance. Results do not depend on which thread ran an
-//! index: each index's output is its own, and the caller combines them in
-//! index order.
+//! come back to back) and then sleep; a job wakes them only if one sleeps.
+//! Indices are claimed one at a time from a shared counter, so expensive
+//! terms (the contact's elements) and cheap ones (rods, joints) balance, and
+//! longest first by each index's duration in the last job of the same size,
+//! so that no long index starts last. Results do not depend on which thread
+//! ran an index, or when: each index's output is its own, and the caller
+//! combines them in index order.
 
 use std::cell::UnsafeCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -26,9 +28,16 @@ const SPIN: Duration = Duration::from_micros(200);
 struct Job {
     task: *const (dyn Fn(usize) + Sync),
     n: usize,
+    /// The claim order (n indices) and the per-index durations to record,
+    /// both owned by `Shared` and unchanged during the job.
+    order: *const usize,
+    cost: *const AtomicU64,
 }
 // SAFETY: the task is Sync, and the pointer outlives every use (see Job).
 unsafe impl Send for Job {}
+
+/// A claim order and per-index durations (ns) for one job size.
+type ClaimTable = (Vec<usize>, Vec<AtomicU64>);
 
 struct Shared {
     job: Mutex<Option<Job>>,
@@ -36,8 +45,13 @@ struct Shared {
     next: AtomicUsize,
     pending: AtomicUsize,
     panicked: AtomicBool,
+    /// Workers asleep (or about to sleep) on `wake`.
+    sleepers: AtomicUsize,
     sleep: Mutex<()>,
     wake: Condvar,
+    /// Per job size n: the order indices are claimed in (a permutation of
+    /// 0..n) and each index's last measured duration (ns).
+    tables: Mutex<std::collections::HashMap<usize, ClaimTable>>,
 }
 
 pub(crate) struct Pool {
@@ -67,8 +81,10 @@ impl Pool {
                 next: AtomicUsize::new(0),
                 pending: AtomicUsize::new(0),
                 panicked: AtomicBool::new(false),
+                sleepers: AtomicUsize::new(0),
                 sleep: Mutex::new(()),
                 wake: Condvar::new(),
+                tables: Mutex::new(std::collections::HashMap::new()),
             }));
             let workers = threads.saturating_sub(1);
             for w in 0..workers {
@@ -82,21 +98,31 @@ impl Pool {
     /// returns when all have finished.
     pub(crate) fn run(&self, n: usize, task: &(dyn Fn(usize) + Sync)) {
         let _one_job = self.run.lock().expect("pool");
+        let t_run = Instant::now();
         let s = self.shared;
         // SAFETY: the lifetime is erased for the workers; `run` does not
         // return until every worker has finished with the job.
         let task: *const (dyn Fn(usize) + Sync) = unsafe { std::mem::transmute::<&(dyn Fn(usize) + Sync), &'static (dyn Fn(usize) + Sync)>(task) };
-        *s.job.lock().expect("pool") = Some(Job { task, n });
+        // Longest first (by each index's last duration, kept per job
+        // size): a long index claimed last would leave the others idle.
+        let mut tables = s.tables.lock().expect("pool");
+        let (order, cost) = tables.entry(n).or_insert_with(|| ((0..n).collect(), (0..n).map(|_| AtomicU64::new(0)).collect()));
+        order.sort_by_key(|&i| std::cmp::Reverse(cost[i].load(Ordering::Relaxed)));
+        let job = Job { task, n, order: order.as_ptr(), cost: cost.as_ptr() };
+        *s.job.lock().expect("pool") = Some(job);
         s.next.store(0, Ordering::Relaxed);
         s.panicked.store(false, Ordering::Relaxed);
         s.pending.store(self.workers, Ordering::Relaxed);
-        s.epoch.fetch_add(1, Ordering::Release);
-        {
+        s.epoch.fetch_add(1, Ordering::SeqCst);
+        // A worker counts itself a sleeper before its last look at the
+        // epoch (both SeqCst), so one that missed the new epoch is seen
+        // here and woken.
+        if s.sleepers.load(Ordering::SeqCst) > 0 {
             let _g = s.sleep.lock().expect("pool");
             s.wake.notify_all();
         }
         WORKER.with(|w| w.set(true));
-        claim(s, Job { task, n });
+        claim(s, job);
         WORKER.with(|w| w.set(false));
         let mut spins = 0u32;
         while s.pending.load(Ordering::Acquire) != 0 {
@@ -108,6 +134,7 @@ impl Pool {
             }
         }
         *s.job.lock().expect("pool") = None;
+        crate::stats::pool_run(t_run.elapsed().as_nanos() as u64);
         if s.panicked.load(Ordering::Relaxed) {
             panic!("a pool task panicked");
         }
@@ -117,15 +144,19 @@ impl Pool {
 /// Claims and runs indices of `job` until none are left.
 fn claim(s: &Shared, job: Job) {
     loop {
-        let i = s.next.fetch_add(1, Ordering::Relaxed);
-        if i >= job.n {
+        let k = s.next.fetch_add(1, Ordering::Relaxed);
+        if k >= job.n {
             break;
         }
-        // SAFETY: see Job.
-        let task = unsafe { &*job.task };
+        // SAFETY: see Job; `order` and `cost` hold n entries for the job.
+        let (task, i) = unsafe { (&*job.task, *job.order.add(k)) };
+        let t0 = Instant::now();
         if catch_unwind(AssertUnwindSafe(|| task(i))).is_err() {
             s.panicked.store(true, Ordering::Relaxed);
         }
+        let ns = t0.elapsed().as_nanos() as u64;
+        crate::stats::pool_task(ns);
+        unsafe { &*job.cost.add(i) }.store(ns, Ordering::Relaxed);
     }
 }
 
@@ -140,9 +171,11 @@ fn worker(s: &'static Shared) {
             k += 1;
             if k.is_multiple_of(64) && start.elapsed() > SPIN {
                 let mut g = s.sleep.lock().expect("pool");
-                while s.epoch.load(Ordering::Acquire) == seen {
+                s.sleepers.fetch_add(1, Ordering::SeqCst);
+                while s.epoch.load(Ordering::SeqCst) == seen {
                     g = s.wake.wait(g).expect("pool");
                 }
+                s.sleepers.fetch_sub(1, Ordering::SeqCst);
                 break;
             }
             std::hint::spin_loop();

@@ -104,6 +104,15 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 
 The reference tier agrees with the recorded values on every gate (identity native = WASM; carve 8 m/s across cells and steps; carve 40 m/s 26.7 m; speed 14 m/s 37.3 m; skid 45 m/s drag 0.391, side 0.587; Tada; rig skid). Hold drift 1.137 mm from 1.5 to 3 s (was 1.146 frozen-only, 1.328 before: the old figure was not converged at 10⁻⁶, constants).
 
+**Serial work off the critical path (2026-12-09 c).** On 4 threads a third of the step was serial, mostly the imprint (raises, `forget`, `settle`: 0.47 / 1.19 / 1.0 ms per step in the 15 m/s carve, the 45 m/s carve and the 45° skid). On a desktop with more cores the serial part is what remains, so it was cut first. Results bit-identical (golden at 1 and 4 threads, native = WASM):
+- A raise at or below the column's memory is a no-op (the memory keeps the max), so the commit drops it, in parallel: 8 500 → 4 600 raises per step in the carve. The rest are applied per element in parallel. A cell's δ_p is stored as the bits of a non-negative double, which order as its value, so a raise is an atomic integer max; tiles are made first and their cells allocated by the thread that first writes them.
+- `settle` keeps a list of tiles with pending patches instead of scanning every tile, rejects by bounds before the separating-axis test (with each region's edge normals computed once), and writes tiles in parallel. Which patches it writes does not change a result: a pending patch reads the same through the `Reader`.
+- The next step's regions (each element's wet hull) are computed in parallel in the commit.
+- `forget` decides each tile from unit edge normals (a multiply-add per edge) and calls the exact `outside` only within rounding of the reach.
+- The pool wakes workers only if one sleeps (the wake was a futex call on every job), and claims indices longest first by their last duration, so a contact element does not start last.
+
+Imprint per step (4 threads): 0.18 / 0.27 / 0.50 ms. Interleaved runs (best of 3, ms per step): 15 m/s carve 2.33 → 2.09, 45 m/s carve 3.66 → 2.66, 45° skid 4.39 → 4.14. Single-threaded cost is unchanged in the carve: the work moved, it did not shrink. Phase times and the serial/pool split print with `POOLSTAT=1` (`edge_core::stats`). Building for x86-64-v3 (AVX2) gives identical results and no speedup: the dual-number code is bound by moving its 104-byte numbers, not by arithmetic width.
+
 **Chord iterations** (`NewtonSettings::chord`: reuse the factored Jacobian after a full step that cut the residual more than 10×; converge on a chord step only if it cut the residual below 0.25 of the last) save 12–15 % and are off by default.
 
 ## Results

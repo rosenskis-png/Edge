@@ -21,6 +21,8 @@
 //! FILTER (crease filter, cells), FDEPTH, DY (µm lateral offset of the
 //! rig against the grid). TRACE=i prints the Newton trace of
 //! steps i ± 2; RETRYLOG=1 the first failed solves. LIST=1 prints names only.
+//! POOLSTAT=1 prints per-step phase times and the serial / pool split
+//! (`edge_core::stats`).
 use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
@@ -213,6 +215,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         c.world.retry_log = Some(Vec::new());
     }
     let n = (t_run / h).round() as usize;
+    let stats0 = edge_core::stats::snapshot();
     let per_frame = ((1.0 / 60.0) / h).round() as usize;
     let start = c.world.bodies[c.carriage].x;
     let heading = |c: &Corner| {
@@ -293,6 +296,16 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         }
     }
     out.sim = out.steps as f64 * h;
+    if std::env::var("POOLSTAT").is_ok() {
+        // Per step (ms): each phase, and how much of the wall time ran on
+        // the pool (task time over pool time: the parallelism achieved).
+        let d = edge_core::stats::snapshot().since(&stats0);
+        let (st, ms) = (out.steps.max(1) as f64, |ns: u64| ns as f64 * 1e-6);
+        let wall = out.wall * 1e3 / st;
+        let ph: Vec<String> = edge_core::stats::PHASES.iter().zip(d.phase_ns).map(|(n, t)| format!("{n} {:.3}", ms(t) / st)).collect();
+        eprintln!("PHASES {}: {}", sc.name, ph.join(", "));
+        eprintln!("POOL {}: wall {wall:.3}, in pool {:.3}, serial {:.3}, task sum {:.3}, jobs {:.1}", sc.name, ms(d.pool_run_ns) / st, wall - ms(d.pool_run_ns) / st, ms(d.pool_task_ns) / st, d.pool_runs as f64 / st);
+    }
     if let Some(log) = c.world.retry_log.take() {
         for l in log.iter().take(3) {
             println!("  retry: {l}");

@@ -12,5 +12,6 @@ pub mod ski;
 pub mod snow;
 pub mod solver;
 pub mod system;
+pub mod stats;
 pub mod world;
 mod pool;

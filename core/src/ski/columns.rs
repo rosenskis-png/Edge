@@ -110,6 +110,8 @@ struct Elem {
 #[derive(Default)]
 struct Collect {
     raises: Vec<(i64, i64, f64)>,
+    /// The tiles `raises` reach (runs of one tile listed once).
+    tiles: Vec<(i64, i64)>,
     max_sinkage: f64,
     columns: usize,
     /// Snow force by section face (diagnostics).
@@ -410,8 +412,8 @@ struct Pass {
     tris: Vec<TriRec>,
     swept: Vec<SweptCol>,
     rel: Vec<usize>,
-    /// Plain columns in contact and their sinkage δ.
-    raises: Vec<(i64, i64, f64)>,
+    /// Plain columns in contact, their sinkage δ and memory δ_p.
+    raises: Vec<(i64, i64, f64, f64)>,
     ncols: usize,
     max_sink: f64,
     /// This step's column lists, recorded by the last full pass.
@@ -503,7 +505,8 @@ pub struct ColumnContact {
     /// Per ring: section vertices (world) and ring point at the last commit.
     start: Vec<Option<Vec<Vec3>>>,
     ring_last: Vec<Option<Vec3>>,
-    pending: Vec<(i64, i64, f64)>,
+    /// Each element's raises at the last commit and the tiles they reach.
+    pending: Vec<crate::snow::columns::RaiseList>,
     /// Plan outline at the last commit: each ring's two widest points.
     outline: Vec<[f64; 2]>,
     /// Per element: where its faces lie below the surface ([`wet_points`]),
@@ -1108,7 +1111,7 @@ impl ColumnContact {
                                 // evaluation. Kept as a raise for the memory.
                                 let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, x, y, zg);
                                 if bt > dv && law.reload_zero(dv, bt) {
-                                    out.raises.push((ii, jj, bt));
+                                    out.raises.push((ii, jj, bt, m));
                                     out.ncols += 1;
                                     out.max_sink = out.max_sink.max(dv);
                                     continue;
@@ -1127,7 +1130,7 @@ impl ColumnContact {
                                 let (chi, dchi) = law.crush_weight(dv, m, ds);
                                 mc.add(chi * p, chi * kp + dchi * p, xr, yr);
                             }
-                            out.raises.push((ii, jj, dv));
+                            out.raises.push((ii, jj, dv, m));
                             out.ncols += 1;
                             out.max_sink = out.max_sink.max(dv);
                         }
@@ -1211,7 +1214,7 @@ impl ColumnContact {
                     let (chi, dchi) = law.crush_weight(dv, m, ds);
                     mc.add(chi * p, chi * kp + dchi * p, xr, yr);
                 }
-                out.raises.push((ii, jj, dv));
+                out.raises.push((ii, jj, dv, m));
                 out.ncols += 1;
                 out.max_sink = out.max_sink.max(dv);
             }
@@ -1221,7 +1224,7 @@ impl ColumnContact {
                 if let (Some(cd), false, false, true) = (&w.cand, w.near, all_dual, half == 0.0) {
                     let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, w.x, w.y, w.zg);
                     if bt > dv && law.reload_zero(dv, bt) {
-                        out.raises.push((w.ii, w.jj, bt));
+                        out.raises.push((w.ii, w.jj, bt, w.m));
                         out.ncols += 1;
                         out.max_sink = out.max_sink.max(dv);
                         continue;
@@ -1398,7 +1401,9 @@ impl ColumnContact {
         let mut ncols = *pncols;
         let mut max_sink = *pmax;
         if let Some(col) = collect.as_deref_mut() {
-            col.raises.extend(praises.iter().map(|&(ii, jj, dv)| (ii, jj, plastic(pack, dv))));
+            // A column reloaded within its memory keeps it (the memory
+            // holds the max): only those pushed past it are raised.
+            col.raises.extend(praises.iter().map(|&(ii, jj, dv, m)| (ii, jj, plastic(pack, dv), m)).filter(|r| r.2 > r.3).map(|(ii, jj, v, _)| (ii, jj, v)));
         }
         for rec in tris.iter() {
             let TriRec { j, k, t3, o: [o_x, o_y], crush, mo, mc, .. } = *rec;
@@ -1510,7 +1515,10 @@ impl ColumnContact {
                         }
                     }
                     if let Some(col) = collect.as_deref_mut() {
-                        col.raises.push((ii, jj, plastic(pack, delta.val())));
+                        let v = plastic(pack, delta.val());
+                        if v > m {
+                            col.raises.push((ii, jj, v));
+                        }
                     }
                     pr
                 };
@@ -1719,13 +1727,20 @@ impl ForceSystem for ColumnContact {
             let (a, b) = self.elem_states(e, states);
             let mut col = Collect::default();
             let ev = self.eval(e, ctx.snow, &a, &b, ctx.h, &self.sweeps[e], Some(&self.passes[e]), Some(&mut col));
+            // The tiles its raises reach, made before they are applied.
+            for &(i, j, v) in &col.raises {
+                let k = crate::snow::columns::tile_of(i, j);
+                if v > 0.0 && col.tiles.last() != Some(&k) {
+                    col.tiles.push(k);
+                }
+            }
             (ev, col)
         });
         let max_sinkage = evs.iter().fold(0.0f64, |m, (_, c)| m.max(c.max_sinkage));
-        let mut raises = Vec::with_capacity(evs.iter().map(|(_, c)| c.raises.len()).sum());
+        let mut raises = Vec::with_capacity(evs.len());
         let mut columns = 0;
         for (e, (ev, col)) in evs.into_iter().enumerate() {
-            raises.extend(col.raises);
+            raises.push((col.raises, col.tiles));
             columns += col.columns;
             let (a, b) = self.elem_states(e, states);
             let br = &mut self.bristles[e];
@@ -1760,8 +1775,10 @@ impl ForceSystem for ColumnContact {
             }
         }
         self.outline.clear();
-        self.ahead.clear();
-        for el in &self.elems {
+        // Where each element will stand next (its wet points' hull), from
+        // this step's motion.
+        let ahead = crate::world::par_map(self.elems.len(), |e| {
+            let el = &self.elems[e];
             let nv = self.sections[el.rings.start].len();
             let mut vv = Vec::with_capacity(el.rings.len() * nv);
             for ri in el.rings.clone() {
@@ -1771,10 +1788,9 @@ impl ForceSystem for ColumnContact {
                 };
                 vv.extend(self.start[ri].iter().flatten().map(|&q| q + d));
             }
-            if vv.len() == el.rings.len() * nv {
-                self.ahead.push(wet_points(&vv, nv, &ctx.snow.terrain));
-            }
-        }
+            (vv.len() == el.rings.len() * nv).then(|| hull(wet_points(&vv, nv, &ctx.snow.terrain)))
+        });
+        self.ahead = ahead.into_iter().flatten().collect();
         for ri in 0..self.rings.len() {
             let Some(vs) = &self.start[ri] else { continue };
             // Across the ski in plan: perpendicular to the ring-to-ring chord.
@@ -1793,18 +1809,23 @@ impl ForceSystem for ColumnContact {
     }
     fn imprint(&self, _states: &[BodyState<f64>], snow: &mut Snow) {
         let Snow { columns, terrain, pack, .. } = snow;
-        for &(i, j, v) in &self.pending {
-            columns.raise(i, j, v);
-        }
+        use crate::stats::{self, phase};
+        let t0 = crate::stats::mark();
+        columns.raise_lists(&self.pending);
+        phase(stats::RAISE, t0);
         for sw in &self.sweeps {
             for &p in &sw.patches {
                 columns.sweep(p);
             }
         }
         columns.keep(self.t, &self.outline, self.reach);
+        let t0 = crate::stats::mark();
         columns.forget();
+        phase(stats::FORGET, t0);
         let mem = |x: f64, y: f64, z: f64| pack.plastic_after(terrain.height(x, y) - z);
+        let t0 = crate::stats::mark();
         columns.settle(&self.ahead, SWEEP_MARGIN, &mem);
+        phase(stats::SETTLE, t0);
     }
     crate::forward_terms!();
 }

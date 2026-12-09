@@ -31,6 +31,9 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Default column size (m): the grain scale of hard piste snow. A
 /// resolution parameter (results must converge as it is halved), bounded
@@ -66,31 +69,46 @@ type TileMap = FixedMap<(i64, i64), Tile>;
 /// to end).
 pub type Patch = [[f64; 3]; 4];
 
+/// One body's raises (i, j, δ_p) and the tiles they reach (see
+/// [`Columns::raise_lists`]).
+pub type RaiseList = (Vec<(i64, i64, f64)>, Vec<(i64, i64)>);
+
 /// The plastic sinkage a column keeps under a patch, from the column's
 /// centre (x, y) and the patch's height z there.
-pub type PatchMemory<'a> = &'a dyn Fn(f64, f64, f64) -> f64;
+pub type PatchMemory<'a> = &'a (dyn Fn(f64, f64, f64) -> f64 + Sync);
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct Tile {
-    /// δ_p per column; empty while every column is undisturbed.
-    dp: Vec<f64>,
+    /// δ_p per column as its bits (a non-negative double's bits order as
+    /// its value, so a raise is an integer max, safe from several threads);
+    /// unset while every column is undisturbed.
+    dp: OnceLock<Box<[AtomicU64]>>,
     /// Patches over the tile not yet written into `dp`.
     swept: Vec<Patch>,
 }
 
+impl Clone for Tile {
+    fn clone(&self) -> Self {
+        let dp = OnceLock::new();
+        if let Some(d) = self.dp.get() {
+            let _ = dp.set(d.iter().map(|a| AtomicU64::new(a.load(Relaxed))).collect());
+        }
+        Self { dp, swept: self.swept.clone() }
+    }
+}
+
 impl Tile {
     fn at(&self, k: usize) -> f64 {
-        if self.dp.is_empty() { 0.0 } else { self.dp[k] }
+        self.dp.get().map_or(0.0, |d| f64::from_bits(d[k].load(Relaxed)))
     }
-    fn raise(&mut self, k: usize, v: f64) {
-        if v <= 0.0 {
-            return;
-        }
-        if self.dp.is_empty() {
-            self.dp = vec![0.0; (TILE * TILE) as usize];
-        }
-        if v > self.dp[k] {
-            self.dp[k] = v;
+    fn cells(&self) -> &[AtomicU64] {
+        self.dp.get_or_init(|| std::iter::repeat_with(|| AtomicU64::new(0)).take((TILE * TILE) as usize).collect())
+    }
+    /// δ_p ← max(δ_p, v) for column k (a no-op for v ≤ 0), from any
+    /// thread.
+    fn raise(&self, k: usize, v: f64) {
+        if v > 0.0 {
+            self.cells()[k].fetch_max(v.to_bits(), Relaxed);
         }
     }
 }
@@ -103,21 +121,30 @@ pub struct Columns {
     kept: (f64, Vec<[f64; 2]>, f64),
     /// The previous step's (points, largest reach).
     prev: (Vec<[f64; 2]>, f64),
+    /// Tiles that may hold patches not yet written (a superset: forgotten
+    /// tiles are dropped at the next settle).
+    pend: Vec<(i64, i64)>,
 }
 
 fn split(i: i64) -> (i64, usize) {
     (i.div_euclid(TILE), i.rem_euclid(TILE) as usize)
 }
 
+/// The tile holding column (i, j) (for [`Columns::raise_lists`]).
+pub fn tile_of(i: i64, j: i64) -> (i64, i64) {
+    (split(i).0, split(j).0)
+}
+
 impl Columns {
     pub fn new(cell: f64) -> Self {
-        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0) }
+        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0), pend: Vec::new() }
     }
     pub fn cell(&self) -> f64 {
         self.cell
     }
     pub fn clear(&mut self) {
         self.tiles.clear();
+        self.pend.clear();
     }
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
@@ -125,7 +152,7 @@ impl Columns {
     /// Columns that hold a plastic sinkage (patches not yet written
     /// excluded).
     pub fn disturbed(&self) -> usize {
-        self.tiles.values().map(|t| t.dp.iter().filter(|&&v| v > 0.0).count()).sum()
+        self.tiles.values().map(|t| t.dp.get().map_or(0, |d| d.iter().filter(|v| f64::from_bits(v.load(Relaxed)) > 0.0).count())).sum()
     }
     /// Patches recorded and not yet written (one per tile they overlap).
     pub fn unsettled(&self) -> usize {
@@ -162,6 +189,35 @@ impl Columns {
         let ((ti, ii), (tj, jj)) = (split(i), split(j));
         self.tiles.entry((ti, tj)).or_default().raise(jj * TILE as usize + ii, v);
     }
+    /// [`Columns::raise`] for every (i, j, v) of every list, the lists in
+    /// parallel; `tiles` lists the tiles each list raises (any order,
+    /// repeats allowed: [`tile_of`]). Those are made first, then each list
+    /// raises its columns by an atomic max, so the result does not depend
+    /// on the order.
+    pub fn raise_lists(&mut self, lists: &[RaiseList]) {
+        for &k in lists.iter().flat_map(|l| &l.1) {
+            self.tiles.entry(k).or_default();
+        }
+        let tiles = &self.tiles;
+        crate::world::par_map(lists.len(), |l| {
+            let mut cur: Option<((i64, i64), &Tile)> = None;
+            for &(i, j, v) in &lists[l].0 {
+                if v <= 0.0 {
+                    continue;
+                }
+                let ((ti, ii), (tj, jj)) = (split(i), split(j));
+                let tile = match cur {
+                    Some((k, t)) if k == (ti, tj) => t,
+                    _ => {
+                        let t = &tiles[&(ti, tj)];
+                        cur = Some(((ti, tj), t));
+                        t
+                    }
+                };
+                tile.raise(jj * TILE as usize + ii, v);
+            }
+        });
+    }
     /// Record a patch swept this step on every tile its plan bounds reach.
     pub fn sweep(&mut self, p: Patch) {
         let lo = |a: usize| p.iter().fold(f64::INFINITY, |m, q| m.min(q[a]));
@@ -172,61 +228,86 @@ impl Columns {
         }
         for tj in split(j0).0..=split(j1).0 {
             for ti in split(i0).0..=split(i1).0 {
-                self.tiles.entry((ti, tj)).or_default().swept.push(p);
+                let t = self.tiles.entry((ti, tj)).or_default();
+                if t.swept.is_empty() {
+                    self.pend.push((ti, tj));
+                }
+                t.swept.push(p);
             }
         }
     }
     /// Write into its columns each recorded patch that comes within
     /// `margin` of the convex hull of any of `regions` (where bodies will
-    /// stand next). The others stay pending.
+    /// stand next). The others stay pending. Tiles are independent and
+    /// processed in parallel; the result does not depend on the order (a
+    /// write is a max).
     pub fn settle(&mut self, regions: &[Vec<[f64; 2]>], margin: f64, mem: PatchMemory) {
-        if self.tiles.values().all(|t| t.swept.is_empty()) {
+        if self.pend.is_empty() {
             return;
         }
         let (cell, side) = (self.cell, TILE as f64 * self.cell);
         let reach = 0.5 * std::f64::consts::SQRT_2 * side + margin;
-        // Each region's hull and its bounds grown by the reach.
-        let hs: Vec<(Vec<[f64; 2]>, [f64; 4])> = regions
-            .iter()
-            .map(|r| hull(r.clone()))
-            .filter(|h| !h.is_empty())
-            .map(|h| {
-                let b = h.iter().fold([f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], |b, q| [b[0].min(q[0]), b[1].max(q[0]), b[2].min(q[1]), b[3].max(q[1])]);
-                (h, [b[0] - reach, b[1] + reach, b[2] - reach, b[3] + reach])
-            })
-            .collect();
-        for (&(ti, tj), tile) in self.tiles.iter_mut() {
+        // Each region's hull, its bounds grown by the margin, and its edges'
+        // outward normals and offsets.
+        let hs: Vec<Region> = regions.iter().map(|r| hull(r.clone())).filter(|h| !h.is_empty()).map(|h| Region::new(h, margin)).collect();
+        // Tiles that may hold a patch near a region; the rest stay pending.
+        let (mut work, mut rest) = (Vec::new(), Vec::new());
+        for key in std::mem::take(&mut self.pend) {
+            let Some(tile) = self.tiles.get(&key) else { continue };
             if tile.swept.is_empty() {
                 continue;
             }
-            let c = [(ti as f64 + 0.5) * side, (tj as f64 + 0.5) * side];
-            if !hs.iter().any(|(h, b)| c[0] >= b[0] && c[0] <= b[1] && c[1] >= b[2] && c[1] <= b[3] && outside(h, c) <= reach) {
-                continue;
+            let c = [(key.0 as f64 + 0.5) * side, (key.1 as f64 + 0.5) * side];
+            let d = side * 0.5 + margin;
+            if hs.iter().any(|r| c[0] >= r.b[0] - d && c[0] <= r.b[1] + d && c[1] >= r.b[2] - d && c[1] <= r.b[3] + d && outside(&r.h, c) <= reach) {
+                work.push(key);
+            } else {
+                rest.push(key);
             }
+        }
+        let tiles = &self.tiles;
+        // Per tile: write the patches near a region (a raise is safe from
+        // any thread) and list those kept pending.
+        let out = crate::world::par_map(work.len(), |w| {
+            let (ti, tj) = work[w];
+            let tile = &tiles[&(ti, tj)];
             // Over the hull of the patch's corners, which holds its plan
             // (a bilinear patch lies in its corners' hull), grown past
             // round-off, by the reader's own test (`patch_at`), so that a
             // column reads the same before and after.
             let clamp = [ti * TILE, ti * TILE + TILE - 1, tj * TILE, tj * TILE + TILE - 1];
             let mut keep = Vec::new();
-            for p in std::mem::take(&mut tile.swept) {
+            for (n, p) in tile.swept.iter().enumerate() {
                 let corners = p.map(|q| [q[0], q[1]]);
-                // Only a patch that comes within the margin of a region;
-                // the rest stays pending (the reader evaluates it).
-                let ph = hull(corners.to_vec());
-                if !hs.iter().any(|(h, _)| near(&ph, h, margin)) {
-                    keep.push(p);
+                // Only a patch that comes within the margin of a region
+                // (bounds first); the rest stays pending (the reader
+                // evaluates it).
+                let pb = bounds(&corners);
+                let mut ph = None;
+                let close = hs.iter().any(|r| pb[0] <= r.b[1] && pb[1] >= r.b[0] && pb[2] <= r.b[3] && pb[3] >= r.b[2] && r.near(ph.get_or_insert_with(|| Region::new(hull(corners.to_vec()), margin)), margin));
+                if !close {
+                    keep.push(n);
                     continue;
                 }
                 let tol = 1e-6 * cell + corners.iter().fold(0.0_f64, |m, q| m.max(q[0].abs()).max(q[1].abs())) * 1e-12;
                 hull_cells_tol(&corners, cell, Some(clamp), tol, |i, j| {
-                    if let Some(v) = patch_at(&p, (i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell, mem) {
+                    if let Some(v) = patch_at(p, (i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell, mem) {
                         tile.raise(split(j).1 * TILE as usize + split(i).1, v);
                     }
                 });
             }
-            tile.swept = keep;
+            keep
+        });
+        for (key, keep) in work.into_iter().zip(out) {
+            let tile = self.tiles.get_mut(&key).expect("tile");
+            if keep.len() < tile.swept.len() {
+                tile.swept = keep.iter().map(|&n| tile.swept[n]).collect();
+            }
+            if !tile.swept.is_empty() {
+                rest.push(key);
+            }
         }
+        self.pend = rest;
     }
     /// Register a body's plan outline (any points; their hull is kept) and
     /// its reach (m) for the step ending at `t`. The first call at a new `t`
@@ -252,7 +333,8 @@ impl Columns {
         // A tile whose centre is within half its diagonal of the hull may
         // overlap it; `outside` never exceeds the true distance.
         let reach = 0.5 * std::f64::consts::SQRT_2 * side + self.kept.2.max(self.prev.1);
-        self.tiles.retain(|&(ti, tj), _| outside(&h, [(ti as f64 + 0.5) * side, (tj as f64 + 0.5) * side]) <= reach);
+        let near = Near::new(&h, reach);
+        self.tiles.retain(|&(ti, tj), _| near.within([(ti as f64 + 0.5) * side, (tj as f64 + 0.5) * side]));
     }
 }
 
@@ -282,8 +364,9 @@ pub fn hull_cells(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, f: impl 
 /// [`hull_cells`] with the hull grown by `tol` (m) in each axis' span, so
 /// that a centre on its boundary is kept despite round-off.
 pub fn hull_cells_tol(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, tol: f64, mut f: impl FnMut(i64, i64)) {
-    let lo = |a: usize| pts.iter().fold(f64::INFINITY, |m, p| m.min(p[a]));
-    let hi = |a: usize| pts.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p[a]));
+    let b = bounds(pts);
+    let lo = |a: usize| b[2 * a];
+    let hi = |a: usize| b[2 * a + 1];
     let o = if hi(0) - lo(0) <= hi(1) - lo(1) { 0 } else { 1 };
     let w_ = 1 - o;
     let cl = clamp.unwrap_or([i64::MIN, i64::MAX, i64::MIN, i64::MAX]);
@@ -436,6 +519,106 @@ fn near(a: &[[f64; 2]], b: &[[f64; 2]], margin: f64) -> bool {
         }
     }
     true
+}
+
+/// A convex hull with its bounds grown by a margin and, from three
+/// vertices, its edges' unit outward normals and offsets (n·q ≤ offset
+/// inside), for repeated proximity tests.
+struct Region {
+    h: Vec<[f64; 2]>,
+    b: [f64; 4],
+    n: Vec<[f64; 3]>,
+}
+
+impl Region {
+    fn new(h: Vec<[f64; 2]>, margin: f64) -> Self {
+        let b = bounds(&h);
+        let k = h.len();
+        let n = if k >= 3 {
+            (0..k)
+                .filter_map(|i| {
+                    let (a, c) = (h[i], h[(i + 1) % k]);
+                    let (ex, ey) = (c[0] - a[0], c[1] - a[1]);
+                    let l = (ex * ex + ey * ey).sqrt();
+                    (l > 0.0).then(|| {
+                        let (nx, ny) = (ey / l, -ex / l);
+                        [nx, ny, nx * a[0] + ny * a[1]]
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self { b: [b[0] - margin, b[1] + margin, b[2] - margin, b[3] + margin], h, n }
+    }
+    /// [`near`] (the same separating axes), from the normals held.
+    fn near(&self, o: &Region, margin: f64) -> bool {
+        if self.n.is_empty() || o.n.is_empty() {
+            return near(&self.h, &o.h, margin);
+        }
+        // An edge of one hull whose outward side holds all of the other,
+        // farther than the margin, separates them.
+        let apart = |a: &Region, c: &Region| a.n.iter().any(|e| c.h.iter().all(|q| e[0] * q[0] + e[1] * q[1] > e[2] + margin));
+        !apart(self, o) && !apart(o, self)
+    }
+}
+
+/// `outside(h, q) <= reach`, decided from unit edge normals computed once
+/// (a multiply-add per edge), and by [`outside`] itself where the two could
+/// round differently: the same answer, cheaper.
+struct Near<'a> {
+    h: &'a [[f64; 2]],
+    reach: f64,
+    /// Per edge: its start and unit outward normal.
+    edges: Vec<[f64; 4]>,
+    /// Bound on the normals' rounding error per metre of offset.
+    rel: f64,
+}
+
+impl<'a> Near<'a> {
+    fn new(h: &'a [[f64; 2]], reach: f64) -> Self {
+        let n = h.len();
+        let edges = if n >= 3 {
+            (0..n)
+                .map(|k| {
+                    let (a, b) = (h[k], h[(k + 1) % n]);
+                    let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+                    let l = (ex * ex + ey * ey).sqrt();
+                    [a[0], a[1], ey / l, -ex / l]
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self { h, reach, edges, rel: 1e-12 }
+    }
+    fn within(&self, q: [f64; 2]) -> bool {
+        if self.edges.is_empty() {
+            return outside(self.h, q) <= self.reach;
+        }
+        let mut m = f64::NEG_INFINITY;
+        let mut band = 0.0_f64;
+        for e in &self.edges {
+            let (dx, dy) = (q[0] - e[0], q[1] - e[1]);
+            m = m.max(dx * e[2] + dy * e[3]);
+            band = band.max(dx.abs() + dy.abs());
+        }
+        // Each edge's offset here and in `outside` differ by a few
+        // roundings of |dx| + |dy|; well clear of the reach either way.
+        let band = 1e-12 + self.rel * band;
+        if m < self.reach - band {
+            true
+        } else if m > self.reach + band {
+            false
+        } else {
+            outside(self.h, q) <= self.reach
+        }
+    }
+}
+
+/// Plan bounds [x₀, x₁, y₀, y₁] of `pts`.
+fn bounds(pts: &[[f64; 2]]) -> [f64; 4] {
+    pts.iter().fold([f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], |b, q| [b[0].min(q[0]), b[1].max(q[0]), b[2].min(q[1]), b[3].max(q[1])])
 }
 
 fn outside(h: &[[f64; 2]], q: [f64; 2]) -> f64 {

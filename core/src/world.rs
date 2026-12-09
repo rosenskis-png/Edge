@@ -277,6 +277,8 @@ impl World {
     }
 
     fn step_inner(&mut self, topo: &Topology, h: f64) -> Result<StepStats, SolveError> {
+        use crate::stats::{self, phase};
+        let tq = crate::stats::mark();
         let nv = topo.body_of_var.len();
         let bdf2 = topo.body_of_var.iter().all(|&b| self.bodies[b].hist.is_some());
         let gamma = if bdf2 { 2.0 / 3.0 } else { 1.0 };
@@ -308,9 +310,12 @@ impl World {
         }
         let guess = self.states_from_u(topo, &pred, &u, gh);
         let ctx = EvalCtx { t: self.t + h, h, snow: &self.snow };
+        phase(stats::PREDICT, tq);
+        let tq = crate::stats::mark();
         for s in self.systems.iter_mut() {
             s.begin_step(&ctx, &guess);
         }
+        phase(stats::BEGIN, tq);
         let mut mat = topo.matrix.clone();
         let mut g = vec![[0.0; 6]; nv];
         let mut d = vec![[0.0; 6]; nv];
@@ -336,17 +341,22 @@ impl World {
             if chord {
                 r0 = norm_inf(&g);
             } else {
+                let tq = crate::stats::mark();
                 let states = self.states_from_u(topo, &pred, &u, gh);
                 mat.clear();
                 self.residual_and_jacobian(topo, &pred, &u, &states, gh, &ctx, &mut g, Some(&mut mat));
+                phase(stats::RESIDUAL, tq);
                 r0 = norm_inf(&g);
                 if it > 0 && r0 <= settings.tol_residual {
                     stats.residual = r0;
                     converged = true;
                     break;
                 }
+                let tq = crate::stats::mark();
                 raw.clone_from(&mat);
-                mat.factor(&topo.pattern).map_err(|Singular { var }| {
+                let factored = mat.factor(&topo.pattern);
+                phase(stats::FACTOR, tq);
+                factored.map_err(|Singular { var }| {
                     let body = topo.body_of_var[var];
                     SolveError::Singular { body, name: self.bodies[body].name.clone() }
                 })?;
@@ -419,7 +429,9 @@ impl World {
                     }
                 }
             }
+            let tq = crate::stats::mark();
             let alpha = self.line_search(topo, &pred, &u, &d, &g, gh, &ctx, &mut u_try, &mut g_try, &mut stats);
+            phase(stats::LINE, tq);
             core::mem::swap(&mut u, &mut u_try);
             stats.last_correction = correction;
             stats.residual = norm_inf(&g_try);
@@ -483,12 +495,16 @@ impl World {
         self.t += h;
         let states = self.states();
         let ctx = EvalCtx { t: self.t, h, snow: &self.snow };
+        let tq = crate::stats::mark();
         for s in self.systems.iter_mut() {
             s.commit(&ctx, &states);
         }
+        crate::stats::phase(crate::stats::COMMIT, tq);
+        let tq = crate::stats::mark();
         for s in self.systems.iter() {
             s.imprint(&states, &mut self.snow);
         }
+        crate::stats::phase(crate::stats::IMPRINT, tq);
         Ok(stats)
     }
 
