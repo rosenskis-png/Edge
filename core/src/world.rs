@@ -396,7 +396,16 @@ impl World {
         let mut u_try = u.clone();
         let mut g_try = vec![[0.0; 6]; nv];
         let norm2 = |v: &[Vec6]| v.iter().flatten().map(|x| x * x).sum::<f64>().sqrt();
-        let norm_inf = |v: &[Vec6]| v.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+        // Six independent maxima (exact in any order), not one long chain.
+        let norm_inf = |v: &[Vec6]| {
+            let mut m = [0.0f64; 6];
+            for x in v {
+                for k in 0..6 {
+                    m[k] = m[k].max(x[k].abs());
+                }
+            }
+            m.iter().fold(0.0f64, |a, &b| a.max(b))
+        };
         let dot = |a: &[Vec6], b: &[Vec6]| a.iter().zip(b).map(|(x, y)| (0..6).map(|k| x[k] * y[k]).sum::<f64>()).sum::<f64>();
         let (mut raw, mut lm) = (mat.clone(), mat.clone());
         let mut d_lm = vec![[0.0; 6]; nv];

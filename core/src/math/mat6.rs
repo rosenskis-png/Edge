@@ -55,6 +55,21 @@ impl Mat6 {
         }
         r
     }
+    /// [`Self::mul`] without its skip of zero entries: the same result (a
+    /// skipped term only adds a zero to a sum that starts at +0), faster on
+    /// dense blocks.
+    pub fn mul_dense(&self, o: &Self) -> Self {
+        let mut r = Self::ZERO;
+        for i in 0..6 {
+            for k in 0..6 {
+                let a = self.m[i][k];
+                for j in 0..6 {
+                    r.m[i][j] += a * o.m[k][j];
+                }
+            }
+        }
+        r
+    }
     pub fn mul_vec(&self, v: &Vec6) -> Vec6 {
         let mut r = [0.0; 6];
         for i in 0..6 {
@@ -80,7 +95,16 @@ impl Lu6 {
     pub fn factor(a: &Mat6) -> Option<Self> {
         let mut lu = a.m;
         let mut piv = [0, 1, 2, 3, 4, 5];
-        let scale = lu.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+        // The largest |entry|, as six independent column maxima (max is
+        // exact, so the order does not change the result; one 36-long chain
+        // of maxima was a third of this function's time).
+        let mut cm = [0.0f64; 6];
+        for row in &lu {
+            for c in 0..6 {
+                cm[c] = cm[c].max(row[c].abs());
+            }
+        }
+        let scale = cm.iter().fold(0.0f64, |m, &x| m.max(x));
         if scale == 0.0 {
             return None;
         }
@@ -131,17 +155,34 @@ impl Lu6 {
         }
         x
     }
-    /// A⁻¹·B for a block B (column by column).
+    /// A⁻¹·B for a block B: [`Self::solve_vec`] on every column at once,
+    /// row by row (each entry sees the same operations in the same order).
     pub fn solve_mat(&self, b: &Mat6) -> Mat6 {
-        let mut r = Mat6::ZERO;
-        for j in 0..6 {
-            let col = [b.m[0][j], b.m[1][j], b.m[2][j], b.m[3][j], b.m[4][j], b.m[5][j]];
-            let x = self.solve_vec(&col);
-            for i in 0..6 {
-                r.m[i][j] = x[i];
+        let mut x = [[0.0; 6]; 6];
+        for i in 0..6 {
+            x[i] = b.m[self.piv[i]];
+        }
+        for i in 0..6 {
+            for j in 0..i {
+                let (l, xj) = (self.lu[i][j], x[j]);
+                for c in 0..6 {
+                    x[i][c] -= l * xj[c];
+                }
             }
         }
-        r
+        for i in (0..6).rev() {
+            for j in (i + 1)..6 {
+                let (u, xj) = (self.lu[i][j], x[j]);
+                for c in 0..6 {
+                    x[i][c] -= u * xj[c];
+                }
+            }
+            let d = self.lu[i][i];
+            for c in 0..6 {
+                x[i][c] /= d;
+            }
+        }
+        Mat6 { m: x }
     }
 }
 

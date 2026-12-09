@@ -21,6 +21,13 @@ pub struct Pattern {
     /// For each row position: sorted (col position, block index).
     rows: Vec<Vec<(usize, usize)>>,
     nblocks: usize,
+    /// Block indices for [`BlockMatrix::factor`] and [`BlockMatrix::solve`],
+    /// per position k: the diagonal block; (k, j) and (j, k) for each j in
+    /// `upper[k]`; and (i, j) for each pair of them, row-major.
+    diag_idx: Vec<usize>,
+    right: Vec<Vec<usize>>,
+    below: Vec<Vec<usize>>,
+    pairs: Vec<Vec<usize>>,
 }
 
 impl Pattern {
@@ -87,7 +94,14 @@ impl Pattern {
                 nblocks += 1;
             }
         }
-        Self { n, order, pos, upper, rows, nblocks }
+        let mut p = Self { n, order, pos, upper, rows, nblocks, diag_idx: Vec::new(), right: Vec::new(), below: Vec::new(), pairs: Vec::new() };
+        for k in 0..n {
+            p.diag_idx.push(p.idx_pos(k, k));
+            p.right.push(p.upper[k].iter().map(|&j| p.idx_pos(k, j)).collect());
+            p.below.push(p.upper[k].iter().map(|&i| p.idx_pos(i, k)).collect());
+            p.pairs.push(p.upper[k].iter().flat_map(|&i| p.upper[k].iter().map(move |&j| (i, j))).map(|(i, j)| p.idx_pos(i, j)).collect());
+        }
+        p
     }
 
     pub fn n(&self) -> usize {
@@ -151,22 +165,19 @@ impl BlockMatrix {
     /// Factorize in place. Afterwards the matrix holds LU factors.
     pub fn factor(&mut self, p: &Pattern) -> Result<(), Singular> {
         for k in 0..p.n {
-            let dk = self.blocks[p.idx_pos(k, k)];
-            let lu = Lu6::factor(&dk).ok_or(Singular { var: p.order[k] })?;
-            for &j in &p.upper[k] {
-                let ij = p.idx_pos(k, j);
+            let lu = Lu6::factor(&self.blocks[p.diag_idx[k]]).ok_or(Singular { var: p.order[k] })?;
+            for &ij in &p.right[k] {
                 self.blocks[ij] = lu.solve_mat(&self.blocks[ij]);
             }
-            for &i in &p.upper[k] {
-                let lik = self.blocks[p.idx_pos(i, k)];
-                for &j in &p.upper[k] {
-                    let ukj = self.blocks[p.idx_pos(k, j)];
-                    let upd = lik.mul(&ukj);
-                    let ij = p.idx_pos(i, j);
-                    let b = &mut self.blocks[ij];
+            let m = p.upper[k].len();
+            for (a, &ik) in p.below[k].iter().enumerate() {
+                let lik = self.blocks[ik];
+                for (b, &kj) in p.right[k].iter().enumerate() {
+                    let upd = lik.mul_dense(&self.blocks[kj]);
+                    let blk = &mut self.blocks[p.pairs[k][a * m + b]];
                     for r in 0..6 {
                         for c in 0..6 {
-                            b.m[r][c] -= upd.m[r][c];
+                            blk.m[r][c] -= upd.m[r][c];
                         }
                     }
                 }
@@ -184,8 +195,8 @@ impl BlockMatrix {
         let mut z = vec![[0.0; 6]; n];
         for k in 0..n {
             z[k] = self.diag[k].as_ref().expect("factorized").solve_vec(&b[k]);
-            for &i in &p.upper[k] {
-                let lik = &self.blocks[p.idx_pos(i, k)];
+            for (&i, &ik) in p.upper[k].iter().zip(&p.below[k]) {
+                let lik = &self.blocks[ik];
                 let d = lik.mul_vec(&z[k]);
                 for r in 0..6 {
                     b[i][r] -= d[r];
@@ -195,8 +206,8 @@ impl BlockMatrix {
         let mut x = vec![[0.0; 6]; n];
         for k in (0..n).rev() {
             let mut xk = z[k];
-            for &j in &p.upper[k] {
-                let d = self.blocks[p.idx_pos(k, j)].mul_vec(&x[j]);
+            for (&j, &kj) in p.upper[k].iter().zip(&p.right[k]) {
+                let d = self.blocks[kj].mul_vec(&x[j]);
                 for r in 0..6 {
                     xk[r] -= d[r];
                 }
