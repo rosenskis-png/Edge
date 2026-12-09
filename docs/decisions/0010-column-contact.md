@@ -169,6 +169,17 @@ Desktop estimate after these: one ski, worst 0.71 (was 0.91). Two skis: 7 of 41 
 
 The guess also showed a bias. With the constant guess the ice carve's R_path is 27.0 m at `FREEZE_MOVE` 10 µm, 26.2 at 5 and 24.8 at 2. With the default guess it is 25.4 / 24.9 / 25.3, and its grid-offset spread (`DY` 0–333 µm) is 24.6–25.7. So the frozen lists bias a stiff contact when the iterate approaches from far, and the default guess sits at the converged value. After a poor guess (a landing, a sudden input) the bias lasts only the few steps the guess stays poor.
 
+**The serial part is now the largest lever** (2026-12-09 f). In the desktop estimate the main thread's work outside the pool is ≈ 45 % of a fast scenario: on the 45 m/s carve, 0.44 ms of serial work per step against 0.54 ms of scaled parallel work. Each 0.1 ms per step saved lowers the two-ski estimate by ≈ 0.12 at h = 1 ms. (`perfsuite`'s serial share is of the 4-thread wall time, 17–21 %.) Per step on that carve, 4 threads, ms:
+- assembly 0.10;
+- commit 0.09;
+- imprint sweep and keep 0.06;
+- settle 0.05;
+- factor 0.05;
+- line search 0.02;
+- forget 0.01.
+
+The assembly's term outputs (2.6 KB each) were moved twice per Newton iteration into fresh allocations, and the main thread scaled every block and looked up its index. They are now filled in place by the workers (`par_fill`): serial assembly 0.088 → 0.075 ms per step, ice 0.156 → 0.132 (bit-identical). Next candidates: a tile map sharded so that sweep, settle and raises run per shard in parallel; the commit's remaining serial merge; a faster block factorization.
+
 ## Results
 **Fresh snow, static** (`contactcmp`, 6 mm deep):
 - The vertical force agrees with the station contact within 1.6 %.
