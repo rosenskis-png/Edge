@@ -211,6 +211,9 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     {
         let d = c.drive_mut();
         d.c_lat = 0.0;
+        if let Some(c) = env("CN") {
+            d.c_n = c;
+        }
         d.pitch_free = true;
         d.speed = sc.v;
         match sc.mode {

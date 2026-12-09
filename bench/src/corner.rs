@@ -33,6 +33,10 @@ use edge_core::world::{SystemId, World};
 /// `slip` (rad) as well, the yaw spring-damper (`yaw_k`, `yaw_c`) holds the
 /// heading at that slip from the path (the report's sign: the velocity's
 /// angle from the heading), for a steady skid.
+/// Normal damping `c_n` (diagnostic, off while 0): of the carriage's
+/// velocity along `n`, standing in for a skier's legs. Without it the
+/// carriage rings on the snow's elastic reload (≈ 25 Hz, barely damped;
+/// 0010).
 /// Yaw lock (diagnostic, off while `yaw_k` is 0): a spring-damper about
 /// `n` toward heading `yaw_dir` and yaw rate `yaw_rate`, to force a pure
 /// carve and read the yaw moment the snow then fails to supply.
@@ -45,6 +49,7 @@ pub struct Drive {
     pub c_v: f64,
     pub lateral: f64,
     pub c_lat: f64,
+    pub c_n: f64,
     pub k_r: f64,
     pub c_r: f64,
     pub pitch_free: bool,
@@ -93,7 +98,7 @@ impl Drive {
         };
         let v_x = st.v.dot(xh);
         let v_y = st.v.dot(yh);
-        let f = xh * ((T::cst(self.speed) - v_x) * T::cst(self.c_v)) + yh * (T::cst(self.lateral) - v_y * T::cst(self.c_lat));
+        let f = xh * ((T::cst(self.speed) - v_x) * T::cst(self.c_v)) + yh * (T::cst(self.lateral) - v_y * T::cst(self.c_lat)) - n * (st.v.dot(n) * T::cst(self.c_n));
         out[0] = Wrench { f, t: torque };
     }
 
@@ -250,7 +255,7 @@ impl Corner {
         let (ski, contact) = skis.next().expect("a ski");
         let contact = world.add_system(contact.into_system());
         let second = skis.next().map(|(s, c)| (s, world.add_system(c.into_system())));
-        let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
+        let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, c_n: 0.0, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
         world.snow = Snow::new(terrain, spec.pack.clone());
         Self { world, ski, contact, carriage, drive, columns: spec.columns.is_some(), second }
     }
