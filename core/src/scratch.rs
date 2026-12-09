@@ -18,19 +18,38 @@ thread_local! {
     static POOL: RefCell<Vec<Box<dyn Any>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// An empty `Vec<X>` from this thread's pool; back to it on drop.
+/// An empty `Vec<X>` from this thread's pool (or one of a given length,
+/// [`Buf::take_len`]); back to it on drop.
 // Boxed: the pool holds it as `Box<dyn Any>`, without a second box.
 #[allow(clippy::box_collection)]
 pub(crate) struct Buf<X: 'static>(Option<Box<Vec<X>>>);
 
 impl<X: 'static> Buf<X> {
     pub(crate) fn take() -> Self {
+        let mut b = Self::take_any();
+        b.clear();
+        b
+    }
+    /// A buffer from the pool as its last user left it.
+    fn take_any() -> Self {
         let v = POOL.with(|p| {
             let mut p = p.borrow_mut();
             let i = p.iter().rposition(|b| b.is::<Vec<X>>())?;
             p.swap_remove(i).downcast::<Vec<X>>().ok()
         });
         Buf(Some(v.unwrap_or_default()))
+    }
+    /// `n` entries, each as the buffer's last user left it, or `x` past
+    /// its length: for a caller that writes an entry before it reads it,
+    /// so that a large buffer of which a pass touches a part is not filled
+    /// every time.
+    pub(crate) fn take_len(n: usize, x: X) -> Self
+    where
+        X: Clone,
+    {
+        let mut b = Self::take_any();
+        b.resize(n, x);
+        b
     }
     /// `n` copies of `x`.
     pub(crate) fn filled(n: usize, x: X) -> Self
@@ -59,7 +78,10 @@ impl<X: 'static> DerefMut for Buf<X> {
 impl<X: 'static> Drop for Buf<X> {
     fn drop(&mut self) {
         if let Some(mut v) = self.0.take() {
-            v.clear();
+            // Entries that own nothing stay, for `take_len` (`take` clears).
+            if std::mem::needs_drop::<X>() {
+                v.clear();
+            }
             // During thread teardown the pool may be gone: then just free.
             let _ = POOL.try_with(|p| p.borrow_mut().push(v));
         }

@@ -339,6 +339,8 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         eprintln!("SERIAL {}: {}", sc.name, se.join(", "));
         let s16: Vec<String> = edge_core::stats::PHASES.iter().zip(d.phase_sim16_ns).map(|(n, t)| format!("{n} {:.3}", ms(t) / st)).collect();
         eprintln!("SIM16 {}: {}", sc.name, s16.join(", "));
+        let tk: Vec<String> = edge_core::stats::PHASES.iter().zip(d.phase_task_ns).map(|(n, t)| format!("{n} {:.3}/{:.3}", ms(t[0]) / st, ms(t[1]) / st)).collect();
+        eprintln!("TASKS {} (sum/longest): {}", sc.name, tk.join(", "));
         let cn: Vec<String> = edge_core::stats::COUNTS.iter().zip(d.counts).map(|(n, c)| format!("{n} {:.1}", c as f64 / st)).collect();
         eprintln!("COUNTS {}: {}", sc.name, cn.join(", "));
         eprintln!("POOL {}: wall {wall:.3}, in pool {:.3}, serial {:.3}, task sum {:.3}, jobs {:.1}, sim4 {:.3}, sim16 {:.3}", sc.name, ms(d.pool_run_ns) / st, wall - ms(d.pool_run_ns) / st, ms(d.pool_task_ns) / st, d.pool_runs as f64 / st, ms(d.pool_sim_ns[0]) / st, ms(d.pool_sim_ns[1]) / st);

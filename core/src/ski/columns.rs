@@ -1550,13 +1550,25 @@ impl ColumnContact {
             pv.push(p);
             rvs.push(r);
         }
-        let mut verts = Buf::<Vec3<T>>::take();
-        verts.extend(vv.iter().map(|&q| Vec3::cst(q)));
+        // Over T a vertex is lifted when first read (`vert!`): the contact
+        // reads a few of a ring's vertices, and these buffers are left as
+        // their last user left them (`Buf::take_len`) where not lifted. In
+        // f64 every vertex is its value.
+        let has_d = std::mem::size_of::<T>() != std::mem::size_of::<f64>();
+        let mut verts = if has_d {
+            Buf::take_len(nr * nv, Vec3::<T>::zero())
+        } else {
+            let mut b = Buf::<Vec3<T>>::take();
+            b.extend(vv.iter().map(|&q| Vec3::cst(q)));
+            b
+        };
         let mut ps = Buf::<Vec3<T>>::take();
         ps.extend(pv.iter().map(|&q| Vec3::cst(q)));
         let mut have = Buf::filled(nr, false);
+        let mut hv = Buf::filled(nr * nv, !has_d);
+        let mut lin_r = if has_d { Buf::take_len(nr, (Vec3::<T>::zero(), Vec3::<T>::zero())) } else { Buf::take() };
         let vi = |r: usize, k: usize| r * nv + k;
-        let mut fv = Buf::filled(nr * nv, Vec3::<T>::zero());
+        let mut fv = if has_d { Buf::take_len(nr * nv, Vec3::<T>::zero()) } else { Buf::filled(nr * nv, Vec3::<T>::zero()) };
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         // Lower creases per strip (both faces facing down), f64, and over T
         // on demand; ρ the filter width.
@@ -1614,7 +1626,6 @@ impl ColumnContact {
         // searches, the commit), however far it strays, so that a Newton
         // iteration sees one function. Only a Jacobian evaluation records
         // anew, when the pose has moved more than FREEZE_MOVE.
-        let has_d = std::mem::size_of::<T>() != std::mem::size_of::<f64>();
         let moved = |f: &Frozen| f.vv.iter().zip(vv.iter()).fold(0.0f64, |m, (a, b)| m.max((a.x - b.x).abs()).max((a.y - b.y).abs()).max((a.z - b.z).abs()));
         let stale = has_d && pass.frozen.as_ref().is_some_and(|f| moved(f) > freeze_move());
         if !same || stale {
@@ -1685,10 +1696,36 @@ impl ColumnContact {
                         let dp = Vec3::new(lin(0), lin(1), lin(2));
                         let dth = Vec3::new(lin(3), lin(4), lin(5));
                         ps[r] = Vec3::cst(pv[r]) + dp;
-                        for kk in 0..nv {
-                            let q = vv[r * nv + kk];
-                            verts[r * nv + kk] = Vec3::cst(q) + dp + crossf(dth, q - pv[r]);
-                        }
+                        lin_r[r] = (dp, dth);
+                    }
+                }
+            }};
+        }
+        // Vertex i over T, its ring's increment applied, and its force
+        // zeroed (each when first read).
+        macro_rules! vert {
+            ($i:expr) => {{
+                let i: usize = $i;
+                if !hv[i] {
+                    hv[i] = true;
+                    let r = i / nv;
+                    ensure!(r);
+                    let (dp, dth) = lin_r[r];
+                    let q = vv[i];
+                    verts[i] = Vec3::cst(q) + dp + crossf(dth, q - pv[r]);
+                    fv[i] = Vec3::zero();
+                }
+            }};
+        }
+        // The vertices `crease_geom` reads for strip j's creases.
+        macro_rules! crease_verts {
+            ($j:expr) => {{
+                let j: usize = $j;
+                for ci in 0..creases[j].len() {
+                    let kk = creases[j][ci].0;
+                    let (km, kp) = ((kk + nv - 1) % nv, (kk + 1) % nv);
+                    for (r, k) in [(j, kk), (j + 1, kk), (j, km), (j + 1, kp), (j, kp)] {
+                        vert!(vi(r, k));
                     }
                 }
             }};
@@ -1711,10 +1748,15 @@ impl ColumnContact {
             // Over T: plane, barycentric coefficients, force direction.
             ensure!(j);
             ensure!(j + 1);
+            for &i in &t3 {
+                vert!(i);
+            }
             for w in swept {
                 if let Some(cd) = &w.cand {
                     ensure!(cd.ja);
                     ensure!(cd.jb);
+                    vert!(vi(cd.ja, cd.ka));
+                    vert!(vi(cd.jb, cd.kb));
                 }
             }
             let qt = [verts[t3[0]], verts[t3[1]], verts[t3[2]]];
@@ -1743,6 +1785,8 @@ impl ColumnContact {
                 let tt = |r: usize| ps[r] - Vec3::cst(self.ring_last[first_ring + r].expect("travel"));
                 let d3 = (tt(j) + tt(j + 1)) * T::cst(0.5);
                 let nhat = nt * (T::cst(1.0) / nt.norm());
+                vert!(vi(j, k));
+                vert!(vi(j + 1, k));
                 let t_ = verts[vi(j + 1, k)] - verts[vi(j, k)];
                 let th = (t_.x.sq() + t_.y.sq()).sqrt();
                 c_hat = Vec3::new(-t_.y / th, t_.x / th, T::zero());
@@ -1751,6 +1795,7 @@ impl ColumnContact {
                 gate = slope_gate((nhat.x * c_hat.x + nhat.y * c_hat.y) / (-nhat.z) * kc.val().signum());
             }
             if swept.iter().any(|w| w.near) && creases_t[j].is_none() {
+                crease_verts!(j);
                 creases_t[j] = Some(creases[j].iter().map(|&(kk, _)| crease_geom(&verts, nv, j, kk)).collect());
             }
             for w in swept {
@@ -1782,6 +1827,7 @@ impl ColumnContact {
                         return patch(&verts, cd, x, y);
                     }
                     if creases_t[js].is_none() {
+                        crease_verts!(js);
                         creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
                     }
                     patch(&verts, cd, x, y) - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka)
@@ -1898,6 +1944,9 @@ impl ColumnContact {
                 continue;
             }
             for k in 0..nv {
+                if !hv[vi(r, k)] {
+                    continue;
+                }
                 let fk = fv[vi(r, k)];
                 if fk.x.val() == 0.0 && fk.y.val() == 0.0 && fk.z.val() == 0.0 {
                     continue;
@@ -1969,7 +2018,10 @@ impl ColumnContact {
             for ((ii, jj), cd) in sw.iter() {
                 let js = cd.ja;
                 let b = if cd.is_line() {
+                    ensure!(js);
+                    vert!(vi(js, cd.ka));
                     if creases_t[js].is_none() {
+                        crease_verts!(js);
                         creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
                     }
                     cd.b - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka).val()

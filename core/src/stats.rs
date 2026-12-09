@@ -38,6 +38,7 @@ pub(crate) const N_FROZEN_COLS: usize = 4;
 /// plan, before the depth test).
 pub(crate) const N_ROWS: usize = 5;
 pub(crate) const N_VISITS: usize = 6;
+
 static COUNT: [AtomicU64; COUNTS.len()] = [const { AtomicU64::new(0) }; COUNTS.len()];
 
 /// Adds `n` to count `i`.
@@ -54,6 +55,9 @@ static POOL_SIM_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// phase's (the jobs that ran in it and not in a phase nested in it).
 static SIM16_OPEN: AtomicU64 = AtomicU64::new(0);
 static PHASE_SIM16_NS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+/// The same for the jobs' summed task times and their longest tasks.
+static TASK_OPEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static PHASE_TASK_NS: [[AtomicU64; 2]; 10] = [const { [const { AtomicU64::new(0) }; 2] }; 10];
 
 /// Whether pool jobs record their simulated makespans (`POOLSTAT` set):
 /// a sort per job, kept off the timed path otherwise.
@@ -72,6 +76,8 @@ pub(crate) fn simulating() -> bool {
 /// pool claims them, by last duration), ignoring dispatch.
 pub(crate) fn pool_sim(costs: &mut [u64]) {
     costs.sort_unstable_by(|a, b| b.cmp(a));
+    TASK_OPEN[0].fetch_add(costs.iter().sum(), Relaxed);
+    TASK_OPEN[1].fetch_add(costs.first().copied().unwrap_or(0), Relaxed);
     for (k, p) in [4usize, 16].into_iter().enumerate() {
         let mut load = vec![0u64; p];
         for &c in costs.iter() {
@@ -107,6 +113,9 @@ pub(crate) fn phase(i: usize, t0: Mark) {
         let pooled = POOL_RUN_NS.load(Relaxed).saturating_sub(t0.0.1);
         PHASE_SERIAL_NS[i].fetch_add(ns.saturating_sub(pooled), Relaxed);
         PHASE_SIM16_NS[i].fetch_add(SIM16_OPEN.swap(0, Relaxed), Relaxed);
+        for k in 0..2 {
+            PHASE_TASK_NS[i][k].fetch_add(TASK_OPEN[k].swap(0, Relaxed), Relaxed);
+        }
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (i, t0);
@@ -141,6 +150,9 @@ pub struct Snapshot {
     /// phases').
     pub pool_sim_ns: [u64; 2],
     pub phase_sim16_ns: [u64; 10],
+    /// Per phase, its jobs' summed task times and summed longest tasks
+    /// (ns; while simulating).
+    pub phase_task_ns: [[u64; 2]; 10],
     /// The [`COUNTS`].
     pub counts: [u64; COUNTS.len()],
 }
@@ -164,6 +176,9 @@ impl Snapshot {
         for (a, b) in d.phase_sim16_ns.iter_mut().zip(&earlier.phase_sim16_ns) {
             *a -= b;
         }
+        for (a, b) in d.phase_task_ns.iter_mut().flatten().zip(earlier.phase_task_ns.iter().flatten()) {
+            *a -= b;
+        }
         for (a, b) in d.counts.iter_mut().zip(&earlier.counts) {
             *a -= b;
         }
@@ -180,6 +195,7 @@ pub fn snapshot() -> Snapshot {
         pool_task_ns: POOL_TASK_NS.load(Relaxed),
         pool_sim_ns: POOL_SIM_NS.each_ref().map(|a| a.load(Relaxed)),
         phase_sim16_ns: PHASE_SIM16_NS.each_ref().map(|a| a.load(Relaxed)),
+        phase_task_ns: PHASE_TASK_NS.each_ref().map(|p| p.each_ref().map(|a| a.load(Relaxed))),
         counts: COUNT.each_ref().map(|a| a.load(Relaxed)),
     }
 }
