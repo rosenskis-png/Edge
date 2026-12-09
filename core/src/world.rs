@@ -943,13 +943,51 @@ pub(crate) fn par_map<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R
     slots.0.into_iter().map(|c| c.into_inner().expect("term output")).collect()
 }
 
-/// One term's wrenches on its bodies: values and derivatives (body a,
-/// component r, slot 6·b + c for body b's coordinate c).
+/// Run `f(i, &mut out[i])` for every i on the pool, in place (serially
+/// inside a worker or with one thread). Unlike [`par_map`] nothing is
+/// allocated or moved: for large outputs reused from call to call.
+pub(crate) fn par_fill<R: Send>(out: &mut [R], f: impl Fn(usize, &mut R) + Sync) {
+    let n = out.len();
+    if threads().min(n) <= 1 || crate::pool::in_worker() {
+        for (i, r) in out.iter_mut().enumerate() {
+            f(i, r);
+        }
+        return;
+    }
+    struct Ptr<R>(*mut R);
+    // SAFETY: each task touches only its own element.
+    unsafe impl<R: Send> Sync for Ptr<R> {}
+    let p = Ptr(out.as_mut_ptr());
+    let task = |i: usize| {
+        let p = &p;
+        // SAFETY: index i < n is claimed by exactly one task.
+        f(i, unsafe { &mut *p.0.add(i) });
+    };
+    crate::pool::Pool::get(threads()).run(n, &task);
+}
+
+/// One term's wrenches on its bodies, times the assembly's scale: values,
+/// and the derivative blocks (body a's wrench by body b's coordinates)
+/// with their indices in the pattern. Filled by the workers, so that the
+/// serial assembly only adds.
+#[derive(Clone)]
 struct TermOut {
     k: usize,
     slots: [Option<usize>; 3],
     val: [[f64; 6]; 3],
-    der: [[[f64; 18]; 6]; 3],
+    blk: [[Mat6; 3]; 3],
+    idx: [[usize; 3]; 3],
+}
+
+impl Default for TermOut {
+    fn default() -> Self {
+        Self { k: 0, slots: [None; 3], val: [[0.0; 6]; 3], blk: [[Mat6::ZERO; 3]; 3], idx: [[0; 3]; 3] }
+    }
+}
+
+thread_local! {
+    /// [`assemble_forces`]' term outputs, kept from call to call.
+    static TERM_OUT: std::cell::RefCell<Vec<TermOut>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -965,47 +1003,55 @@ fn assemble_forces(
     mut mat: Option<&mut BlockMatrix>,
 ) {
     let terms = term_list(systems);
-    let outs = par_map(terms.len(), |t| {
+    let mut outs = TERM_OUT.with(|b| b.take());
+    if outs.len() < terms.len() {
+        outs.resize(terms.len(), TermOut::default());
+    }
+    let jac = mat.is_some().then_some(&topo.pattern);
+    par_fill(&mut outs[..terms.len()], |t, o| {
         let (si, i) = terms[t];
         let s = &systems[si];
         let tb = s.term_bodies(i);
         let ids = tb.as_slice();
         match ids.len() {
-            1 => eval_term::<6>(ids, topo, states, ax, av, |st, out| s.eval_d6(i, ctx, st, out)),
-            2 => eval_term::<12>(ids, topo, states, ax, av, |st, out| s.eval_d12(i, ctx, st, out)),
-            _ => eval_term::<18>(ids, topo, states, ax, av, |st, out| s.eval_d18(i, ctx, st, out)),
+            1 => eval_term::<6>(ids, topo, states, ax, av, scale, jac, o, |st, out| s.eval_d6(i, ctx, st, out)),
+            2 => eval_term::<12>(ids, topo, states, ax, av, scale, jac, o, |st, out| s.eval_d12(i, ctx, st, out)),
+            _ => eval_term::<18>(ids, topo, states, ax, av, scale, jac, o, |st, out| s.eval_d18(i, ctx, st, out)),
         }
     });
-    for o in &outs {
+    for o in &outs[..terms.len()] {
         for a in 0..o.k {
-            let Some(va) = o.slots[a] else { continue };
+            if o.slots[a].is_none() {
+                continue;
+            }
+            let va = o.slots[a].expect("slot");
             for r in 0..6 {
-                g[va][r] += scale * o.val[a][r];
+                g[va][r] += o.val[a][r];
             }
             if let Some(m) = mat.as_deref_mut() {
                 for bj in 0..o.k {
-                    let Some(vb) = o.slots[bj] else { continue };
-                    let mut blk = Mat6::ZERO;
-                    for r in 0..6 {
-                        for c in 0..6 {
-                            blk.m[r][c] = scale * o.der[a][r][6 * bj + c];
-                        }
+                    if o.slots[bj].is_some() {
+                        m.blocks[o.idx[a][bj]].add_assign(&o.blk[a][bj]);
                     }
-                    m.add(&topo.pattern, va, vb, &blk);
                 }
             }
         }
     }
+    TERM_OUT.with(|b| *b.borrow_mut() = outs);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eval_term<const N: usize>(
     ids: &[BodyId],
     topo: &Topology,
     states: &[BodyState<f64>],
     ax: f64,
     av: f64,
+    scale: f64,
+    jac: Option<&Pattern>,
+    o: &mut TermOut,
     eval: impl Fn(&[BodyState<Dual<N>>], &mut [Wrench<Dual<N>>]),
-) -> TermOut {
+) {
     let k = ids.len();
     let mut st = [BodyState::<Dual<N>>::cst(&states[ids[0]]); 3];
     let mut slots: [Option<usize>; 3] = [None; 3];
@@ -1015,14 +1061,23 @@ fn eval_term<const N: usize>(
     }
     let mut out = [Wrench::<Dual<N>>::zero(); 3];
     eval(&st[..k], &mut out[..k]);
-    let mut o = TermOut { k, slots, val: [[0.0; 6]; 3], der: [[[0.0; 18]; 6]; 3] };
+    (o.k, o.slots) = (k, slots);
     for a in 0..k {
         let w = &out[a];
         let comps = [w.f.x, w.f.y, w.f.z, w.t.x, w.t.y, w.t.z];
         for r in 0..6 {
-            o.val[a][r] = comps[r].val();
-            o.der[a][r][..N].copy_from_slice(&comps[r].d);
+            o.val[a][r] = scale * comps[r].val();
+        }
+        let (Some(p), Some(va)) = (jac, slots[a]) else { continue };
+        for bj in 0..k {
+            let Some(vb) = slots[bj] else { continue };
+            o.idx[a][bj] = p.idx(va, vb);
+            let blk = &mut o.blk[a][bj];
+            for r in 0..6 {
+                for c in 0..6 {
+                    blk.m[r][c] = scale * comps[r].d[6 * bj + c];
+                }
+            }
         }
     }
-    o
 }
