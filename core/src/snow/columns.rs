@@ -40,6 +40,8 @@ use std::sync::atomic::Ordering::Relaxed;
 /// below by the grain size, where the column law stops being a continuum.
 pub const COLUMN_CELL: f64 = 0.25e-3;
 const TILE: i64 = 64;
+/// The patch arena's least length before a compaction.
+const COMPACT_MIN: usize = 4096;
 
 #[derive(Default)]
 pub struct TileHasher(u64);
@@ -83,9 +85,11 @@ struct Tile {
     /// its value, so a raise is an integer max, safe from several threads);
     /// unset while every column is undisturbed.
     dp: OnceLock<Box<[AtomicU64]>>,
-    /// Patches over the tile not yet written into `dp`, each with its plan
-    /// bounds (`patch_bounds`), so that a read skips one in four compares.
-    swept: Vec<(Patch, [f64; 4])>,
+    /// Patches over the tile not yet written into `dp`, as indices into
+    /// [`Columns`]' patch arena (a patch over several tiles is stored once),
+    /// each with its plan bounds rounded outward to f32: a read skips the
+    /// patches whose bounds miss it without going to the arena.
+    swept: Vec<(u32, [f32; 4])>,
 }
 
 impl Clone for Tile {
@@ -139,6 +143,21 @@ pub struct Columns {
     /// This step's regions where bodies will stand next, and the largest
     /// margin, for [`Self::finish`].
     ahead: (Vec<Vec<[f64; 2]>>, f64),
+    /// Every patch a tile's `swept` lists, with its plan bounds
+    /// (`patch_bounds`), so that a read skips one in four compares; and
+    /// the length past which [`Self::compact`] drops those no tile lists.
+    arena: Vec<(Patch, [f64; 4])>,
+    compact_at: usize,
+}
+
+/// The greatest f32 not above `v`, and the least not below it.
+fn down32(v: f64) -> f32 {
+    let f = v as f32;
+    if f as f64 > v { f.next_down() } else { f }
+}
+fn up32(v: f64) -> f32 {
+    let f = v as f32;
+    if (f as f64) < v { f.next_up() } else { f }
 }
 
 fn split(i: i64) -> (i64, usize) {
@@ -152,7 +171,7 @@ pub fn tile_of(i: i64, j: i64) -> (i64, i64) {
 
 impl Columns {
     pub fn new(cell: f64) -> Self {
-        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0), pend: Vec::new(), ahead: (Vec::new(), 0.0) }
+        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0), pend: Vec::new(), ahead: (Vec::new(), 0.0), arena: Vec::new(), compact_at: COMPACT_MIN }
     }
     pub fn cell(&self) -> f64 {
         self.cell
@@ -168,12 +187,16 @@ impl Columns {
         debug_assert_eq!(s.cols, (ti * TILE, tj * TILE));
         let old = std::mem::take(&mut self.tiles);
         self.tiles.reserve(old.len());
+        for (patch, b) in self.arena.iter_mut() {
+            for c in patch.iter_mut() {
+                *c = [c[0] - d.x, c[1] - d.y, c[2] - d.z];
+            }
+            *b = [b[0] - d.x, b[1] - d.x, b[2] - d.y, b[3] - d.y];
+        }
         for ((p, q), mut t) in old {
-            for (patch, b) in t.swept.iter_mut() {
-                for c in patch.iter_mut() {
-                    *c = [c[0] - d.x, c[1] - d.y, c[2] - d.z];
-                }
-                *b = [b[0] - d.x, b[1] - d.x, b[2] - d.y, b[3] - d.y];
+            for (k, c) in t.swept.iter_mut() {
+                let b = &self.arena[*k as usize].1;
+                *c = [down32(b[0]), up32(b[1]), down32(b[2]), up32(b[3])];
             }
             self.tiles.insert((p - ti, q - tj), t);
         }
@@ -189,6 +212,8 @@ impl Columns {
     pub fn clear(&mut self) {
         self.tiles.clear();
         self.pend.clear();
+        self.arena.clear();
+        self.compact_at = COMPACT_MIN;
     }
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
@@ -269,13 +294,16 @@ impl Columns {
         if i0 > i1 || j0 > j1 {
             return;
         }
+        let k = u32::try_from(self.arena.len()).expect("patch arena");
+        self.arena.push((p, b));
+        let b32 = [down32(b[0]), up32(b[1]), down32(b[2]), up32(b[3])];
         for tj in split(j0).0..=split(j1).0 {
             for ti in split(i0).0..=split(i1).0 {
                 let t = self.tiles.entry((ti, tj)).or_default();
                 if t.swept.is_empty() {
                     self.pend.push((ti, tj));
                 }
-                t.swept.push((p, b));
+                t.swept.push((k, b32));
             }
         }
     }
@@ -285,14 +313,20 @@ impl Columns {
     /// processed in parallel; the result does not depend on the order (a
     /// write is a max).
     pub fn settle(&mut self, regions: &[Vec<[f64; 2]>], margin: f64, mem: PatchMemory) {
+        self.settle_hulls(regions.iter().map(|r| hull(r.clone())).collect(), margin, mem);
+    }
+    /// [`Self::settle`] with each region a hull as [`hull`] gives it.
+    fn settle_hulls(&mut self, regions: Vec<Vec<[f64; 2]>>, margin: f64, mem: PatchMemory) {
         if self.pend.is_empty() {
+            // No tile lists a patch (`pend` holds every tile that does).
+            self.arena.clear();
             return;
         }
         let (cell, side) = (self.cell, TILE as f64 * self.cell);
         let reach = 0.5 * std::f64::consts::SQRT_2 * side + margin;
         // Each region's hull, its bounds grown by the margin, and its edges'
         // outward normals and offsets.
-        let hs: Vec<Region> = regions.iter().map(|r| hull(r.clone())).filter(|h| !h.is_empty()).map(|h| Region::new(h, margin)).collect();
+        let hs: Vec<Region> = regions.into_iter().filter(|h| !h.is_empty()).map(|h| Region::new(h, margin)).collect();
         let nears: Vec<Near> = hs.iter().map(|r| Near::new(&r.h, reach)).collect();
         // Tiles that may hold a patch near a region; the rest stay pending.
         // The regions' joint bounds first: most pending tiles lie in the
@@ -300,7 +334,7 @@ impl Columns {
         let d = side * 0.5 + margin;
         let ub = hs.iter().fold([f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], |u, r| [u[0].min(r.b[0] - d), u[1].max(r.b[1] + d), u[2].min(r.b[2] - d), u[3].max(r.b[3] + d)]);
         let pend = std::mem::take(&mut self.pend);
-        let tiles = &self.tiles;
+        let (tiles, arena) = (&self.tiles, &self.arena);
         const CHUNK: usize = 128;
         let parts = crate::world::par_map(pend.len().div_ceil(CHUNK), |k| {
             let (mut work, mut rest) = (Vec::new(), Vec::new());
@@ -332,7 +366,8 @@ impl Columns {
             // column reads the same before and after.
             let clamp = [ti * TILE, ti * TILE + TILE - 1, tj * TILE, tj * TILE + TILE - 1];
             let mut keep = Vec::new();
-            for (n, (p, b)) in tile.swept.iter().enumerate() {
+            for (n, &(k, _)) in tile.swept.iter().enumerate() {
+                let (p, b) = &arena[k as usize];
                 let corners = p.map(|q| [q[0], q[1]]);
                 // Only a patch that comes within the margin of a region
                 // (bounds first); the rest stays pending (the reader
@@ -378,6 +413,34 @@ impl Columns {
             }
         }
         self.pend = rest;
+        if self.arena.len() > self.compact_at {
+            self.compact();
+        }
+    }
+    /// Drop the arena's patches no tile lists, keeping the others' order
+    /// (so each tile lists the same patches in the same order), and set the
+    /// next compaction at twice what is kept.
+    fn compact(&mut self) {
+        let mut map = vec![u32::MAX; self.arena.len()];
+        let mut kept = Vec::new();
+        for t in self.tiles.values() {
+            for &(k, _) in &t.swept {
+                map[k as usize] = 0;
+            }
+        }
+        for (k, m) in map.iter_mut().enumerate() {
+            if *m == 0 {
+                *m = kept.len() as u32;
+                kept.push(self.arena[k]);
+            }
+        }
+        for t in self.tiles.values_mut() {
+            for (k, _) in t.swept.iter_mut() {
+                *k = map[*k as usize];
+            }
+        }
+        self.arena = kept;
+        self.compact_at = (2 * self.arena.len()).max(COMPACT_MIN);
     }
     /// Register a body's plan outline (any points; their hull is kept) and
     /// its reach (m) for the step ending at `t`. The first call at a new `t`
@@ -390,9 +453,9 @@ impl Columns {
         self.kept.1.extend(hull(pts.to_vec()));
         self.kept.2 = self.kept.2.max(reach);
     }
-    /// Register regions (any points; their hulls are taken) where a body
-    /// will stand next, with the margin within which a patch is written
-    /// into its columns at [`Self::finish`].
+    /// Register regions where a body will stand next, each a convex hull
+    /// as [`hull`] gives it, with the margin within which a patch is
+    /// written into its columns at [`Self::finish`].
     pub fn ahead(&mut self, regions: &[Vec<[f64; 2]>], margin: f64) {
         self.ahead.0.extend(regions.iter().cloned());
         self.ahead.1 = self.ahead.1.max(margin);
@@ -408,7 +471,7 @@ impl Columns {
         phase(stats::FORGET, t0);
         let t0 = stats::mark();
         let (regions, margin) = std::mem::take(&mut self.ahead);
-        self.settle(&regions, margin, mem);
+        self.settle_hulls(regions, margin, mem);
         phase(stats::SETTLE, t0);
     }
     /// Forget every tile wholly farther than the largest reach from the
@@ -831,7 +894,14 @@ impl Reader<'_> {
         let mut v = t.at(jj * TILE as usize + ii);
         if let (false, Some(mem)) = (t.swept.is_empty(), self.mem) {
             let (x, y) = self.cols.centre(i, j);
-            for (p, b) in &t.swept {
+            // Rounding x and y to f32 keeps them within bounds rounded
+            // outward that hold them.
+            let (x32, y32) = (x as f32, y as f32);
+            for &(k, c) in &t.swept {
+                if x32 < c[0] || x32 > c[1] || y32 < c[2] || y32 > c[3] {
+                    continue;
+                }
+                let (p, b) = &self.cols.arena[k as usize];
                 if let Some(w) = patch_in(p, b, x, y, mem) {
                     v = v.max(w);
                 }
