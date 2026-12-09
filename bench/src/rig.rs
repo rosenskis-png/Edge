@@ -36,8 +36,9 @@ pub const GUIDE_BETA: f64 = 2.0e-3;
 /// 25.0 at 10⁻⁷ and 10⁻⁸); 10⁻⁷ with [`COLUMN_CHORD`] costs less than
 /// 10⁻⁶ without it (0010).
 pub const COLUMN_NEWTON_TOL: f64 = 1e-7;
-/// Chord iterations on the column contact, gated on its frozen lists
-/// (`ForceSystem::chord_ok`, 0010).
+/// Chord iterations on the column contact: every pass is within
+/// `FREEZE_MOVE` of its lists, so a chord iterate sees what a full one
+/// would (0010).
 pub const COLUMN_CHORD: bool = true;
 
 #[derive(Clone, Debug)]

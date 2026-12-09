@@ -468,15 +468,11 @@ struct Pass {
     /// The last step's lists, cleared: their allocations, for the next
     /// recording.
     spare: Option<Frozen>,
-    /// The last f64 pass used lists recorded more than FREEZE_MOVE away
-    /// ([`ForceSystem::chord_ok`]).
-    far: bool,
 }
 
 /// The columns a full f64 pass found under each lower triangle, within
 /// [`FREEZE_MARGIN`] of contact, so that the step's later passes, at poses
-/// within [`FREEZE_MOVE`] of the recording one (an f64 pass: within
-/// [`FREEZE_MARGIN`]), evaluate the same columns
+/// within [`FREEZE_MOVE`] of the recording one, evaluate the same columns
 /// on the same faces without rasterizing again. A column whose centre
 /// crosses a crease between Newton iterates then keeps its face: the
 /// residual stays continuous within the step (a face switch is a jump in
@@ -1642,20 +1638,21 @@ impl ColumnContact {
         // The accepted state is rebuilt from a normalized quaternion, so
         // the commit sees the last residual's pose to roundoff only.
         let same = pass.key.is_some_and(|k| k.iter().zip(&key).all(|(p, q)| (p - q).abs() <= 1e-12 * (1.0 + q.abs())));
-        // The frozen lists serve the f64 evaluations of the step (line
-        // searches, the commit) within FREEZE_MARGIN of their recording
-        // pose, so that a Newton iteration sees one function. A Jacobian
-        // evaluation records anew when the pose has moved more than
-        // FREEZE_MOVE, an f64 one past FREEZE_MARGIN: there the lists miss
-        // the columns the trial pose has reached, and a line search 9 mm
-        // out (fresh snow, the drop) took the shortfall for descent and
-        // cycled between two iterates until the step was retried.
+        // The frozen lists serve every evaluation within FREEZE_MOVE of
+        // their recording pose; past it, any evaluation records anew. A
+        // line-search trial that records hands its pass to the Jacobian at
+        // the same pose (the cache), so a full step costs one pass, not a
+        // frozen trial and a record. Lists used further out miss the
+        // columns the pose has reached: a line search 9 mm out (fresh snow,
+        // the drop) took the shortfall for descent and cycled between two
+        // iterates until the step was retried. Every pass is thus within
+        // FREEZE_MOVE of its lists, and a chord iterate sees what a full
+        // iteration would.
         let moved = |f: &Frozen| f.vv.iter().zip(vv.iter()).fold(0.0f64, |m, (a, b)| m.max((a.x - b.x).abs()).max((a.y - b.y).abs()).max((a.z - b.z).abs()));
-        let stale = pass.frozen.as_ref().is_some_and(|f| moved(f) > if has_d { freeze_move() } else { freeze_margin() });
+        let stale = pass.frozen.as_ref().is_some_and(|f| moved(f) > freeze_move());
         if !same || stale {
             match pass.frozen.take() {
                 Some(fr) if !stale => {
-                    pass.far = !has_d && moved(&fr) > freeze_move();
                     self.frozen_pass(e, snow, &vv, &fr, pass);
                     crate::stats::count(crate::stats::N_FROZEN, 1);
                     crate::stats::count(crate::stats::N_FROZEN_COLS, (fr.cols.len() + fr.special.len()) as u64);
@@ -1665,7 +1662,6 @@ impl ColumnContact {
                     // Record anew, into the stale lists' allocations.
                     let mut fr = old.or_else(|| pass.spare.take()).unwrap_or_default();
                     fr.clear();
-                    pass.far = false;
                     self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr));
                     crate::stats::count(crate::stats::N_RECORD, 1);
                     crate::stats::count(crate::stats::N_RECORD_COLS, pass.ncols as u64);
@@ -1676,7 +1672,6 @@ impl ColumnContact {
                     pass.frozen = Some(fr);
                 }
                 _ => {
-                    pass.far = false;
                     self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, None);
                     crate::stats::count(crate::stats::N_PLAIN, 1);
                 }
@@ -2082,9 +2077,6 @@ impl super::contact::ContactView for ColumnContact {
 impl ForceSystem for ColumnContact {
     fn name(&self) -> &str {
         &self.name
-    }
-    fn chord_ok(&self) -> bool {
-        self.passes.iter().all(|p| !p.lock().expect("pass cache").far)
     }
     fn term_count(&self) -> usize {
         self.elems.len()
