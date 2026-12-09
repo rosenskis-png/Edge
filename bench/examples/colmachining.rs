@@ -6,7 +6,8 @@
 //!
 //! Usage: colmachining [load_N_per_m] [deg]
 //! Env: CELLS (comma-separated mm; 0.5,0.25,0.125), STEPS (240), SWEEP=0,
-//! MU_CRUSH (0), STATE (1 average, 2 hard Federolf; both), TRACE.
+//! MU_CRUSH (0), STATE (1 average, 2 hard Federolf; both), HV (N/mm³: a
+//! Mössner snow, once), TRACE.
 
 use edge_core::body::BodyState;
 use edge_core::math::{Mat3, Vec3, det};
@@ -26,7 +27,12 @@ fn main() {
     let states: Vec<usize> = std::env::var("STATE").ok().map(|s| vec![s.parse().unwrap()]).unwrap_or(vec![1, 2]);
     println!("column machining: load {load} N/m, μ_c {mu_c}, F_c/N in units of tan Ψ");
     for st in states {
-        let mut pack = if st == 1 { Snowpack::federolf_average() } else { Snowpack::federolf_hard() };
+        // HV (N/mm³): a Mössner snow instead (the cell calibration, 0010).
+        let mut pack = match std::env::var("HV").ok().and_then(|s| s.parse::<f64>().ok()) {
+            Some(hv) => Snowpack::mossner("H_V", hv * 1e9),
+            None if st == 1 => Snowpack::federolf_average(),
+            None => Snowpack::federolf_hard(),
+        };
         pack.mu_crush = mu_c;
         for &deg in &degs {
             for &cell in &cells {

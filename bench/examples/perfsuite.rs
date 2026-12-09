@@ -134,7 +134,13 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     let h = env("H").map_or(if sc.v > 20.0 { 1e-3 } else { 2e-3 }, |x| x * 1e-3);
     let spec = CornerSpec {
         ski: mossner_ski("gs"),
-        pack: snowpack(sc.snow),
+        // SNOW (a preset name) or HV (N/mm³: a Mössner snow) overrides the
+        // scenario's snow, for the cell calibration (0010).
+        pack: match (std::env::var("SNOW"), env("HV")) {
+            (_, Some(hv)) => Snowpack::mossner("H_V", hv * 1e9),
+            (Ok(k), None) => snowpack(&k),
+            _ => snowpack(sc.snow),
+        },
         load: sc.load,
         edge_angle: -sc.edge.to_radians(),
         pitch_kr: 0.0,
