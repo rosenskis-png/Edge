@@ -339,7 +339,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         eprintln!("SERIAL {}: {}", sc.name, se.join(", "));
         let cn: Vec<String> = edge_core::stats::COUNTS.iter().zip(d.counts).map(|(n, c)| format!("{n} {:.1}", c as f64 / st)).collect();
         eprintln!("COUNTS {}: {}", sc.name, cn.join(", "));
-        eprintln!("POOL {}: wall {wall:.3}, in pool {:.3}, serial {:.3}, task sum {:.3}, jobs {:.1}", sc.name, ms(d.pool_run_ns) / st, wall - ms(d.pool_run_ns) / st, ms(d.pool_task_ns) / st, d.pool_runs as f64 / st);
+        eprintln!("POOL {}: wall {wall:.3}, in pool {:.3}, serial {:.3}, task sum {:.3}, jobs {:.1}, sim4 {:.3}, sim16 {:.3}", sc.name, ms(d.pool_run_ns) / st, wall - ms(d.pool_run_ns) / st, ms(d.pool_task_ns) / st, d.pool_runs as f64 / st, ms(d.pool_sim_ns[0]) / st, ms(d.pool_sim_ns[1]) / st);
     }
     if let Some(log) = c.world.retry_log.take() {
         for l in log.iter().take(3) {

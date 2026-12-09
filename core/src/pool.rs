@@ -135,6 +135,10 @@ impl Pool {
         }
         *s.job.lock().expect("pool") = None;
         crate::stats::pool_run(t_run.elapsed().as_nanos() as u64);
+        if crate::stats::simulating() {
+            let mut c: Vec<u64> = cost.iter().map(|a| a.load(Ordering::Relaxed)).collect();
+            crate::stats::pool_sim(&mut c);
+        }
         if s.panicked.load(Ordering::Relaxed) {
             panic!("a pool task panicked");
         }

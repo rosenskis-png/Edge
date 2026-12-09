@@ -47,6 +47,36 @@ pub(crate) fn count(i: usize, n: u64) {
 static POOL_RUNS: AtomicU64 = AtomicU64::new(0);
 static POOL_RUN_NS: AtomicU64 = AtomicU64::new(0);
 static POOL_TASK_NS: AtomicU64 = AtomicU64::new(0);
+/// Each job's makespan were its tasks (as timed) spread longest first over
+/// 4 and over 16 threads, summed (ns; only while [`simulating`]).
+static POOL_SIM_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Whether pool jobs record their simulated makespans (`POOLSTAT` set):
+/// a sort per job, kept off the timed path otherwise.
+pub(crate) fn simulating() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("POOLSTAT").is_ok())
+    }
+    #[cfg(target_arch = "wasm32")]
+    false
+}
+
+/// Records a job's simulated makespans from its tasks' times: greedy
+/// longest first onto the least loaded of 4 and of 16 threads (as the
+/// pool claims them, by last duration), ignoring dispatch.
+pub(crate) fn pool_sim(costs: &mut [u64]) {
+    costs.sort_unstable_by(|a, b| b.cmp(a));
+    for (k, p) in [4usize, 16].into_iter().enumerate() {
+        let mut load = vec![0u64; p];
+        for &c in costs.iter() {
+            let m = (0..p).min_by_key(|&i| load[i]).expect("threads");
+            load[m] += c;
+        }
+        POOL_SIM_NS[k].fetch_add(load.into_iter().max().unwrap_or(0), Relaxed);
+    }
+}
 
 /// A start time for [`phase`]; nothing on WebAssembly, which has no clock
 /// (`Instant::now` panics there), so the counters stay at zero.
@@ -97,6 +127,8 @@ pub struct Snapshot {
     pub pool_runs: u64,
     pub pool_run_ns: u64,
     pub pool_task_ns: u64,
+    /// [`pool_sim`]'s makespans over 4 and 16 threads (ns).
+    pub pool_sim_ns: [u64; 2],
     /// The [`COUNTS`].
     pub counts: [u64; COUNTS.len()],
 }
@@ -114,6 +146,9 @@ impl Snapshot {
         d.pool_runs -= earlier.pool_runs;
         d.pool_run_ns -= earlier.pool_run_ns;
         d.pool_task_ns -= earlier.pool_task_ns;
+        for (a, b) in d.pool_sim_ns.iter_mut().zip(&earlier.pool_sim_ns) {
+            *a -= b;
+        }
         for (a, b) in d.counts.iter_mut().zip(&earlier.counts) {
             *a -= b;
         }
@@ -128,6 +163,7 @@ pub fn snapshot() -> Snapshot {
         pool_runs: POOL_RUNS.load(Relaxed),
         pool_run_ns: POOL_RUN_NS.load(Relaxed),
         pool_task_ns: POOL_TASK_NS.load(Relaxed),
+        pool_sim_ns: POOL_SIM_NS.each_ref().map(|a| a.load(Relaxed)),
         counts: COUNT.each_ref().map(|a| a.load(Relaxed)),
     }
 }
