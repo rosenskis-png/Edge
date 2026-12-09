@@ -334,7 +334,15 @@ impl Columns {
         // overlap it; `outside` never exceeds the true distance.
         let reach = 0.5 * std::f64::consts::SQRT_2 * side + self.kept.2.max(self.prev.1);
         let near = Near::new(&h, reach);
-        self.tiles.retain(|&(ti, tj), _| near.within([(ti as f64 + 0.5) * side, (tj as f64 + 0.5) * side]));
+        // Tested in parallel chunks; the few beyond are removed.
+        const CHUNK: usize = 256;
+        let keys: Vec<(i64, i64)> = self.tiles.keys().copied().collect();
+        let gone = crate::world::par_map(keys.len().div_ceil(CHUNK), |c| {
+            keys[c * CHUNK..((c + 1) * CHUNK).min(keys.len())].iter().copied().filter(|&(ti, tj)| !near.within([(ti as f64 + 0.5) * side, (tj as f64 + 0.5) * side])).collect::<Vec<_>>()
+        });
+        for k in gone.iter().flatten() {
+            self.tiles.remove(k);
+        }
     }
 }
 
@@ -603,6 +611,10 @@ struct Near<'a> {
     edges: Vec<[f64; 4]>,
     /// Bound on the normals' rounding error per metre of offset.
     rel: f64,
+    /// A point c and max over edge starts e of |e − c|₁: |q − e|₁ never
+    /// exceeds |q − c|₁ + this, a bound on the offsets that costs no loop.
+    centre: [f64; 2],
+    spread: f64,
 }
 
 impl<'a> Near<'a> {
@@ -620,29 +632,31 @@ impl<'a> Near<'a> {
         } else {
             Vec::new()
         };
-        Self { h, reach, edges, rel: 1e-12 }
+        let centre = if n > 0 { [h.iter().map(|p| p[0]).sum::<f64>() / n as f64, h.iter().map(|p| p[1]).sum::<f64>() / n as f64] } else { [0.0, 0.0] };
+        let spread = h.iter().fold(0.0_f64, |m, p| m.max((p[0] - centre[0]).abs() + (p[1] - centre[1]).abs()));
+        Self { h, reach, edges, rel: 1e-12, centre, spread }
     }
     fn within(&self, q: [f64; 2]) -> bool {
         if self.edges.is_empty() {
             return outside(self.h, q) <= self.reach;
         }
-        let mut m = f64::NEG_INFINITY;
-        let mut band = 0.0_f64;
-        for e in &self.edges {
-            let (dx, dy) = (q[0] - e[0], q[1] - e[1]);
-            m = m.max(dx * e[2] + dy * e[3]);
-            band = band.max(dx.abs() + dy.abs());
-        }
         // Each edge's offset here and in `outside` differ by a few
-        // roundings of |dx| + |dy|; well clear of the reach either way.
-        let band = 1e-12 + self.rel * band;
-        if m < self.reach - band {
-            true
-        } else if m > self.reach + band {
-            false
-        } else {
-            outside(self.h, q) <= self.reach
+        // roundings of |dx| + |dy| (at most |q − c|₁ + spread, with margin
+        // for the rounding of that sum); well clear of the reach either way.
+        let l1 = (q[0] - self.centre[0]).abs() + (q[1] - self.centre[1]).abs() + self.spread;
+        let band = 1e-12 + self.rel * (l1 * (1.0 + 1e-9));
+        let (lo, hi) = (self.reach - band, self.reach + band);
+        // The largest offset past an edge line m: within if m < lo, not if
+        // m > hi (any one edge decides), else as `outside` says.
+        let mut clear = true;
+        for e in &self.edges {
+            let o = (q[0] - e[0]) * e[2] + (q[1] - e[1]) * e[3];
+            if o > hi {
+                return false;
+            }
+            clear &= o < lo;
         }
+        clear || outside(self.h, q) <= self.reach
     }
 }
 
