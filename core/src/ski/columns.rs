@@ -67,7 +67,7 @@ use super::contact::{Bristle, JacobianSeeds, StationReport, crush_weight, slope_
 use super::model::{SkiModel, Station};
 use super::section::Section;
 use crate::body::{BodyId, BodyState, Wrench};
-use crate::math::{Dual, Real, Vec3};
+use crate::math::{Real, Vec3};
 use crate::snow::{Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 use crate::snow::columns::{FixedMap, Patch, hull, hull_cells, invert_bilinear};
@@ -85,11 +85,18 @@ pub struct ColumnSettings {
     /// Filter the depth too (rounds the edge by the filter width), not
     /// only the force direction.
     pub filter_depth: bool,
+    /// Half-width ε (m) over which the column law's corners are rounded
+    /// ([`edge_core::snow::ColumnEval`]; 0: sharp).
+    pub round: f64,
 }
+
+/// Default [`ColumnSettings::round`] (decision 0010, 2026-12-09): 1 µm
+/// against sinkages of 0.1–5 mm; p moves by at most k_e·ε/4 within it.
+pub const COLUMN_ROUND: f64 = 1.0e-6;
 
 impl Default for ColumnSettings {
     fn default() -> Self {
-        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false }
+        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false, round: COLUMN_ROUND }
     }
 }
 
@@ -196,9 +203,10 @@ fn swept_depth<T: Real>(start: &[Option<Vec<Vec3>>], nv: usize, verts: &[Vec3<T>
 
 /// Plan points bounding where a pose's faces lie below the undisturbed
 /// surface, per element: the section vertices below it and the crossings
-/// of the section's edges, ring by ring (on a curved terrain, every
-/// vertex). The faces' columns read in contact lie within a face's extent
-/// of their hull.
+/// of the mesh edges, around each ring and from ring to ring (on a curved
+/// terrain, every vertex). On a plane each face's wetted part is the hull
+/// of its own such points, so the faces' columns read in contact lie in
+/// the hull of these.
 fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f64; 2]> {
     let affine = matches!(terrain, crate::snow::Terrain::Slope { waves, .. } if waves.is_empty());
     if !affine {
@@ -212,13 +220,25 @@ fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f6
             if dz[a] >= 0.0 {
                 out.push([vv[a].x, vv[a].y]);
             }
-            if (dz[a] >= 0.0) != (dz[b] >= 0.0) {
-                let f = dz[a] / (dz[a] - dz[b]);
-                out.push([vv[a].x + f * (vv[b].x - vv[a].x), vv[a].y + f * (vv[b].y - vv[a].y)]);
+            let next = (r + 1) * nv + k;
+            for b in [b, next] {
+                if b < vv.len() && (dz[a] >= 0.0) != (dz[b] >= 0.0) {
+                    let f = dz[a] / (dz[a] - dz[b]);
+                    out.push([vv[a].x + f * (vv[b].x - vv[a].x), vv[a].y + f * (vv[b].y - vv[a].y)]);
+                }
             }
         }
     }
     out
+}
+
+/// Plan distance from (x, y) to the segment a–b.
+fn seg_dist(a: Vec3, b: Vec3, x: f64, y: f64) -> f64 {
+    let (ex, ey) = (b.x - a.x, b.y - a.y);
+    let l2 = ex * ex + ey * ey;
+    let t = if l2 > 0.0 { (((x - a.x) * ex + (y - a.y) * ey) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    let (dx, dy) = (x - a.x - t * ex, y - a.y - t * ey);
+    (dx * dx + dy * dy).sqrt()
 }
 
 /// Signed distance of `q` inside the edge line a → b of a
@@ -308,11 +328,6 @@ impl Moments {
     }
 }
 
-/// Column pressure p(δ, δ_p) and its slope ∂p/∂δ.
-fn pressure_slope(pack: &Snowpack, delta: f64, dp: f64) -> (f64, f64) {
-    let p = pack.pressure(Dual::<1>::var(delta, 0), <Dual<1> as Real>::cst(dp));
-    (p.v, p.d[0])
-}
 
 /// One element's sweep candidates, by row from `row0`: each row's runs of
 /// consecutive columns (first, last, offset of the first in `cands`).
@@ -399,6 +414,81 @@ struct Pass {
     raises: Vec<(i64, i64, f64)>,
     ncols: usize,
     max_sink: f64,
+    /// This step's column lists, recorded by the last full pass.
+    frozen: Option<Frozen>,
+}
+
+/// The columns a full f64 pass found under each lower triangle, within
+/// [`FREEZE_MARGIN`] of contact, so that the step's later passes, at poses
+/// within [`FREEZE_MOVE`] of the recording one, evaluate the same columns
+/// on the same faces without rasterizing again. A column whose centre
+/// crosses a crease between Newton iterates then keeps its face: the
+/// residual stays continuous within the step (a face switch is a jump in
+/// the force's direction that stalls Newton at |G| ≈ 10⁻⁴), and the
+/// assignment lags the pose by at most `FREEZE_MOVE`, far below a cell.
+#[derive(Clone, Debug, Default)]
+struct Frozen {
+    /// Vertices at the recording pose.
+    vv: Vec<Vec3>,
+    tris: Vec<FrozenTri>,
+    /// Plain columns.
+    cols: Vec<FCol>,
+    /// Every lower triangle of the element (oriented), and, for each
+    /// column near a crease, the ones whose planes bound its surface.
+    lower: Vec<[usize; 3]>,
+    near_tris: Vec<u32>,
+    /// Columns swept this step or near a crease, classified each pass.
+    special: Vec<SweptCol>,
+    rel: Vec<usize>,
+}
+
+/// A frozen plain column: grid index, centre, surface height z₀, δ_p,
+/// and its range in `Frozen::near_tris` (empty unless it lies within
+/// `CREASE_BAND` of a crease: its depth is then taken under the highest of
+/// those planes, the true surface of the convex section, so that a crease
+/// moving past it changes its force's direction only, not its depth).
+#[derive(Clone, Copy, Debug)]
+struct FCol {
+    ii: i64,
+    jj: i64,
+    x: f64,
+    y: f64,
+    zg: f64,
+    m: f64,
+    near: (u32, u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FrozenTri {
+    j: usize,
+    k: usize,
+    t3: [usize; 3],
+    crush: bool,
+    cols: (usize, usize),
+    special: (usize, usize),
+    rel: (usize, usize),
+}
+
+/// Depth margin (m) of the frozen column lists: columns this far above
+/// contact at the recording pose are kept.
+const FREEZE_MARGIN: f64 = 40e-6;
+/// Largest vertex travel (m, per coordinate) from the recording pose at
+/// which the frozen lists are used; beyond it a full pass records anew.
+const FREEZE_MOVE: f64 = 10e-6;
+
+/// Plan distance (m) from a crease within which a frozen column takes its
+/// depth under the true surface ([`FCol`]): twice the largest travel.
+fn crease_band() -> f64 {
+    2.0 * freeze_move()
+}
+
+fn freeze_move() -> f64 {
+    static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("FREEZE_MOVE").ok().and_then(|v| v.parse::<f64>().ok()).map_or(FREEZE_MOVE, |v| v * 1e-6))
+}
+fn freeze_margin() -> f64 {
+    static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("FREEZE_MARGIN").ok().and_then(|v| v.parse::<f64>().ok()).map_or(FREEZE_MARGIN, |v| v * 1e-6))
 }
 
 pub struct ColumnContact {
@@ -651,9 +741,9 @@ impl ColumnContact {
         let vi = |r: usize, k: usize| r * nv + k;
         // Where the element's faces lie below the surface at the guess:
         // the columns its contact reads at the end of the step lie within
-        // a ring spacing of it (and `SWEEP_MARGIN`).
+        // `SWEEP_MARGIN` of it.
         let shape = hull(wet_points(&vv, nv, &snow.terrain));
-        let reach = SWEEP_MARGIN + self.settings.ring_spacing;
+        let reach = SWEEP_MARGIN;
         let mut patches = Vec::new();
         let ri0 = el.rings.start;
         let at0 = |r: usize, k: usize| self.start[ri0 + r].as_ref().unwrap()[k];
@@ -790,7 +880,9 @@ impl ColumnContact {
     /// to evaluate over T (swept, near a crease), and the plain columns'
     /// raises.
     #[allow(clippy::too_many_arguments)]
-    fn f64_pass(&self, e: usize, snow: &Snow, sw: &Sweep, pv: &[Vec3], rvs: &[crate::math::Mat3], vv: &[Vec3], creases: &[Vec<(usize, [f64; 5])>], out: &mut Pass) {
+    fn f64_pass(&self, e: usize, snow: &Snow, sw: &Sweep, pv: &[Vec3], rvs: &[crate::math::Mat3], vv: &[Vec3], creases: &[Vec<(usize, [f64; 5])>], out: &mut Pass, mut rec: Option<&mut Frozen>) {
+        // Recording: reach FREEZE_MARGIN further into the air.
+        let mg = if rec.is_some() { freeze_margin() } else { 0.0 };
         out.tris.clear();
         out.swept.clear();
         out.rel.clear();
@@ -800,6 +892,7 @@ impl ColumnContact {
         let el = &self.elems[e];
         let first_ring = el.rings.start;
         let pack = &snow.pack;
+        let law = pack.column_eval(self.settings.round);
         let cols = &snow.columns;
         let c = cols.cell();
         let nr = el.rings.len();
@@ -817,14 +910,45 @@ impl ColumnContact {
         let dz: Vec<f64> = vv.iter().map(|q| z0(q.x, q.y) - q.z).collect();
         // Crushing friction: travel since the last commit.
         let travel = |r: usize| -> Option<Vec3> { self.ring_last[first_ring + r].map(|q0| pv[r] - q0) };
+        // Recording: every lower triangle of each strip with its plan box,
+        // for the depth of columns near a crease (`FCol`).
+        let band = crease_band();
+        let mut strip_lower: Vec<(u32, [f64; 4])> = Vec::new();
         for j in 0..nr - 1 {
             let tr_v = match (travel(j), travel(j + 1)) {
                 (Some(x), Some(y)) => Some((x + y) * 0.5),
                 _ => None,
             };
+            if let Some(r) = rec.as_deref_mut() {
+                strip_lower.clear();
+                for k in 0..nv {
+                    let k1 = (k + 1) % nv;
+                    let quad = [vi(j, k), vi(j, k1), vi(j + 1, k1), vi(j + 1, k)];
+                    let sec = &self.sections[first_ring + j];
+                    let outn = rvs[j].mul_vec(Vec3::new(0.0, sec.normals[k][0], sec.normals[k][1]));
+                    for tri in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
+                        let mut t3 = tri;
+                        let n = (vv[t3[1]] - vv[t3[0]]).cross(vv[t3[2]] - vv[t3[0]]);
+                        let n = if n.dot(outn) < 0.0 {
+                            t3.swap(1, 2);
+                            -n
+                        } else {
+                            n
+                        };
+                        if n.z >= -1e-9 * n.norm() || n.z.is_nan() {
+                            continue;
+                        }
+                        let bx = t3.iter().fold([f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], |b, &i| [b[0].min(vv[i].x), b[1].max(vv[i].x), b[2].min(vv[i].y), b[3].max(vv[i].y)]);
+                        strip_lower.push((r.lower.len() as u32, bx));
+                        r.lower.push(t3);
+                    }
+                }
+            }
             for k in 0..nv {
                 let k1 = (k + 1) % nv;
                 let quad = [vi(j, k), vi(j, k1), vi(j + 1, k1), vi(j + 1, k)];
+                // The quad's two edges along the ski (creases), in plan.
+                let crease_lines = [(vv[quad[0]], vv[quad[3]]), (vv[quad[1]], vv[quad[2]])];
                 // The whole face above the surface (by the terrain's
                 // curvature bound over its extent): no triangle of it
                 // can touch.
@@ -832,7 +956,7 @@ impl ColumnContact {
                 // The span only matters on curved terrain (slack·sq² is 0
                 // on a plane, whatever the span).
                 let sq = if slack > 0.0 { (1..4).fold(0.0_f64, |m, i| m.max((vv[quad[i]] - vv[quad[0]]).norm())) } else { 0.0 };
-                if dq + slack * sq * sq <= 0.0 {
+                if dq + slack * sq * sq + mg <= 0.0 {
                     continue;
                 }
                 // Outward normal of face k at ring j (for orientation).
@@ -852,7 +976,7 @@ impl ColumnContact {
                         continue;
                     }
                     let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
-                    let d = t3.map(|i| dz[i]);
+                    let d = t3.map(|i| dz[i] + mg);
                     let dmax = d.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x));
                     let span = if slack > 0.0 { (q[1] - q[0]).norm().max((q[2] - q[0]).norm()) } else { 0.0 };
                     if dmax + slack * span * span <= 0.0 {
@@ -913,6 +1037,7 @@ impl ColumnContact {
                     let has_rel = rel1 > rel0;
                     let (mut mo, mut mc) = (Moments::default(), Moments::default());
                     let sw0 = out.swept.len();
+                    let (fc0, fs0) = rec.as_ref().map_or((0, 0), |r| (r.cols.len(), r.special.len()));
                     for jj in j0..=j1 {
                         // The triangle's span on this row: columns more
                         // than a cell inside it are inside; the edge
@@ -961,13 +1086,28 @@ impl ColumnContact {
                                 _ => None,
                             };
                             let dv = zg - (al + be * xr + ga * yr);
+                            if let Some(r) = rec.as_deref_mut() {
+                                if near || cand.is_some() || all_dual {
+                                    r.special.push(SweptCol { ii, jj, x, y, zg, m, cand, near });
+                                } else if dv > m - law.eps - mg {
+                                    let n0 = r.near_tris.len() as u32;
+                                    if crease_lines.iter().any(|&(a, b)| seg_dist(a, b, x, y) < band) {
+                                        for &(ti, bx) in &strip_lower {
+                                            if x > bx[0] - band && x < bx[1] + band && y > bx[2] - band && y < bx[3] + band {
+                                                r.near_tris.push(ti);
+                                            }
+                                        }
+                                    }
+                                    r.cols.push(FCol { ii, jj, x, y, zg, m, near: (n0, r.near_tris.len() as u32) });
+                                }
+                            }
                             if let (Some(cd), false, false, true) = (&cand, near, all_dual, half == 0.0) {
                                 // Swept deeper than the face lies now, and
                                 // reloading from it leaves no pressure: zero
                                 // over T as well (the clamp), so no dual
                                 // evaluation. Kept as a raise for the memory.
                                 let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, x, y, zg);
-                                if bt > dv && pack.virgin(bt) - (bt - dv) * pack.ke < 0.0 {
+                                if bt > dv && law.reload_zero(dv, bt) {
                                     out.raises.push((ii, jj, bt));
                                     out.ncols += 1;
                                     out.max_sink = out.max_sink.max(dv);
@@ -978,14 +1118,13 @@ impl ColumnContact {
                                 out.swept.push(SweptCol { ii, jj, x, y, zg, m, cand, near });
                                 continue;
                             }
-                            if dv <= m {
+                            if dv <= m - law.eps {
                                 continue;
                             }
-                            let (p, kp) = pressure_slope(pack, dv, m);
+                            let (p, kp, ds) = law.pressure(dv, m);
                             mo.add(p, kp, xr, yr);
                             if crush && p > 0.0 {
-                                let band = pack.crossing(m) - m;
-                                let (chi, dchi) = if band <= 0.0 || dv >= m + band { (1.0, 0.0) } else { ((dv - m) / band, 1.0 / band) };
+                                let (chi, dchi) = law.crush_weight(dv, m, ds);
                                 mc.add(chi * p, chi * kp + dchi * p, xr, yr);
                             }
                             out.raises.push((ii, jj, dv));
@@ -994,6 +1133,14 @@ impl ColumnContact {
                         }
                     }
                     let sw1 = out.swept.len();
+                    if let Some(r) = rec.as_deref_mut() {
+                        let (fc1, fs1) = (r.cols.len(), r.special.len());
+                        if fc1 > fc0 || fs1 > fs0 {
+                            let fr0 = r.rel.len();
+                            r.rel.extend_from_slice(&out.rel[rel0..rel1]);
+                            r.tris.push(FrozenTri { j, k, t3, crush, cols: (fc0, fc1), special: (fs0, fs1), rel: (fr0, r.rel.len()) });
+                        }
+                    }
                     if mo.s[0] == 0.0 && sw0 == sw1 {
                         out.rel.truncate(rel0);
                         continue;
@@ -1004,10 +1151,99 @@ impl ColumnContact {
         }
     }
 
+    /// The f64 pass from the frozen column lists of this step (see
+    /// [`Frozen`]): the same output as [`ColumnContact::f64_pass`] for the
+    /// columns and faces recorded, at vertices `vv`.
+    fn frozen_pass(&self, e: usize, snow: &Snow, vv: &[Vec3], fr: &Frozen, out: &mut Pass) {
+        out.tris.clear();
+        out.swept.clear();
+        out.rel.clear();
+        out.raises.clear();
+        out.ncols = 0;
+        out.max_sink = 0.0;
+        let el = &self.elems[e];
+        let first_ring = el.rings.start;
+        let nv = self.sections[first_ring].len();
+        let law = snow.pack.column_eval(self.settings.round);
+        let half = 0.5 * self.settings.crease_filter * snow.columns.cell();
+        static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
+        // Planes z = a + b·x + c·y of the lower triangles, for the columns
+        // near a crease (a face turned up bounds nothing: −∞).
+        let planes: Vec<[f64; 3]> = fr
+            .lower
+            .iter()
+            .map(|t3| {
+                let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
+                let n = (q[1] - q[0]).cross(q[2] - q[0]);
+                if n.z >= -1e-9 * n.norm() || n.z.is_nan() {
+                    return [f64::NEG_INFINITY, 0.0, 0.0];
+                }
+                let (b, c) = (-n.x / n.z, -n.y / n.z);
+                [q[0].z - b * q[0].x - c * q[0].y, b, c]
+            })
+            .collect();
+        for ft in &fr.tris {
+            let t3 = ft.t3;
+            let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
+            let nval = (q[1] - q[0]).cross(q[2] - q[0]);
+            if nval.z >= -1e-9 * nval.norm() || nval.z.is_nan() {
+                continue;
+            }
+            let (o_x, o_y) = (q[0].x, q[0].y);
+            let dv_ = nval * (1.0 / nval.z);
+            let (al, be, ga) = (q[0].z, -dv_.x, -dv_.y);
+            let (mut mo, mut mc) = (Moments::default(), Moments::default());
+            for &FCol { ii, jj, x, y, zg, m, near } in &fr.cols[ft.cols.0..ft.cols.1] {
+                let (xr, yr) = (x - o_x, y - o_y);
+                let mut zs = al + be * xr + ga * yr;
+                for &ti in &fr.near_tris[near.0 as usize..near.1 as usize] {
+                    let pl = planes[ti as usize];
+                    zs = zs.max(pl[0] + pl[1] * x + pl[2] * y);
+                }
+                let dv = zg - zs;
+                if dv <= m - law.eps {
+                    continue;
+                }
+                let (p, kp, ds) = law.pressure(dv, m);
+                mo.add(p, kp, xr, yr);
+                if ft.crush && p > 0.0 {
+                    let (chi, dchi) = law.crush_weight(dv, m, ds);
+                    mc.add(chi * p, chi * kp + dchi * p, xr, yr);
+                }
+                out.raises.push((ii, jj, dv));
+                out.ncols += 1;
+                out.max_sink = out.max_sink.max(dv);
+            }
+            let sw0 = out.swept.len();
+            for w in &fr.special[ft.special.0..ft.special.1] {
+                let dv = w.zg - (al + be * (w.x - o_x) + ga * (w.y - o_y));
+                if let (Some(cd), false, false, true) = (&w.cand, w.near, all_dual, half == 0.0) {
+                    let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, w.x, w.y, w.zg);
+                    if bt > dv && law.reload_zero(dv, bt) {
+                        out.raises.push((w.ii, w.jj, bt));
+                        out.ncols += 1;
+                        out.max_sink = out.max_sink.max(dv);
+                        continue;
+                    }
+                }
+                out.swept.push(*w);
+            }
+            let sw1 = out.swept.len();
+            if mo.s[0] == 0.0 && sw0 == sw1 {
+                continue;
+            }
+            let rel0 = out.rel.len();
+            out.rel.extend_from_slice(&fr.rel[ft.rel.0..ft.rel.1]);
+            out.tris.push(TriRec { j: ft.j, k: ft.k, t3, o: [o_x, o_y], crush: ft.crush, mo, mc, swept: (sw0, sw1), rel: (rel0, out.rel.len()) });
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn eval<T: Real>(&self, e: usize, snow: &Snow, a: &BodyState<T>, b: &BodyState<T>, h: f64, sw: &Sweep, cache: Option<&Mutex<Pass>>, mut collect: Option<&mut Collect>) -> ElemEval<T> {
         let el = &self.elems[e];
         let pack = &snow.pack;
+        let law = pack.column_eval(self.settings.round);
         let c = snow.columns.cell();
         let c2 = c * c;
         let (av, bv) = (a.val(), b.val());
@@ -1087,8 +1323,27 @@ impl ColumnContact {
         // The accepted state is rebuilt from a normalized quaternion, so
         // the commit sees the last residual's pose to roundoff only.
         let same = pass.key.is_some_and(|k| k.iter().zip(&key).all(|(p, q)| (p - q).abs() <= 1e-12 * (1.0 + q.abs())));
-        if !same {
-            self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass);
+        // The frozen lists serve every f64 evaluation of the step (line
+        // searches, the commit), however far it strays, so that a Newton
+        // iteration sees one function. Only a Jacobian evaluation records
+        // anew, when the pose has moved more than FREEZE_MOVE.
+        let has_d = std::mem::size_of::<T>() != std::mem::size_of::<f64>();
+        let moved = |f: &Frozen| f.vv.iter().zip(&vv).fold(0.0f64, |m, (a, b)| m.max((a.x - b.x).abs()).max((a.y - b.y).abs()).max((a.z - b.z).abs()));
+        let stale = has_d && pass.frozen.as_ref().is_some_and(|f| moved(f) > freeze_move());
+        if !same || stale {
+            match pass.frozen.take() {
+                Some(fr) if !stale => {
+                    self.frozen_pass(e, snow, &vv, &fr, pass);
+                    pass.frozen = Some(fr);
+                }
+                _ if cache.is_some() => {
+                    let mut fr = Frozen::default();
+                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr));
+                    fr.vv.clone_from(&vv);
+                    pass.frozen = Some(fr);
+                }
+                _ => self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, None),
+            }
             pass.key = Some(key);
             pass.jac.clear();
             pass.jac.resize(nr, None);
@@ -1109,7 +1364,6 @@ impl ColumnContact {
         // Over T, a ring's pose is its value plus its Jacobian applied to
         // the nodes' increments δq (positions; world-frame rotations from
         // [δθ]× = δR·Rᵀ), exact to the first order duals carry.
-        let has_d = std::mem::size_of::<T>() != std::mem::size_of::<f64>();
         let mut dq = [T::zero(); 12];
         if has_d {
             for (s, sv, o) in [(a, &av, 0), (b, &bv, 6)] {
@@ -1236,16 +1490,17 @@ impl ColumnContact {
                     if let Some(col) = collect.as_deref_mut() {
                         col.raises.push((ii, jj, plastic(pack, bt.val())));
                     }
-                    (pack.virgin(bt) - (bt - delta) * pack.ke).max_r(T::zero())
+                    law.reload(delta, bt)
                 } else {
-                    if delta.val() <= m {
+                    let dv = delta.val();
+                    if dv <= m - law.eps {
                         continue;
                     }
-                    let pr = pack.pressure(delta, T::cst(m));
-                    if crush && pr.val() > 0.0 {
-                        let band = pack.crossing(m) - m;
-                        let chi = if band <= 0.0 || delta.val() >= m + band { T::cst(1.0) } else { (delta - m) / band };
-                        let w = chi * pr;
+                    let (p, kp, ds) = law.pressure(dv, m);
+                    let pr = (delta - dv) * kp + p;
+                    if crush && p > 0.0 {
+                        let (c, dc) = law.crush_weight(dv, m, ds);
+                        let w = ((delta - dv) * dc + c) * pr;
                         if near {
                             crush_w = w;
                         } else {
@@ -1450,7 +1705,9 @@ impl ForceSystem for ColumnContact {
             self.scan(e, ctx.snow, &a, &b)
         });
         for p in self.passes.iter_mut() {
-            p.get_mut().expect("pass cache").key = None;
+            let p = p.get_mut().expect("pass cache");
+            p.key = None;
+            p.frozen = None;
         }
     }
     fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
@@ -1547,7 +1804,7 @@ impl ForceSystem for ColumnContact {
         columns.keep(self.t, &self.outline, self.reach);
         columns.forget();
         let mem = |x: f64, y: f64, z: f64| pack.plastic_after(terrain.height(x, y) - z);
-        columns.settle(&self.ahead, SWEEP_MARGIN + self.settings.ring_spacing, &mem);
+        columns.settle(&self.ahead, SWEEP_MARGIN, &mem);
     }
     crate::forward_terms!();
 }

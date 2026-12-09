@@ -8,7 +8,7 @@ pub mod model;
 pub mod profile;
 pub mod section;
 
-pub use columns::{ColumnContact, ColumnSettings};
+pub use columns::{COLUMN_ROUND, ColumnContact, ColumnSettings};
 pub use contact::{Bristle, ContactSettings, ContactView, SkiContact, StationReport};
 pub use design::{EdgeTune, Plate, SkiDesign, base, preset, presets, uniform_test_beam};
 pub use model::{Attachment, Discretization, Placement, SkiModel, Station};

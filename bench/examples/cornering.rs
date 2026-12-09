@@ -20,6 +20,7 @@
 //! (`COLUMN_NEWTON_TOL`). CONTACT=stations: the station contact (0002,
 //! 0003, 0009); then CELL is its memory cell (mm; 2). TOL: Newton
 //! tolerance (m/s and N·s). EDGE_R: steel edge corner radius (mm; 0.05).
+//! ROUND: the column law's corner rounding ε (µm; `COLUMN_ROUND`).
 //! DEMAND=k: replaces F by the push that makes the lateral demand on the
 //! snow k·tan θ of the vertical load (a carve needs k < 1).
 //! DRIVE=path: the drive holds the speed along the path and pushes across it
@@ -65,7 +66,7 @@ fn main() {
         h,
         disc: Discretization::default(),
         contact: ContactSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ..ContactSettings::default() },
-        columns: (std::env::var("CONTACT").as_deref() != Ok("stations")).then(|| ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok() }),
+        columns: (std::env::var("CONTACT").as_deref() != Ok("stations")).then(|| ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6) }),
     };
     let mut c = Corner::build(&spec);
     if let Some(cell) = env("CELL") {

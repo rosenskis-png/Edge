@@ -257,6 +257,159 @@ impl Snowpack {
             ((delta - de) * slope, slope)
         }
     }
+
+    /// The column law as the column contact evaluates it, with its kinks
+    /// rounded over ±`eps` (m): see [`ColumnEval`].
+    pub fn column_eval(&self, eps: f64) -> ColumnEval<'_> {
+        let lin = self.column.linear_hardness();
+        let ratio = lin.map_or(0.0, |h| self.ke / (self.ke - h));
+        ColumnEval { pack: self, ke: self.ke, de: self.elastic_limit(), onset: self.onset, lin, ratio, eps }
+    }
+}
+
+/// max(0, u) with its corner rounded over |u| < ε by (u + ε)²/(4ε): C¹,
+/// equal to max(0, u) outside the band and above it by at most ε/4 inside.
+/// Value and slope. ε = 0 is the plain ramp.
+#[inline]
+pub fn ramp(u: f64, eps: f64) -> (f64, f64) {
+    if u <= -eps {
+        (0.0, 0.0)
+    } else if u >= eps {
+        (u, 1.0)
+    } else {
+        let w = u + eps;
+        (w * w / (4.0 * eps), w / (2.0 * eps))
+    }
+}
+
+/// [`ramp`] over any [`Real`].
+#[inline]
+pub fn ramp_r<T: Real>(u: T, eps: f64) -> T {
+    let v = u.val();
+    if v <= -eps {
+        T::zero()
+    } else if v >= eps {
+        u
+    } else {
+        (u + eps).sq() * (0.25 / eps)
+    }
+}
+
+/// The column law p(δ, δ_p) of [`Snowpack::pressure`] as the column
+/// contact evaluates it (decision 0010): f64 with its slope, the linear
+/// column law's constants hoisted, and its two corners rounded over ±ε:
+/// contact onset at δ_p (slope 0 → k_e) and the reload line meeting the
+/// virgin curve at δ* (k_e → p_v'). Each corner becomes the C¹ blend of
+/// [`ramp`], so Newton meets no slope jump; p moves by at most k_e·ε/4,
+/// only within ε of a corner (ε = 1 µm against sinkages of 0.1–5 mm).
+/// ε = 0 is the sharp law.
+#[derive(Clone, Copy, Debug)]
+pub struct ColumnEval<'a> {
+    pack: &'a Snowpack,
+    pub ke: f64,
+    de: f64,
+    onset: f64,
+    lin: Option<f64>,
+    ratio: f64,
+    pub eps: f64,
+}
+
+impl ColumnEval<'_> {
+    /// Virgin pressure p_v(δ) and its slope.
+    #[inline]
+    fn virgin(&self, delta: f64) -> (f64, f64) {
+        if delta <= 0.0 {
+            (0.0, 0.0)
+        } else if delta <= self.de {
+            (self.ke * delta, self.ke)
+        } else if let Some(h) = self.lin {
+            (self.onset + h * (delta - self.de), h)
+        } else {
+            let p = self.pack.column.pressure(crate::math::Dual::<1>::var(delta - self.de, 0));
+            (self.onset + p.v, p.d[0])
+        }
+    }
+    /// δ* ([`Snowpack::crossing`]).
+    #[inline]
+    pub fn crossing(&self, dp: f64) -> f64 {
+        match self.lin {
+            Some(_) => self.de + if dp > 0.0 { self.ratio * dp } else { 0.0 },
+            None => self.pack.crossing(dp),
+        }
+    }
+    /// The virgin slope just past δ*.
+    #[inline]
+    fn slope_past(&self, ds: f64) -> f64 {
+        match self.lin {
+            Some(h) => h,
+            None => {
+                let u = ds - self.de;
+                self.pack.column.pressure(crate::math::Dual::<1>::var(u.max(0.0), 0)).d[0]
+            }
+        }
+    }
+    /// p(δ, δ_p), ∂p/∂δ and δ*. Zero for δ ≤ δ_p − ε.
+    #[inline]
+    pub fn pressure(&self, delta: f64, dp: f64) -> (f64, f64, f64) {
+        let x = delta - dp;
+        let ds = self.crossing(dp);
+        if x <= -self.eps {
+            return (0.0, 0.0, ds);
+        }
+        let (mut p, mut k) = if x <= 0.0 {
+            (0.0, 0.0)
+        } else {
+            let e = self.ke * x;
+            let (v, hv) = self.virgin(delta);
+            if e <= v { (e, self.ke) } else { (v, hv) }
+        };
+        if self.eps > 0.0 {
+            if x.abs() < self.eps {
+                let (r, s) = ramp(x, self.eps);
+                p += self.ke * (r - x.max(0.0));
+                k += self.ke * (s - if x > 0.0 { 1.0 } else { 0.0 });
+            }
+            let u = delta - ds;
+            if u.abs() < self.eps {
+                let dh = self.slope_past(ds) - self.ke;
+                let (r, s) = ramp(u, self.eps);
+                p += dh * (r - u.max(0.0));
+                k += dh * (s - if u > 0.0 { 1.0 } else { 0.0 });
+            }
+        }
+        (p, k, ds)
+    }
+    /// Crush-front weight χ(δ) (0 at δ_p rising to 1 at δ*: the share of
+    /// the column's pressure that is crushing new snow) and its slope, with
+    /// the same rounded corners.
+    #[inline]
+    pub fn crush_weight(&self, delta: f64, dp: f64, ds: f64) -> (f64, f64) {
+        let x = delta - dp;
+        let band = ds - dp;
+        if band <= 1e-3 * self.eps {
+            if self.eps > 0.0 {
+                let (_, s) = ramp(x, self.eps);
+                let ds_ = if x.abs() < self.eps { 0.5 / self.eps } else { 0.0 };
+                return (s, ds_);
+            }
+            return (1.0, 0.0);
+        }
+        let (r1, s1) = ramp(x, self.eps);
+        let (r2, s2) = ramp(x - band, self.eps);
+        ((r1 - r2) / band, (s1 - s2) / band)
+    }
+    /// Elastic reload from a swept depth b: max(0, p_v(b) − k_e(b − δ)),
+    /// its onset rounded. Over any [`Real`] (b may depend on the state).
+    #[inline]
+    pub fn reload<T: Real>(&self, delta: T, b: T) -> T {
+        let u = delta - b + self.pack.virgin(b) * (1.0 / self.ke);
+        ramp_r(u, self.eps) * self.ke
+    }
+    /// Whether [`ColumnEval::reload`] is zero at f64 values.
+    #[inline]
+    pub fn reload_zero(&self, delta: f64, b: f64) -> bool {
+        self.pack.virgin_f64(b) - (b - delta) * self.ke <= -self.ke * self.eps
+    }
 }
 
 /// Provisional constants (docs/constants.md): no source yet.
@@ -376,6 +529,49 @@ mod tests {
         for &x in &[0.5 * de, 2.0 * de] {
             let e = sp.energy(Dual::<1>::var(x, 0), Dual::<1>::cst(0.0));
             assert!((e.d[0] - sp.virgin_f64(x)).abs() < 1e-6 * sp.virgin_f64(x));
+        }
+    }
+
+    #[test]
+    fn column_eval_rounds_corners() {
+        for sp in [Snowpack::federolf_average(), Snowpack::mossner("m", 0.67e9), Snowpack::federolf_soft()] {
+            let sharp = sp.column_eval(0.0);
+            let eps = 1e-5;
+            let law = sp.column_eval(eps);
+            for &dp in &[0.0, 0.4e-3, 2e-3] {
+                let ds = sp.crossing(dp);
+                assert!((sharp.crossing(dp) - ds).abs() < 1e-15);
+                // Sharp: the plain law, everywhere.
+                for i in -20..200 {
+                    let d = dp + i as f64 * 0.05e-3;
+                    let (p, _, _) = sharp.pressure(d, dp);
+                    let q = sp.pressure(d, dp);
+                    assert!((p - q).abs() <= 1e-9 * q.abs().max(1.0), "sharp {d} {dp}: {p} vs {q}");
+                }
+                // Rounded: within k_e·ε/4 of the sharp law, equal outside
+                // the bands, slope by finite differences, slope continuous.
+                let mut last = None;
+                for i in -300..3000 {
+                    let d = dp - 3.0 * eps + (i as f64 + 0.37) * 0.01 * eps;
+                    let (p, k, _) = law.pressure(d, dp);
+                    let q = sp.pressure(d, dp);
+                    assert!(p >= 0.0 && (p - q).abs() <= 0.25 * sp.ke * eps * (1.0 + 1e-9), "{d}: {p} vs {q}");
+                    if (d - dp).abs() > eps && (d - ds).abs() > eps {
+                        assert!((p - q).abs() <= 1e-9 * q.abs().max(1.0));
+                    }
+                    let h = 1e-5 * eps;
+                    let fd = (law.pressure(d + h, dp).0 - law.pressure(d - h, dp).0) / (2.0 * h);
+                    assert!((k - fd).abs() <= 1e-3 * sp.ke, "slope at {d}: {k} vs {fd}");
+                    if let Some(kl) = last {
+                        assert!((k - kl as f64).abs() <= 0.02 * sp.ke, "slope jump at {d}");
+                    }
+                    last = Some(k);
+                    let (c, dc) = law.crush_weight(d, dp, ds);
+                    assert!((0.0..=1.0 + 1e-12).contains(&c));
+                    let fdc = (law.crush_weight(d + h, dp, ds).0 - law.crush_weight(d - h, dp, ds).0) / (2.0 * h);
+                    assert!((dc - fdc).abs() <= 1e-3 * (1.0 / eps), "χ slope at {d}");
+                }
+            }
         }
     }
 }

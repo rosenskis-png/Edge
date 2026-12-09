@@ -86,6 +86,26 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
 - **Memory is transient and local:** forgotten farther than the reach (binding to farther ski end, 1.13 m on the GS ski) from the hull of the skis' outlines. Replaced a 2 s timer, 2026-12-08: 127 tiles at 8 m/s instead of 413, the same results, independent of speed.
 - **Performance is a gate.** The contact must fit real time for two skis on the target desktop.
 
+## Frozen column lists and the rounded law (2026-12-09)
+**Why Newton stalled.** Not the law's kinks: a column whose centre crosses a crease between iterates changes face, and its force changes direction (at the edge, by up to 90° across the 8 facets of the edge corner, each ≈ 0.01 mm wide). The residual is then discontinuous at the 10⁻⁴ level. A finite-difference probe at ε = 10⁻⁸ returns noise there, and iterates churn until the face set settles (4–6 iterations, line-search stalls, retries). The crease filter removed the jumps but blunted the edge (withdrawn, constants).
+
+**Frozen lists.** The first Jacobian evaluation of a step rasterizes as before and records, per lower triangle, its columns within `FREEZE_MARGIN` (40 µm) of contact. Every f64 evaluation of the step (line searches, the commit) evaluates those lists at the current pose, however far it strays, so a Newton iteration sees one function. A Jacobian evaluation records anew only when a vertex has moved more than `FREEZE_MOVE` (10 µm) from the recording pose. A column within twice that of a crease takes its depth under the highest of the nearby lower planes (the convex section's true surface), so only its force direction is frozen and the depth stays continuous. 50 µm and more breaks ice (the hold spins out): its contact strip is ≈ 40 µm deep.
+
+**Rounded law.** The onset corner (slope 0 → k_e at δ_p) and the reload/virgin crossing (k_e → p_v′ at δ*) are C¹ blends over ±ε, ε = `COLUMN_ROUND` = 1 µm, as is the crush weight χ and the swept reload. Each corner adds k_e·c(u) with c(u) = (u+ε)²/(4ε) − max(u, 0): the ramp's box filter of half-width ε. p moves by at most k_e·ε/4, only within ε of a corner. The user accepted the rounding (2026-12-09: "behaviour feels right" over micrometres).
+
+**Exact wet hull.** Ring-to-ring edge crossings of the surface are included, so the sweep scan's reach is `SWEEP_MARGIN` alone, not a ring spacing more.
+
+**Results** (`bench/perf.sh`, 41 scenarios across speed 0–45 m/s, edge 15–65°, eight snows, slopes, headings to the fall line, waves, skids, holds; 4 threads, same host, back to back):
+
+| | mean RT | worst 60 Hz frame | Newton its (carve 15 m/s stuben) | behaviour |
+|---|---|---|---|---|
+| before | 3.56 | 45.8 | 4.81 | — |
+| frozen lists + rounding | 2.32 | 33.2 | 2.32 | same readings within 0.1–0.5 m in R_path; hold on ice 2.0 → 1.1 mm |
+
+The reference tier agrees with the recorded values on every gate (identity native = WASM; carve 8 m/s across cells and steps; carve 40 m/s 26.7 m; speed 14 m/s 37.3 m; skid 45 m/s drag 0.391, side 0.587; Tada; rig skid). Hold drift 1.137 mm from 1.5 to 3 s (was 1.146 frozen-only, 1.328 before: the old figure was not converged at 10⁻⁶, constants).
+
+**Chord iterations** (`NewtonSettings::chord`: reuse the factored Jacobian after a full step that cut the residual more than 10×; converge on a chord step only if it cut the residual below 0.25 of the last) save 12–15 % and are off by default.
+
 ## Results
 **Fresh snow, static** (`contactcmp`, 6 mm deep):
 - The vertical force agrees with the station contact within 1.6 %.

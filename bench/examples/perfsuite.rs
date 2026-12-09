@@ -1,0 +1,364 @@
+//! Cost and behaviour suite: one GS ski on the cornering carriage (0007)
+//! across speeds, edge angles, snows, slopes, headings to the fall line,
+//! uneven snow, skids and static holds. Per scenario: wall time per step
+//! against simulated time (real-time factor, mean and worst 60 Hz frame),
+//! Newton iterations, retries and failures, and behaviour readings that a
+//! real ski fixes: a carve runs on its edge line (R_path ≈ R_e, no slip), a
+//! skid keeps its slip and drags, a ski on edge holds a traverse (mm of
+//! drift), and the snow load does not chatter (load cv).
+//!
+//! A slope tilts gravity by `slope` with the fall line `fall` degrees left
+//! of the launch heading, so the ski meets the fall line at every heading
+//! as it turns. Uneven snow: a 4 m wave of `wave` mm amplitude across the
+//! launch heading and a 2.3 m one of 0.3·`wave` at 40°. The carriage has no
+//! legs to absorb them, so at speed the ski leaves the snow and lands: a
+//! stress case for contact loss, not a skiing one.
+//!
+//! Usage: perfsuite [filter…] (scenarios whose name contains any filter;
+//! `=name` matches the whole name).
+//! Env: EDGE_THREADS, T (s run after launch; 1), H (ms; default 2 up to
+//! 20 m/s, 1 above), CELL (mm), RING (mm), ROUND (µm), TOL, CHORD (0/1),
+//! FILTER (crease filter, cells), FDEPTH, DY (µm lateral offset of the
+//! rig against the grid). TRACE=i prints the Newton trace of
+//! steps i ± 2; RETRYLOG=1 the first failed solves. LIST=1 prints names only.
+use edge_bench::corner::{Corner, CornerSpec};
+use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
+use edge_core::math::{Vec3, det};
+use edge_core::ski::{ColumnSettings, ContactSettings, Discretization};
+use edge_core::snow::{Columns, Snowpack, Terrain, Wave};
+use std::io::Write;
+use std::time::Instant;
+
+fn env(k: &str) -> Option<f64> {
+    std::env::var(k).ok().and_then(|s| s.parse().ok())
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    /// Lateral demand on the snow k·tan θ of the vertical load (a carve
+    /// for k < 1).
+    Carve(f64),
+    /// Heading held at this slip (deg, the report's sign) from the path.
+    Skid(f64),
+    /// Speed 0, this side force (N, + toward the inside).
+    Hold(f64),
+}
+
+#[derive(Clone)]
+struct Sc {
+    name: String,
+    snow: &'static str,
+    v: f64,
+    edge: f64,
+    mode: Mode,
+    slope: f64,
+    fall: f64,
+    wave: f64,
+    load: f64,
+}
+
+fn snowpack(k: &str) -> Snowpack {
+    match k {
+        "stuben" => Snowpack::mossner("Stuben (Mössner 2014 Table 1)", 0.670e9),
+        "soft" => Snowpack::soft_piste(),
+        "groomed" => Snowpack::groomed(),
+        "hard" => Snowpack::hard_piste(),
+        "ice" => Snowpack::glacier(),
+        "fsoft" => Snowpack::federolf_soft(),
+        "favg" => Snowpack::federolf_average(),
+        "fhard" => Snowpack::federolf_hard(),
+        _ => panic!("snow {k}"),
+    }
+}
+
+fn scenarios() -> Vec<Sc> {
+    let base = Sc { name: String::new(), snow: "stuben", v: 15.0, edge: 35.0, mode: Mode::Carve(0.5), slope: 0.0, fall: 0.0, wave: 0.0, load: 43.0 };
+    let mut out = Vec::new();
+    let mut add = |name: String, s: Sc| out.push(Sc { name, ..s });
+    for v in [5.0, 10.0, 15.0, 20.0, 30.0, 45.0] {
+        add(format!("carve v{v} e35 stuben"), Sc { v, ..base.clone() });
+    }
+    for edge in [15.0, 50.0, 65.0] {
+        add(format!("carve v15 e{edge} stuben"), Sc { edge, ..base.clone() });
+    }
+    add("carve v30 e15 stuben".into(), Sc { v: 30.0, edge: 15.0, ..base.clone() });
+    add("carve v20 e50 stuben load90".into(), Sc { v: 20.0, edge: 50.0, load: 90.0, ..base.clone() });
+    for snow in ["soft", "groomed", "hard", "ice", "fsoft", "favg", "fhard"] {
+        add(format!("carve v15 e35 {snow}"), Sc { snow, ..base.clone() });
+    }
+    add("carve v30 e50 hard".into(), Sc { v: 30.0, edge: 50.0, snow: "hard", ..base.clone() });
+    add("carve v45 e35 ice".into(), Sc { v: 45.0, snow: "ice", ..base.clone() });
+    for fall in [0.0, 90.0, 180.0, 270.0] {
+        add(format!("slope25 fall{fall} carve v15 e35 stuben"), Sc { slope: 25.0, fall, ..base.clone() });
+    }
+    for (v, wave) in [(15.0, 5.0), (30.0, 5.0), (15.0, 15.0)] {
+        add(format!("wave{wave} carve v{v} e35 stuben"), Sc { v, wave, ..base.clone() });
+    }
+    for slip in [5.0, 20.0, 45.0, 80.0] {
+        add(format!("skid v10 slip{slip} e35 stuben"), Sc { v: 10.0, mode: Mode::Skid(-slip), ..base.clone() });
+    }
+    add("skid v30 slip30 e35 stuben".into(), Sc { v: 30.0, mode: Mode::Skid(-30.0), ..base.clone() });
+    add("skid v45 slip30 e35 stuben".into(), Sc { v: 45.0, mode: Mode::Skid(-30.0), ..base.clone() });
+    add("skid v10 slip30 e20 hard".into(), Sc { v: 10.0, edge: 20.0, snow: "hard", mode: Mode::Skid(-30.0), ..base.clone() });
+    add("skid v10 slip30 e20 ice".into(), Sc { v: 10.0, edge: 20.0, snow: "ice", mode: Mode::Skid(-30.0), ..base.clone() });
+    add("skid v10 slip30 e35 fsoft".into(), Sc { v: 10.0, snow: "fsoft", mode: Mode::Skid(-30.0), ..base.clone() });
+    add("hold e35 stuben F-170".into(), Sc { v: 0.0, mode: Mode::Hold(-170.0), ..base.clone() });
+    add("hold e35 ice F-170".into(), Sc { v: 0.0, snow: "ice", mode: Mode::Hold(-170.0), ..base.clone() });
+    add("slope30 traverse hold e35 stuben".into(), Sc { v: 0.0, slope: 30.0, fall: -90.0, mode: Mode::Hold(0.0), ..base.clone() });
+    add("slope30 traverse hold e40 hard".into(), Sc { v: 0.0, edge: 40.0, snow: "hard", slope: 30.0, fall: -90.0, mode: Mode::Hold(0.0), ..base.clone() });
+    // Edged less than the slope is steep, the base tips downhill: a ski on
+    // hard snow side-slips.
+    add("slope30 sideslip e20 hard".into(), Sc { v: 0.0, edge: 20.0, snow: "hard", slope: 30.0, fall: -90.0, mode: Mode::Hold(0.0), ..base.clone() });
+    out
+}
+
+struct Out {
+    steps: usize,
+    sim: f64,
+    wall: f64,
+    worst_frame: f64,
+    iters: f64,
+    line: f64,
+    retries: usize,
+    failed: Option<String>,
+    behaviour: String,
+    flag: bool,
+}
+
+fn run(sc: &Sc, t_run: f64) -> Out {
+    let h = env("H").map_or(if sc.v > 20.0 { 1e-3 } else { 2e-3 }, |x| x * 1e-3);
+    let spec = CornerSpec {
+        ski: mossner_ski("gs"),
+        pack: snowpack(sc.snow),
+        load: sc.load,
+        edge_angle: -sc.edge.to_radians(),
+        pitch_kr: 0.0,
+        h,
+        disc: Discretization::default(),
+        contact: ContactSettings::default(),
+        columns: Some(ColumnSettings { ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), ..ColumnSettings::default() }),
+    };
+    let mut c = Corner::build(&spec);
+    if sc.wave > 0.0 {
+        let a = sc.wave * 1e-3;
+        let k1 = std::f64::consts::TAU / 4.0;
+        let k2 = std::f64::consts::TAU / 2.3;
+        let (s, co) = (det::sin(40f64.to_radians()), det::cos(40f64.to_radians()));
+        let waves = vec![Wave { amplitude: a, kx: 0.0, ky: k1, phase: 0.0 }, Wave { amplitude: 0.3 * a, kx: k2 * co, ky: k2 * s, phase: 0.0 }];
+        c.world.snow.terrain = Terrain::slope(Vec3::ZERO, 0.0, waves);
+        // Start clear of the highest crest; the settle lets it down.
+        for b in c.world.bodies.iter_mut() {
+            b.x.z += 1.5 * a;
+        }
+    }
+    // A lateral offset (µm) of the whole rig against the column grid: at
+    // launch the ski lies along the grid's rows, so this probes how its
+    // edge line meets the cells.
+    if let Some(dy) = env("DY") {
+        for b in c.world.bodies.iter_mut() {
+            b.x.y += dy * 1e-6;
+        }
+    }
+    if let Some(cell) = env("CELL") {
+        c.world.snow.columns = Columns::new(cell * 1e-3);
+    } else {
+        c.world.snow.columns = Columns::new(0.5e-3);
+    }
+    if let Some(tol) = env("TOL") {
+        c.world.newton.tol_velocity = tol;
+        c.world.newton.tol_residual = tol;
+    }
+    if let Some(ch) = env("CHORD") {
+        c.world.newton.chord = ch != 0.0;
+    }
+    let (sa, ca) = (det::sin(sc.slope.to_radians()), det::cos(sc.slope.to_radians()));
+    let (sf, cf) = (det::sin(sc.fall.to_radians()), det::cos(sc.fall.to_radians()));
+    c.world.gravity = Vec3::new(9.81 * sa * cf, 9.81 * sa * sf, -9.81 * ca);
+    let g_n = 9.81 * ca;
+    let mut out = Out { steps: 0, sim: 0.0, wall: 0.0, worst_frame: 0.0, iters: 0.0, line: 0.0, retries: 0, failed: None, behaviour: String::new(), flag: false };
+    for i in 0..(0.3 / h).round() as usize {
+        if let Err(e) = c.world.step_retry(RETRY_DEPTH) {
+            out.failed = Some(format!("settle step {i}: {e:?}"));
+            return out;
+        }
+    }
+    let r0 = c.edge_radius();
+    let tan_e = det::tan(sc.edge.to_radians());
+    {
+        let d = c.drive_mut();
+        d.c_lat = 0.0;
+        d.pitch_free = true;
+        d.speed = sc.v;
+        match sc.mode {
+            Mode::Carve(k) => d.lateral = sc.load * (sc.v * sc.v / r0 - k * g_n * tan_e),
+            Mode::Skid(b) => {
+                d.lateral = 0.0;
+                d.path = true;
+                d.slip = Some(b.to_radians());
+                (d.yaw_k, d.yaw_c) = (2.0e4, 300.0);
+            }
+            Mode::Hold(f) => {
+                d.lateral = f;
+                d.c_v = 0.0;
+            }
+        }
+    }
+    match sc.mode {
+        Mode::Skid(b) => c.launch_at(sc.v, 0.0, b.to_radians()),
+        Mode::Carve(_) => c.launch(sc.v, sc.v / r0),
+        Mode::Hold(_) => c.launch(0.0, 0.0),
+    }
+    c.world.t = 0.0;
+    if std::env::var("RETRYLOG").is_ok() {
+        c.world.retry_log = Some(Vec::new());
+    }
+    let n = (t_run / h).round() as usize;
+    let per_frame = ((1.0 / 60.0) / h).round() as usize;
+    let start = c.world.bodies[c.carriage].x;
+    let heading = |c: &Corner| {
+        let v = c.world.bodies[c.carriage].v;
+        det::atan2(v.y, v.x)
+    };
+    let (mut last_head, mut last_pos) = (heading(&c), start);
+    let every = (0.05 / h).round() as usize;
+    // Second-half samples: (1/R_path, R_e, slip) and snow load per step.
+    let (mut curv, mut re_sum, mut slip_sum, mut ns) = (0.0, 0.0, 0.0, 0.0);
+    let (mut l1, mut l2, mut nl) = (0.0, 0.0, 0.0);
+    let mut path_f = [0.0; 3];
+    let (mut frame_wall, mut frame_n) = (0.0, 0);
+    for i in 1..=n {
+        let trace = env("TRACE").is_some_and(|k| (i as f64 - k).abs() < 3.0);
+        if trace {
+            c.world.newton_trace = Some(Vec::new());
+        }
+        let t0 = Instant::now();
+        let res = c.world.step_retry(RETRY_DEPTH);
+        if let (true, Some(t)) = (trace, c.world.newton_trace.take()) {
+            println!("  step {i}:");
+            for r in &t {
+                println!("    |G| {:.3e}  α {:.3}  |G'| {:.3e}  |d| {:.3e}  probe {:+.3} {:+.3}", r[0], r[1], r[2], r[3], r[4], r[5]);
+            }
+        }
+        let dt = t0.elapsed().as_secs_f64();
+        out.wall += dt;
+        frame_wall += dt;
+        frame_n += 1;
+        if frame_n == per_frame {
+            out.worst_frame = out.worst_frame.max(frame_wall / (per_frame as f64 * h));
+            (frame_wall, frame_n) = (0.0, 0);
+        }
+        match res {
+            Ok((st, solves)) => {
+                out.iters += st.iterations as f64;
+                out.line += st.line_evals as f64;
+                out.retries += solves - 1;
+            }
+            Err(e) => {
+                out.failed = Some(format!("step {i}: {e:?}"));
+                break;
+            }
+        }
+        out.steps = i;
+        if i > n / 2 {
+            let reps = c.contact().reports();
+            let load: f64 = reps.iter().map(|r| r.load).sum();
+            l1 += load;
+            l2 += load * load;
+            nl += 1.0;
+            let v = c.world.bodies[c.carriage].v;
+            let vh = (v.x * v.x + v.y * v.y).sqrt();
+            if vh > 0.1 {
+                let ph = Vec3::new(v.x, v.y, 0.0) * (1.0 / vh);
+                let f = reps.iter().fold(Vec3::ZERO, |a, r| a + r.force + r.friction);
+                path_f[0] -= f.dot(ph);
+                path_f[1] += f.dot(Vec3::Z.cross(ph));
+                path_f[2] += f.z;
+            }
+        }
+        if i % every == 0 && sc.v > 0.0 {
+            let b = &c.world.bodies[c.carriage];
+            let (v, x) = (b.v, b.x);
+            let hd = heading(&c);
+            if i > n / 2 {
+                let ds = ((x.x - last_pos.x).powi(2) + (x.y - last_pos.y).powi(2)).sqrt();
+                let vh = (v.x * v.x + v.y * v.y).sqrt();
+                let ax = b.rot().col(0);
+                curv += (hd - last_head) / ds;
+                re_sum += c.edge_radius();
+                slip_sum += det::asin((ax.x * v.y - ax.y * v.x) / ((ax.x * ax.x + ax.y * ax.y).sqrt() * vh)).to_degrees();
+                ns += 1.0;
+            }
+            last_head = hd;
+            last_pos = x;
+        }
+    }
+    out.sim = out.steps as f64 * h;
+    if let Some(log) = c.world.retry_log.take() {
+        for l in log.iter().take(3) {
+            println!("  retry: {l}");
+        }
+    }
+    let cv = if nl > 0.0 { ((l2 / nl - (l1 / nl).powi(2)).max(0.0)).sqrt() / (l1 / nl) } else { f64::NAN };
+    let x = c.world.bodies[c.carriage].x;
+    let drift = ((x.x - start.x).powi(2) + (x.y - start.y).powi(2)).sqrt() * 1e3;
+    out.behaviour = match sc.mode {
+        Mode::Carve(_) if ns > 0.0 => {
+            let (rp, re, slip) = (ns / curv, re_sum / ns, slip_sum / ns);
+            out.flag = sc.slope == 0.0 && sc.wave == 0.0 && (!((0.85..=1.15).contains(&(rp / re))) || slip.abs() > 1.5);
+            format!("R_path {rp:6.1} R_e {re:6.1} slip {slip:+5.2}° load cv {cv:.3}")
+        }
+        Mode::Skid(_) if ns > 0.0 => {
+            let slip = slip_sum / ns;
+            out.flag = !(path_f[0] > 0.0 && path_f[2] > 0.0) || !slip.is_finite();
+            format!("drag {:.3} side {:+.3} per vertical, slip {slip:+5.1}° load cv {cv:.3}", path_f[0] / path_f[2], path_f[1] / path_f[2])
+        }
+        Mode::Hold(_) => {
+            out.flag = if sc.name.contains("sideslip") { drift < 20.0 } else { drift > 5.0 };
+            format!("drift {drift:.2} mm in {:.1} s load cv {cv:.3}", out.sim)
+        }
+        _ => String::new(),
+    };
+    out
+}
+
+fn main() {
+    let filters: Vec<String> = std::env::args().skip(1).collect();
+    let list: Vec<Sc> = scenarios().into_iter().filter(|s| filters.is_empty() || filters.iter().any(|f| f.strip_prefix('=').map_or(s.name.contains(f.as_str()), |x| s.name == x))).collect();
+    if std::env::var("LIST").is_ok() {
+        for s in &list {
+            println!("{}", s.name);
+        }
+        return;
+    }
+    let t_run = env("T").unwrap_or(1.0);
+    let threads = std::env::var("EDGE_THREADS").unwrap_or("auto".into());
+    println!("perfsuite: {} scenarios, {t_run} s each after a 0.3 s settle, threads {threads}", list.len());
+    println!("{:<40} {:>4} {:>7} {:>6} {:>6} {:>5} {:>5} {:>3}  behaviour", "scenario", "h", "ms/step", "RT", "frame", "its", "line", "rty");
+    let (mut sum_rt, mut worst_rt, mut nflag, mut nfail) = (0.0, 0.0f64, 0, 0);
+    for sc in &list {
+        let o = run(sc, t_run);
+        let h = if o.steps > 0 { o.sim / o.steps as f64 } else { 0.0 };
+        let rt = o.wall / o.sim.max(1e-12);
+        sum_rt += rt;
+        worst_rt = worst_rt.max(o.worst_frame);
+        nflag += usize::from(o.flag);
+        nfail += usize::from(o.failed.is_some());
+        let k = o.steps.max(1) as f64;
+        println!(
+            "{:<40} {:>4.1} {:>7.2} {:>6.2} {:>6.2} {:>5.2} {:>5.2} {:>3}  {}{}{}",
+            sc.name,
+            h * 1e3,
+            o.wall * 1e3 / k,
+            rt,
+            o.worst_frame,
+            o.iters / k,
+            o.line / k,
+            o.retries,
+            o.behaviour,
+            if o.flag { "  <-- CHECK" } else { "" },
+            o.failed.map_or(String::new(), |f| format!("  FAILED {f}"))
+        );
+        std::io::stdout().flush().ok();
+    }
+    println!("mean RT {:.2}, worst frame RT {:.2}, {nflag} behaviour flags, {nfail} failures", sum_rt / list.len() as f64, worst_rt);
+}

@@ -72,6 +72,12 @@ pub struct NewtonSettings {
     pub tol_residual: f64,
     /// Iterations before the step fails.
     pub max_iters: usize,
+    /// Chord steps: after an iteration that cut the residual tenfold at
+    /// full step, the next reuses its factored Jacobian with the residual
+    /// the line search already has (no derivative evaluation). Converged
+    /// on a chord step only if it, too, cut the residual (the correction of
+    /// a slow chord understates the error) or on the residual tolerance.
+    pub chord: bool,
 }
 
 /// Ulps of position the velocity tolerance is floored at.
@@ -79,7 +85,7 @@ pub const ROUNDOFF_ULPS: f64 = 64.0;
 
 impl Default for NewtonSettings {
     fn default() -> Self {
-        Self { tol_velocity: 1e-12, tol_residual: 1e-12, max_iters: 40 }
+        Self { tol_velocity: 1e-12, tol_residual: 1e-12, max_iters: 40, chord: false }
     }
 }
 
@@ -320,22 +326,31 @@ impl World {
         let x_scale = topo.body_of_var.iter().map(|&b| self.bodies[b].x).fold(1.0f64, |m, x| m.max(x.x.abs()).max(x.y.abs()).max(x.z.abs()));
         let tol_velocity = settings.tol_velocity.max(ROUNDOFF_ULPS * f64::EPSILON * x_scale / gh);
         let mut converged = false;
+        // The next iteration may be a chord step (`NewtonSettings::chord`):
+        // `g` then already holds the residual at `u`.
+        let mut chord_next = false;
         for it in 0..settings.max_iters.max(1) {
-            let states = self.states_from_u(topo, &pred, &u, gh);
-            mat.clear();
-            self.residual_and_jacobian(topo, &pred, &u, &states, gh, &ctx, &mut g, Some(&mut mat));
+            let chord = chord_next;
             stats.iterations = it + 1;
-            let r0 = norm_inf(&g);
-            if it > 0 && r0 <= settings.tol_residual {
-                stats.residual = r0;
-                converged = true;
-                break;
+            let r0;
+            if chord {
+                r0 = norm_inf(&g);
+            } else {
+                let states = self.states_from_u(topo, &pred, &u, gh);
+                mat.clear();
+                self.residual_and_jacobian(topo, &pred, &u, &states, gh, &ctx, &mut g, Some(&mut mat));
+                r0 = norm_inf(&g);
+                if it > 0 && r0 <= settings.tol_residual {
+                    stats.residual = r0;
+                    converged = true;
+                    break;
+                }
+                raw.clone_from(&mat);
+                mat.factor(&topo.pattern).map_err(|Singular { var }| {
+                    let body = topo.body_of_var[var];
+                    SolveError::Singular { body, name: self.bodies[body].name.clone() }
+                })?;
             }
-            raw.clone_from(&mat);
-            mat.factor(&topo.pattern).map_err(|Singular { var }| {
-                let body = topo.body_of_var[var];
-                SolveError::Singular { body, name: self.bodies[body].name.clone() }
-            })?;
             for (di, gi) in d.iter_mut().zip(g.iter()) {
                 for k in 0..6 {
                     di[k] = -gi[k];
@@ -412,9 +427,14 @@ impl World {
             if let Some(t) = self.newton_trace.as_mut() {
                 t.push(trace_row);
             }
-            if stats.last_correction <= tol_velocity || stats.residual <= settings.tol_residual {
+            let cut = stats.residual / r0.max(1e-300);
+            if (stats.last_correction <= tol_velocity && (!chord || cut < 0.25)) || stats.residual <= settings.tol_residual {
                 converged = true;
                 break;
+            }
+            chord_next = settings.chord && alpha == 1.0 && cut < 0.1;
+            if chord_next {
+                g.clone_from(&g_try);
             }
         }
         if !converged {
