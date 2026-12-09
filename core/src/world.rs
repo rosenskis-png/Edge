@@ -953,6 +953,7 @@ fn threads() -> usize {
 /// f(0), …, f(n − 1), computed on up to [`threads`] threads of the
 /// persistent pool ([`crate::pool`]), in index order whichever thread ran
 /// each.
+#[track_caller]
 pub(crate) fn par_map<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
     let k = threads().min(n);
     if k <= 1 || crate::pool::in_worker() {
@@ -964,13 +965,14 @@ pub(crate) fn par_map<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R
         // SAFETY: index i is claimed by exactly one task.
         unsafe { slots.put(i, v) };
     };
-    crate::pool::Pool::get(threads()).run(n, &task);
+    crate::pool::Pool::get(threads()).run(std::panic::Location::caller(), n, &task);
     slots.0.into_iter().map(|c| c.into_inner().expect("term output")).collect()
 }
 
 /// Run `f(i, &mut out[i])` for every i on the pool, in place (serially
 /// inside a worker or with one thread). Unlike [`par_map`] nothing is
 /// allocated or moved: for large outputs reused from call to call.
+#[track_caller]
 pub(crate) fn par_fill<R: Send>(out: &mut [R], f: impl Fn(usize, &mut R) + Sync) {
     let n = out.len();
     if threads().min(n) <= 1 || crate::pool::in_worker() {
@@ -988,7 +990,7 @@ pub(crate) fn par_fill<R: Send>(out: &mut [R], f: impl Fn(usize, &mut R) + Sync)
         // SAFETY: index i < n is claimed by exactly one task.
         f(i, unsafe { &mut *p.0.add(i) });
     };
-    crate::pool::Pool::get(threads()).run(n, &task);
+    crate::pool::Pool::get(threads()).run(std::panic::Location::caller(), n, &task);
 }
 
 /// One term's wrenches on its bodies, times the assembly's scale: values,
@@ -1107,7 +1109,7 @@ fn assemble_forces(
     if chunks == 1 {
         merge(0);
     } else {
-        crate::pool::Pool::get(threads()).run(chunks, &merge);
+        crate::pool::Pool::get(threads()).run(std::panic::Location::caller(), chunks, &merge);
     }
     TERM_OUT.with(|b| *b.borrow_mut() = outs);
 }

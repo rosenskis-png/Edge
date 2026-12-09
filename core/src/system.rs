@@ -37,6 +37,7 @@ pub enum Stage {
 /// Runs every system's tasks for `stage` in one pool job: a system's
 /// slowest task then overlaps the others' instead of each system waiting
 /// on its own (with two skis, each ski's busiest element).
+#[track_caller]
 pub fn run_stage(systems: &[Box<dyn ForceSystem>], stage: Stage, ctx: &EvalCtx, states: &[BodyState<f64>]) {
     let idx: Vec<(usize, usize)> = systems.iter().enumerate().flat_map(|(k, s)| (0..s.stage_tasks(stage)).map(move |i| (k, i))).collect();
     crate::world::par_map(idx.len(), |t| {

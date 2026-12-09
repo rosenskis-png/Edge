@@ -28,19 +28,32 @@ const SPIN: Duration = Duration::from_micros(200);
 struct Job {
     task: *const (dyn Fn(usize) + Sync),
     n: usize,
-    /// The claim order (n indices) and the per-index durations to record,
-    /// both owned by `Shared` and unchanged during the job.
+    /// The claim order (n indices) and the durations to record, by claim
+    /// position, both owned by `Shared` and unchanged during the job.
     order: *const usize,
     cost: *const AtomicU64,
 }
 // SAFETY: the task is Sync, and the pointer outlives every use (see Job).
 unsafe impl Send for Job {}
 
-/// A claim order and per-index durations (ns) for one job size.
-type ClaimTable = (Vec<usize>, Vec<AtomicU64>);
+/// For one call site and job size: the claim order and the last
+/// durations (ns).
+struct ClaimTable {
+    order: Vec<usize>,
+    /// The last job's durations by claim position, and by index.
+    at: Vec<AtomicU64>,
+    cost: Vec<u64>,
+}
+
+// SAFETY: `job` is accessed as its doc says; everything else is Sync.
+unsafe impl Sync for Shared {}
 
 struct Shared {
-    job: Mutex<Option<Job>>,
+    /// Written by the caller only while no worker reads it: before the
+    /// epoch that announces the job (Release), and after every worker has
+    /// reported done (`pending`, Acquire); so no worker takes a lock at
+    /// a job's start.
+    job: UnsafeCell<Option<Job>>,
     epoch: AtomicU64,
     next: AtomicUsize,
     pending: AtomicUsize,
@@ -49,9 +62,8 @@ struct Shared {
     sleepers: AtomicUsize,
     sleep: Mutex<()>,
     wake: Condvar,
-    /// Per job size n: the order indices are claimed in (a permutation of
-    /// 0..n) and each index's last measured duration (ns).
-    tables: Mutex<std::collections::HashMap<usize, ClaimTable>>,
+    /// Per call site and job size: the claim plan and the last durations.
+    tables: Mutex<std::collections::HashMap<(usize, usize), ClaimTable>>,
 }
 
 pub(crate) struct Pool {
@@ -76,7 +88,7 @@ impl Pool {
         static POOL: OnceLock<Pool> = OnceLock::new();
         POOL.get_or_init(|| {
             let shared: &'static Shared = Box::leak(Box::new(Shared {
-                job: Mutex::new(None),
+                job: UnsafeCell::new(None),
                 epoch: AtomicU64::new(0),
                 next: AtomicUsize::new(0),
                 pending: AtomicUsize::new(0),
@@ -95,21 +107,29 @@ impl Pool {
     }
 
     /// Runs `task(i)` for every i < n on the pool and the calling thread;
-    /// returns when all have finished.
-    pub(crate) fn run(&self, n: usize, task: &(dyn Fn(usize) + Sync)) {
+    /// returns when all have finished. `site` (the caller's location) and
+    /// n key the durations the claim order is planned from: jobs of one
+    /// size from different places cost differently.
+    pub(crate) fn run(&self, site: &'static std::panic::Location<'static>, n: usize, task: &(dyn Fn(usize) + Sync)) {
         let _one_job = self.run.lock().expect("pool");
         let t_run = Instant::now();
         let s = self.shared;
         // SAFETY: the lifetime is erased for the workers; `run` does not
         // return until every worker has finished with the job.
         let task: *const (dyn Fn(usize) + Sync) = unsafe { std::mem::transmute::<&(dyn Fn(usize) + Sync), &'static (dyn Fn(usize) + Sync)>(task) };
-        // Longest first (by each index's last duration, kept per job
-        // size): a long index claimed last would leave the others idle.
+        // Each index's last duration, kept per call site and job size.
         let mut tables = s.tables.lock().expect("pool");
-        let (order, cost) = tables.entry(n).or_insert_with(|| ((0..n).collect(), (0..n).map(|_| AtomicU64::new(0)).collect()));
-        order.sort_by_key(|&i| std::cmp::Reverse(cost[i].load(Ordering::Relaxed)));
-        let job = Job { task, n, order: order.as_ptr(), cost: cost.as_ptr() };
-        *s.job.lock().expect("pool") = Some(job);
+        let t = tables.entry((site as *const _ as usize, n)).or_insert_with(|| ClaimTable { order: (0..n).collect(), at: (0..n).map(|_| AtomicU64::new(0)).collect(), cost: vec![0; n] });
+        for (&i, a) in t.order.iter().zip(&t.at) {
+            t.cost[i] = a.load(Ordering::Relaxed);
+        }
+        // Longest first: a long index claimed last would leave the others
+        // idle.
+        let cost = &t.cost;
+        t.order.sort_unstable_by_key(|&i| std::cmp::Reverse(cost[i]));
+        let job = Job { task, n, order: t.order.as_ptr(), cost: t.at.as_ptr() };
+        // SAFETY: no worker reads the job until the epoch below.
+        unsafe { *s.job.get() = Some(job) };
         s.next.store(0, Ordering::Relaxed);
         s.panicked.store(false, Ordering::Relaxed);
         s.pending.store(self.workers, Ordering::Relaxed);
@@ -133,10 +153,11 @@ impl Pool {
                 std::thread::yield_now();
             }
         }
-        *s.job.lock().expect("pool") = None;
+        // SAFETY: every worker has reported done with the job.
+        unsafe { *s.job.get() = None };
         crate::stats::pool_run(t_run.elapsed().as_nanos() as u64);
         if crate::stats::simulating() {
-            let mut c: Vec<u64> = cost.iter().map(|a| a.load(Ordering::Relaxed)).collect();
+            let mut c: Vec<u64> = t.at.iter().map(|a| a.load(Ordering::Relaxed)).collect();
             crate::stats::pool_sim(&mut c);
         }
         if s.panicked.load(Ordering::Relaxed) {
@@ -147,21 +168,28 @@ impl Pool {
 
 /// Claims and runs indices of `job` until none are left.
 fn claim(s: &Shared, job: Job) {
+    // Task time summed here and reported once, not a contended shared
+    // write per task.
+    let mut sum = 0u64;
+    let mut t0 = Instant::now();
     loop {
         let k = s.next.fetch_add(1, Ordering::Relaxed);
         if k >= job.n {
             break;
         }
-        // SAFETY: see Job; `order` and `cost` hold n entries for the job.
+        // SAFETY: see Job; `order` and `cost` hold n entries.
         let (task, i) = unsafe { (&*job.task, *job.order.add(k)) };
-        let t0 = Instant::now();
         if catch_unwind(AssertUnwindSafe(|| task(i))).is_err() {
             s.panicked.store(true, Ordering::Relaxed);
         }
-        let ns = t0.elapsed().as_nanos() as u64;
-        crate::stats::pool_task(ns);
-        unsafe { &*job.cost.add(i) }.store(ns, Ordering::Relaxed);
+        // One clock read per task: its end is the next one's start.
+        let t1 = Instant::now();
+        let ns = (t1 - t0).as_nanos() as u64;
+        t0 = t1;
+        sum += ns;
+        unsafe { &*job.cost.add(k) }.store(ns, Ordering::Relaxed);
     }
+    crate::stats::pool_task(sum);
 }
 
 fn worker(s: &'static Shared) {
@@ -185,7 +213,9 @@ fn worker(s: &'static Shared) {
             std::hint::spin_loop();
         }
         seen = s.epoch.load(Ordering::Acquire);
-        let job = *s.job.lock().expect("pool");
+        // SAFETY: written before the epoch this worker has seen (Acquire),
+        // and not again until it reports done.
+        let job = unsafe { *s.job.get() };
         if let Some(job) = job {
             claim(s, job);
         }
@@ -207,5 +237,37 @@ impl<R> Slots<R> {
     pub(crate) unsafe fn put(&self, i: usize, v: R) {
         // SAFETY: the caller guarantees exclusive access to slot i.
         unsafe { *self.0[i].get() = Some(v) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Per-job overhead (run with --ignored --nocapture, release).
+    #[test]
+    #[ignore]
+    fn job_overhead() {
+        let pool = Pool::get(4);
+        for (n, work) in [(150usize, 0u64), (150, 1000), (600, 0), (600, 300)] {
+            let spin = |ns: u64| {
+                let t = Instant::now();
+                while (t.elapsed().as_nanos() as u64) < ns {
+                    std::hint::spin_loop();
+                }
+            };
+            let task = |_i: usize| spin(work);
+            for _ in 0..200 {
+                pool.run(std::panic::Location::caller(), n, &task);
+            }
+            let reps = 2000;
+            let t = Instant::now();
+            for _ in 0..reps {
+                pool.run(std::panic::Location::caller(), n, &task);
+            }
+            let per = t.elapsed().as_nanos() as f64 / reps as f64;
+            let ideal = (n as u64 * work) as f64 / 4.0;
+            println!("n {n} work {work} ns: {:.1} µs per job, ideal {:.1}, overhead {:.1} µs", per * 1e-3, ideal * 1e-3, (per - ideal) * 1e-3);
+        }
     }
 }
