@@ -71,7 +71,7 @@ use crate::math::{Real, Vec3};
 use crate::snow::{Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 use crate::scratch::Buf;
-use crate::snow::columns::{FixedMap, Patch, hull, hull_cells, hull_into, invert_bilinear, range_inv};
+use crate::snow::columns::{Bilinear, FixedMap, Patch, hull, hull_cells, hull_into, range_inv};
 use crate::system::Stage;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -1028,12 +1028,16 @@ impl ColumnContact {
                 clipped = clip_convex(hull(pts.to_vec()), &shape, reach);
                 &clipped
             };
+            // The plan map once per edge (`invert_bilinear`'s operations).
+            let inv = Bilinear::new(pts[0], pts[1], pts[2], pts[3]);
             hull_cells(under, cols.cell(), None, |ii, jj| {
                 let (x, y) = cols.centre(ii, jj);
-                let Some((s, t)) = invert_bilinear(pts[0], pts[1], pts[2], pts[3], x, y) else { return };
+                let Some((s, t)) = inv.invert(x, y) else { return };
                 let z = (1.0 - s) * (1.0 - t) * a0.z + s * (1.0 - t) * b0.z + (1.0 - s) * t * a1.z + s * t * b1.z;
                 let bd = z0(x, y) - z;
-                if plastic(pack, bd) <= reader.get(ii, jj) {
+                // A memory is never negative: no read where nothing is left.
+                let pb = plastic(pack, bd);
+                if pb <= 0.0 || pb <= reader.get(ii, jj) {
                     return;
                 }
                 let cand = Cand { b: bd, ja, ka, jb, kb, sigma: s, tau: t };
