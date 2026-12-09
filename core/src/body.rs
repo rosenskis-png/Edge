@@ -104,11 +104,11 @@ impl<T: Real> BodyState<T> {
     }
     /// World position of a body-coordinate point.
     pub fn point(&self, local: Vec3) -> Vec3<T> {
-        self.x + self.r.mul_vec(Vec3::cst(local))
+        self.x + self.r.mul_vec_cst(local)
     }
     /// World velocity of a body-coordinate point.
     pub fn point_velocity(&self, local: Vec3) -> Vec3<T> {
-        self.v + self.w.cross(self.r.mul_vec(Vec3::cst(local)))
+        self.v + self.w.cross(self.r.mul_vec_cst(local))
     }
 }
 

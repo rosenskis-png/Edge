@@ -62,11 +62,11 @@ impl Joint6 {
     }
 
     pub fn strain<T: Real>(&self, sa: &BodyState<T>, sb: &BodyState<T>) -> JointStrain<T> {
-        let ra = sa.r.mul_vec(Vec3::cst(self.pa));
-        let rb = sb.r.mul_vec(Vec3::cst(self.pb));
+        let ra = sa.r.mul_vec_cst(self.pa);
+        let rb = sb.r.mul_vec_cst(self.pb);
         let d = (sb.x + rb) - (sa.x + ra);
-        let rja = sa.r.mul(&Mat3::cst(&self.fa));
-        let rjb = sb.r.mul(&Mat3::cst(&self.fb));
+        let rja = sa.r.mul_cst(&self.fa);
+        let rjb = sb.r.mul_cst(&self.fb);
         let delta = rja.tmul_vec(d);
         let phi = rja.transpose().mul(&rjb).log_rot();
         let vpa = sa.v + sa.w.cross(ra);
@@ -78,11 +78,11 @@ impl Joint6 {
 
     /// Wrenches on `a` and `b`.
     pub fn wrench<T: Real>(&self, sa: &BodyState<T>, sb: &BodyState<T>) -> (Wrench<T>, Wrench<T>) {
-        let ra = sa.r.mul_vec(Vec3::cst(self.pa));
-        let rb = sb.r.mul_vec(Vec3::cst(self.pb));
+        let ra = sa.r.mul_vec_cst(self.pa);
+        let rb = sb.r.mul_vec_cst(self.pb);
         let d = (sb.x + rb) - (sa.x + ra);
-        let rja = sa.r.mul(&Mat3::cst(&self.fa));
-        let rjb = sb.r.mul(&Mat3::cst(&self.fb));
+        let rja = sa.r.mul_cst(&self.fa);
+        let rjb = sb.r.mul_cst(&self.fb);
         let delta = rja.tmul_vec(d);
         let phi = rja.transpose().mul(&rjb).log_rot();
         let jli = jl_inv(phi);
@@ -177,7 +177,7 @@ impl PointLoads {
     }
     fn term<T: Real>(&self, i: usize, _ctx: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
         let l = &self.loads[i];
-        let r = s[0].r.mul_vec(Vec3::cst(l.local));
+        let r = s[0].r.mul_vec_cst(l.local);
         let mut w = Wrench::at(Vec3::cst(l.force), r);
         w.t += Vec3::cst(l.torque);
         out[0] = w;

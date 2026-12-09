@@ -109,8 +109,8 @@ impl Station {
         let tb = b.r.col(0) * T::cst(self.arc);
         let ph = hermite(pa, ta, pb, tb, self.w);
         let rw = a.r.mul(&exp_rot(rel * T::cst(self.w)));
-        let p = ph + rw.mul_vec(Vec3::cst(self.c_off));
-        let r = rw.mul(&Mat3::cst(&self.c_rot));
+        let p = ph + rw.mul_vec_cst(self.c_off);
+        let r = rw.mul_cst(&self.c_rot);
         (p, r)
     }
 }

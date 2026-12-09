@@ -829,7 +829,9 @@ impl ColumnContact {
                 // curvature bound over its extent): no triangle of it
                 // can touch.
                 let dq = quad.iter().fold(f64::NEG_INFINITY, |m, &i| m.max(dz[i]));
-                let sq = (1..4).fold(0.0_f64, |m, i| m.max((vv[quad[i]] - vv[quad[0]]).norm()));
+                // The span only matters on curved terrain (slack·sq² is 0
+                // on a plane, whatever the span).
+                let sq = if slack > 0.0 { (1..4).fold(0.0_f64, |m, i| m.max((vv[quad[i]] - vv[quad[0]]).norm())) } else { 0.0 };
                 if dq + slack * sq * sq <= 0.0 {
                     continue;
                 }
@@ -852,7 +854,7 @@ impl ColumnContact {
                     let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
                     let d = t3.map(|i| dz[i]);
                     let dmax = d.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x));
-                    let span = (q[1] - q[0]).norm().max((q[2] - q[0]).norm());
+                    let span = if slack > 0.0 { (q[1] - q[0]).norm().max((q[2] - q[0]).norm()) } else { 0.0 };
                     if dmax + slack * span * span <= 0.0 {
                         continue;
                     }

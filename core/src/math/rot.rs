@@ -152,6 +152,24 @@ impl<T: Real> Mat3<T> {
             self.m[0][2] * v.x + self.m[1][2] * v.y + self.m[2][2] * v.z,
         )
     }
+    /// M·C for a constant C: the products skip C's zero derivatives.
+    pub fn mul_cst(&self, o: &Mat3<f64>) -> Self {
+        let mut r = Self::zero();
+        for i in 0..3 {
+            for j in 0..3 {
+                r.m[i][j] = self.m[i][0] * o.m[0][j] + self.m[i][1] * o.m[1][j] + self.m[i][2] * o.m[2][j];
+            }
+        }
+        r
+    }
+    /// M·v for a constant v.
+    pub fn mul_vec_cst(&self, v: Vec3<f64>) -> Vec3<T> {
+        Vec3::new(
+            self.m[0][0] * v.x + self.m[0][1] * v.y + self.m[0][2] * v.z,
+            self.m[1][0] * v.x + self.m[1][1] * v.y + self.m[1][2] * v.z,
+            self.m[2][0] * v.x + self.m[2][1] * v.y + self.m[2][2] * v.z,
+        )
+    }
     pub fn mul(&self, o: &Self) -> Self {
         let mut r = Self::zero();
         for i in 0..3 {
