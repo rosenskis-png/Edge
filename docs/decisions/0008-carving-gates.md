@@ -1,6 +1,8 @@
 # 0008 — Milestone 1 carving gates on the cornering bench
 
 **Status:** first pass, 2026-12-08, after the outline fix (0007).
+
+**Standing (2026-12-09):** re-run on the column contact on 2026-12-08: the speed limit and carve → skid emerge as before, saturating at 0.535 g = 0.76·tan θ on hard snow (stations: 0.83); the static hold holds with no creep. Details in 0010.
 - Howe band: in, at the shape of the sourced band.
 - Carving speed limit and carve → skid: both emerge.
 - Static hold on a slope: holds, with no creep.

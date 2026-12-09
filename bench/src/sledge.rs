@@ -19,16 +19,14 @@ use crate::rig::{BINDING_BETA, BINDING_K, BINDING_KR, BOOT_SOLE, HEEL_K_LONG};
 use edge_core::body::{Body, BodyId, BodyState, Wrench};
 use edge_core::joint::{Joint6, Joints};
 use edge_core::math::{Mat3, Quat, Real, Vec3};
-use edge_core::ski::{ContactSettings, Discretization, EdgeTune, Placement, Plate, SkiContact, SkiDesign, SkiModel, SkiProfile, base};
+use edge_core::ski::{ColumnContact, ColumnSettings, Discretization, EdgeTune, Placement, Plate, Section, SkiDesign, SkiModel, SkiProfile, base};
 use edge_core::snow::{Snow, Snowpack, Terrain};
 use edge_core::system::{EvalCtx, ForceSystem, TermBodies};
 use edge_core::world::{SystemId, World};
 
 /// Half-step retries allowed per step ([`World::step_retry`]): down to h/32.
-/// The steps that fail are the step sweep's (0003 e): its bridges switch
-/// as the swept hull changes topology, and its crush flux also loads the
-/// friction. At h/32 the across travel per step falls under SWEEP_RAMP,
-/// where the sweep blends out.
+/// (A margin kept from the station contact, whose step sweep failed steps
+/// as its swept hull changed topology; the column contact rarely retries.)
 pub const RETRY_DEPTH: u32 = 5;
 
 /// Quadratic air drag F = −½ρC_dA|v|v at a body's centre of mass.
@@ -122,7 +120,8 @@ pub struct SledgeSpec {
     pub pitch_kr: f64,
     pub h: f64,
     pub disc: Discretization,
-    pub contact: ContactSettings,
+    /// The column contact's settings (decision 0010).
+    pub columns: ColumnSettings,
 }
 
 pub struct Sledge {
@@ -142,6 +141,9 @@ pub struct Sledge {
 impl Sledge {
     pub fn build(spec: &SledgeSpec) -> Self {
         let mut world = World::new(spec.h);
+        world.newton.tol_velocity = crate::rig::COLUMN_NEWTON_TOL;
+        world.newton.tol_residual = crate::rig::COLUMN_NEWTON_TOL;
+        world.newton.chord = crate::rig::COLUMN_CHORD;
         let terrain = Terrain::slope(Vec3::ZERO, spec.slope, vec![]);
         let tilt = Mat3::exp_rot(Vec3::new(0.0, -spec.slope, 0.0));
         let normal = tilt.mul_vec(Vec3::Z);
@@ -158,13 +160,14 @@ impl Sledge {
             let mount = inward * (spec.stance * i as f64);
             let origin = mount - rot.mul_vec(Vec3::new(s_mount, 0.0, 0.0)) + normal * 0.05;
             let ski = SkiModel::build(&mut world, profile.clone(), spec.disc, Placement { origin, rot }, Some(BOOT_SOLE));
-            let contact = SkiContact::new(&ski, spec.contact);
-            // Lower until the lowest section vertex is 10 µm above the snow.
+            let contact = ColumnContact::new(&ski, spec.columns);
+            // Lower until the lowest section vertex (at the model's stations)
+            // is 10 µm above the snow.
             let states = world.states();
             let mut gap = f64::INFINITY;
-            for (k, st) in contact.stations().iter().enumerate() {
+            for st in &ski.stations {
                 let (p, r) = st.pose(&states[ski.bodies[st.node]], &states[ski.bodies[st.node + 1]]);
-                for v in &contact.sections()[k].verts {
+                for v in &Section::new(st.half_width, st.thickness, &ski.profile.d.edge).verts {
                     let q = p + r.mul_vec(Vec3::new(0.0, v[0], v[1]));
                     gap = gap.min((q.z - terrain.height(q.x, q.y)) * normal.z);
                 }
@@ -267,8 +270,8 @@ impl Sledge {
         }
     }
 
-    pub fn contact(&self, i: usize) -> &SkiContact {
-        self.world.system::<SkiContact>(self.contacts[i])
+    pub fn contact(&self, i: usize) -> &ColumnContact {
+        self.world.system::<ColumnContact>(self.contacts[i])
     }
 
     /// Base centre of ski `i` at its mount point (world), interpolated

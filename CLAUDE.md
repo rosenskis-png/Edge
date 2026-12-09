@@ -1,0 +1,26 @@
+# Edge: notes for Claude sessions
+
+Edge is a ski game built on real ski–snow physics. Read `docs/HANDOFF.md` first: the current state, open items and the next step (decision 0013, the playable prototype). `README.md` holds the vision and the principles every change is judged against.
+
+## Build and check
+- `cargo build --release` and `cargo test --release --workspace`. A full release build takes ~1–2 min on 4 cores.
+- **Quick tier, after every change:** `bench/golden.sh`. These are bit-identical digests of three short runs. A change meant to leave the physics alone must leave them unchanged. Use `bench/golden.sh threads` when touching threading.
+- **Native/WASM identity:** `wasm/identity.sh 1000`. It needs `rustup target add wasm32-unknown-unknown` and `node`. The recorded digest is in `bench/reference.sh`.
+- **Reference tier, after a physics change:** `bench/reference.sh target/<dir>`. It takes ~10 min; run it in the background and compare its report by eye.
+- **After a physics change, in the same commit:** run `bench/golden.sh bless`, and update the identity digest in `bench/reference.sh`.
+- **Cost:** `bench/perf.sh` (41 scenarios). For the desktop estimate, `POOLSTAT=1 PAIR=0.25 bench/perf.sh > run.txt; python3 bench/tools/desktop_rt.py run.txt`.
+- **One timing run at a time.** The VM has 4 cores and 15 GB. Don't build while timing. Set `EDGE_THREADS=1` per job when running several jobs at once.
+- `cargo clippy --workspace --all-targets` should be clean. It enforces deterministic math: use `edge_core::math::det` (libm), never `f64::sin` and friends.
+
+## Rules of the project
+- **Physics first.** No terms that exist to produce an outcome, no special cases per snow or terrain, no assists in the snow or skis (README Principles). If the only available fix is such a term, stop and report.
+- **Provenance in the same commit.** Values go in `docs/constants.md` with their source. Mechanisms go in `docs/provenance.md`. Analysis and results go in the decision record. The current state goes in `docs/HANDOFF.md`. Sources go in `docs/references.md`.
+- **Decision records are history.** Don't rewrite old results; add a **Standing** line when a later decision supersedes part of one.
+- **Don't run `cargo fmt`.** The code is formatted by hand, with long lines, and a format pass rewrites every file.
+- **Report results as measured,** including failures. Prefer "behaves like real skiing" over micrometre accuracy, and avoid open-ended rabbit holes.
+- **The repository is public.** Commit no papers (PDFs) and no personal data. `docs/references.md` says where the full texts are.
+
+## Branches
+- Work happens on `claude/column-contact` and is pushed to `main` as well (`git push origin claude/column-contact:main`), as the user has asked.
+- `claude/archive-2026-12-09-before-cleanup` keeps the removed station contact and grid memory.
+- Never merge `claude/confident-carson-fyu2wi`.

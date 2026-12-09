@@ -11,8 +11,8 @@ use crate::corner::{Corner, CornerSpec};
 use crate::rig::{Rig, RigSpec};
 use crate::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
-use edge_core::ski::{ColumnSettings, ContactSettings, ContactView, Discretization};
-use edge_core::snow::{Columns, Memory, Snowpack};
+use edge_core::ski::{ColumnSettings, ContactView, Discretization};
+use edge_core::snow::{Columns, Snowpack};
 use edge_core::world::{StepStats, World};
 
 /// FNV-1a over the bit patterns of f64 values.
@@ -79,13 +79,11 @@ impl Digest {
 /// joints, contact with the step sweep and friction, and the snow memory
 /// all take part. `steps` steps of 1 ms (each retried in half steps if
 /// Newton fails), digesting the step statistics, every body's final
-/// state, the contact reports and the memory sampled over the track; on
-/// the column contact, the columns' depths too. Returns the digest and a
-/// one-line summary. This is the native/WASM identity scenario
+/// state, the contact reports and the columns' depths over the track.
+/// Returns the digest and a one-line summary. This is the native/WASM identity scenario
 /// (`wasm/identity.sh`).
-pub fn identity_run(steps: u32, columns: bool) -> (u64, String) {
+pub fn identity_run(steps: u32) -> (u64, String) {
     let mut spec = RigSpec::new("GS race", Snowpack::federolf_hard());
-    spec.columns = columns.then(ColumnSettings::default);
     spec.slope = 12f64.to_radians();
     spec.edge_angle = 30f64.to_radians();
     spec.heading = 60f64.to_radians();
@@ -108,28 +106,16 @@ pub fn identity_run(steps: u32, columns: bool) -> (u64, String) {
         }
     }
     d.world(&rig.world, rig.view());
-    let m = &rig.world.snow.memory;
-    d.f(m.kink_count() as f64);
     let c = rig.carriage;
     let p = rig.world.bodies[c].x;
-    if columns {
-        d.columns(&rig.world.snow.columns, p, 1.0);
-    }
-    // Off-grid samples over the ski's reach.
-    for i in -400..=400 {
-        for j in -400..=400 {
-            let (x, y) = (p.x + i as f64 * 2.37e-3, p.y + j as f64 * 2.37e-3);
-            d.f(m.at(x, y));
-        }
-    }
+    d.columns(&rig.world.snow.columns, p, 1.0);
     let load: f64 = rig.view().reports().iter().map(|r| r.load).sum();
     let summary = format!(
-        "{steps} steps{}, {iters} Newton iterations, {solves} solves accepted, load {load:.0} N, carriage v ({:+.3}, {:+.3}, {:+.3}) m/s, {} kinks",
+        "{steps} steps{}, {iters} Newton iterations, {solves} solves accepted, load {load:.0} N, carriage v ({:+.3}, {:+.3}, {:+.3}) m/s",
         if failed { " (failed)" } else { "" },
         rig.world.bodies[c].v.x,
         rig.world.bodies[c].v.y,
         rig.world.bodies[c].v.z,
-        m.kink_count()
     );
     (d.0, summary)
 }
@@ -151,11 +137,9 @@ pub fn corner_run(speed: f64, t: f64, slip: Option<f64>) -> (u64, String) {
         pitch_kr: 0.0,
         h: 2e-3,
         disc: Discretization::default(),
-        contact: ContactSettings::default(),
-        columns: Some(ColumnSettings::default()),
+        columns: ColumnSettings::default(),
     };
     let mut c = Corner::build(&spec);
-    c.world.snow.memory = Memory::new(0.5e-3);
     c.world.snow.columns = Columns::new(0.5e-3);
     let mut d = Digest::new();
     let (mut iters, mut failed) = (0, false);
@@ -224,8 +208,7 @@ pub fn corner_run(speed: f64, t: f64, slip: Option<f64>) -> (u64, String) {
 pub fn all() -> Vec<(&'static str, u64, String)> {
     let mut out = Vec::new();
     let mut add = |name, (d, s): (u64, String)| out.push((name, d, s));
-    add("rig-columns-300", identity_run(300, true));
-    add("rig-stations-300", identity_run(300, false));
+    add("rig-columns-300", identity_run(300));
     add("carve-8ms-35deg-0.2s", corner_run(8.0, 0.2, None));
     add("skid-45ms-slip-30-0.1s", corner_run(45.0, 0.1, Some(-30.0)));
     out

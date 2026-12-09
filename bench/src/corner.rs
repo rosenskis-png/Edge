@@ -13,7 +13,7 @@ use crate::rig::{BINDING_BETA, BINDING_K, BINDING_KR, BOOT_SOLE, HEEL_K_LONG};
 use edge_core::body::{Body, BodyId, BodyState, Wrench};
 use edge_core::joint::{Joint6, Joints};
 use edge_core::math::{Mat3, Quat, Real, Vec3, det};
-use edge_core::ski::{ColumnContact, ColumnSettings, ContactSettings, ContactView, Discretization, Placement, SkiContact, SkiDesign, SkiModel, SkiProfile};
+use edge_core::ski::{ColumnContact, ColumnSettings, ContactView, Discretization, Placement, SkiDesign, SkiModel, SkiProfile};
 use edge_core::snow::{Snow, Snowpack, Terrain};
 use edge_core::system::{EvalCtx, ForceSystem, TermBodies};
 use edge_core::world::{SystemId, World};
@@ -133,21 +133,6 @@ impl ForceSystem for Drive {
     edge_core::forward_terms!();
 }
 
-/// Either contact model, as built (before it joins the world).
-trait ContactSys: ContactView {
-    fn into_system(self: Box<Self>) -> Box<dyn edge_core::system::ForceSystem>;
-}
-impl ContactSys for SkiContact {
-    fn into_system(self: Box<Self>) -> Box<dyn edge_core::system::ForceSystem> {
-        self
-    }
-}
-impl ContactSys for ColumnContact {
-    fn into_system(self: Box<Self>) -> Box<dyn edge_core::system::ForceSystem> {
-        self
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct CornerSpec {
     pub ski: SkiDesign,
@@ -160,9 +145,8 @@ pub struct CornerSpec {
     pub pitch_kr: f64,
     pub h: f64,
     pub disc: Discretization,
-    pub contact: ContactSettings,
-    /// Use the column contact (decision 0010) instead.
-    pub columns: Option<ColumnSettings>,
+    /// The column contact's settings (decision 0010).
+    pub columns: ColumnSettings,
 }
 
 pub struct Corner {
@@ -171,7 +155,6 @@ pub struct Corner {
     pub contact: SystemId,
     pub carriage: BodyId,
     pub drive: SystemId,
-    pub columns: bool,
     /// The second ski of [`Corner::build_pair`] and its contact.
     pub second: Option<(SkiModel, SystemId)>,
 }
@@ -192,23 +175,18 @@ impl Corner {
 
     fn build_skis(spec: &CornerSpec, offsets: &[f64]) -> Self {
         let mut world = World::new(spec.h);
-        if spec.columns.is_some() {
-            world.newton.tol_velocity = crate::rig::COLUMN_NEWTON_TOL;
-            world.newton.tol_residual = crate::rig::COLUMN_NEWTON_TOL;
-            world.newton.chord = crate::rig::COLUMN_CHORD;
-        }
+        world.newton.tol_velocity = crate::rig::COLUMN_NEWTON_TOL;
+        world.newton.tol_residual = crate::rig::COLUMN_NEWTON_TOL;
+        world.newton.chord = crate::rig::COLUMN_CHORD;
         let terrain = Terrain::slope(Vec3::ZERO, 0.0, vec![]);
         let rot = Mat3::exp_rot(Vec3::new(spec.edge_angle, 0.0, 0.0));
-        let mut skis: Vec<(SkiModel, Box<dyn ContactSys>)> = Vec::new();
+        let mut skis: Vec<(SkiModel, ColumnContact)> = Vec::new();
         for &dy in offsets {
             let profile = SkiProfile::new(spec.ski.clone());
             let s_mount = profile.s_mount();
             let origin = rot.mul_vec(Vec3::new(-s_mount, 0.0, 0.0)) + Vec3::new(0.0, dy, 0.05);
             let ski = SkiModel::build(&mut world, profile, spec.disc, Placement { origin, rot }, Some(BOOT_SOLE));
-            let contact: Box<dyn ContactSys> = match spec.columns {
-                Some(cs) => Box::new(ColumnContact::new(&ski, cs)),
-                None => Box::new(SkiContact::new(&ski, spec.contact)),
-            };
+            let contact = ColumnContact::new(&ski, spec.columns);
             // Lower until the lowest section vertex is 10 µm above the snow.
             let states = world.states();
             let mut gap = f64::INFINITY;
@@ -254,20 +232,20 @@ impl Corner {
         world.add_system(Box::new(Joints::new("binding", binding)));
         let mut skis = skis.into_iter();
         let (ski, contact) = skis.next().expect("a ski");
-        let contact = world.add_system(contact.into_system());
-        let second = skis.next().map(|(s, c)| (s, world.add_system(c.into_system())));
+        let contact = world.add_system(Box::new(contact));
+        let second = skis.next().map(|(s, c)| (s, world.add_system(Box::new(c))));
         let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, c_n: 0.0, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
         world.snow = Snow::new(terrain, spec.pack.clone());
-        Self { world, ski, contact, carriage, drive, columns: spec.columns.is_some(), second }
+        Self { world, ski, contact, carriage, drive, second }
     }
 
     pub fn contact(&self) -> &dyn ContactView {
-        if self.columns { self.world.system::<ColumnContact>(self.contact) } else { self.world.system::<SkiContact>(self.contact) }
+        self.world.system::<ColumnContact>(self.contact)
     }
 
     /// Columns in contact at the last commit (column contact only).
     pub fn column_count(&self) -> usize {
-        if self.columns { self.world.system::<ColumnContact>(self.contact).last_columns } else { 0 }
+        self.world.system::<ColumnContact>(self.contact).last_columns
     }
 
     pub fn drive_mut(&mut self) -> &mut Drive {

@@ -11,7 +11,7 @@
 use edge_core::body::{Body, BodyId};
 use edge_core::joint::{Joint6, Joints};
 use edge_core::math::{Mat3, Quat, Vec3};
-use edge_core::ski::{ColumnContact, ColumnSettings, ContactSettings, ContactView, Discretization, Placement, SkiContact, SkiModel, SkiProfile, preset};
+use edge_core::ski::{ColumnContact, ColumnSettings, ContactView, Discretization, Placement, Section, SkiModel, SkiProfile, preset};
 use edge_core::snow::{Snow, Snowpack, Terrain};
 use edge_core::world::{SystemId, World};
 
@@ -56,24 +56,18 @@ pub struct RigSpec {
     pub heading: f64,
     pub h: f64,
     pub disc: Discretization,
-    /// The station contact's settings, used when `columns` is `None`.
-    pub contact: ContactSettings,
-    /// The column contact (0010), the default; `None` selects the station
-    /// contact (0002, 0003, 0009).
-    pub columns: Option<ColumnSettings>,
+    /// The column contact's settings (decision 0010).
+    pub columns: ColumnSettings,
 }
 
 impl RigSpec {
-    /// The step sweep on or off, in whichever contact is selected.
+    /// The step sweep on or off.
     pub fn set_step_sweep(&mut self, on: bool) {
-        self.contact.step_sweep = on;
-        if let Some(c) = self.columns.as_mut() {
-            c.step_sweep = on;
-        }
+        self.columns.step_sweep = on;
     }
 
     pub fn new(ski: &'static str, pack: Snowpack) -> Self {
-        Self { ski, pack, slope: 0.0, load: 40.0, edge_angle: 0.0, heading: 0.0, h: 5e-4, disc: Discretization::default(), contact: ContactSettings::default(), columns: Some(ColumnSettings::default()) }
+        Self { ski, pack, slope: 0.0, load: 40.0, edge_angle: 0.0, heading: 0.0, h: 5e-4, disc: Discretization::default(), columns: ColumnSettings::default() }
     }
 }
 
@@ -82,18 +76,15 @@ pub struct Rig {
     pub ski: SkiModel,
     pub contact: SystemId,
     pub carriage: BodyId,
-    pub columns: bool,
 }
 
 impl Rig {
     /// Build the rig with the ski's lowest point just touching the snow.
     pub fn build(spec: &RigSpec) -> Self {
         let mut world = World::new(spec.h);
-        if spec.columns.is_some() {
-            world.newton.tol_velocity = COLUMN_NEWTON_TOL;
-            world.newton.tol_residual = COLUMN_NEWTON_TOL;
-            world.newton.chord = COLUMN_CHORD;
-        }
+        world.newton.tol_velocity = COLUMN_NEWTON_TOL;
+        world.newton.tol_residual = COLUMN_NEWTON_TOL;
+        world.newton.chord = COLUMN_CHORD;
         // Snow plane through the origin, fall line −x.
         let terrain = Terrain::slope(Vec3::ZERO, spec.slope, vec![]);
         // Ski frame: along the heading in the slope plane, rolled by the
@@ -105,15 +96,15 @@ impl Rig {
         // Centre the ski chord over the origin, then lift it clear.
         let origin = rot.mul_vec(Vec3::new(-half, 0.0, 0.0)) + tilt.mul_vec(Vec3::new(0.0, 0.0, 0.05));
         let ski = SkiModel::build(&mut world, profile, spec.disc, Placement { origin, rot }, Some(BOOT_SOLE));
-        let contact_sys = SkiContact::new(&ski, spec.contact);
-        // Lower the ski until its lowest section vertex is 10 µm above the
-        // snow (measured normal to the slope).
+        let contact_sys = ColumnContact::new(&ski, spec.columns);
+        // Lower the ski until its lowest section vertex (at the model's
+        // stations) is 10 µm above the snow (measured normal to the slope).
         let normal = tilt.mul_vec(Vec3::Z);
         let states = world.states();
         let mut gap = f64::INFINITY;
-        for (k, st) in contact_sys.stations().iter().enumerate() {
+        for st in &ski.stations {
             let (p, r) = st.pose(&states[ski.bodies[st.node]], &states[ski.bodies[st.node + 1]]);
-            for v in &contact_sys.sections()[k].verts {
+            for v in &Section::new(st.half_width, st.thickness, &ski.profile.d.edge).verts {
                 let q = p + r.mul_vec(Vec3::new(0.0, v[0], v[1]));
                 gap = gap.min((q.z - terrain.height(q.x, q.y)) * normal.z);
             }
@@ -146,34 +137,20 @@ impl Rig {
         let gk = [0.0, 0.0, 0.0, GUIDE_KR, GUIDE_KR, GUIDE_KR];
         let guide = Joint6::at_rest(ground, &states[ground], carriage, &states[carriage], centre, &rot, gk, gk.map(|x| x * GUIDE_BETA));
         world.add_system(Box::new(Joints::new("guide", vec![guide])));
-        let contact = match spec.columns {
-            Some(cs) => world.add_system(Box::new(ColumnContact::new(&ski, cs))),
-            None => world.add_system(Box::new(contact_sys)),
-        };
+        let contact = world.add_system(Box::new(contact_sys));
         world.snow = Snow::new(terrain, spec.pack.clone());
         let mut ski = ski;
         ski.placement = placement;
-        Self { world, ski, contact, carriage, columns: spec.columns.is_some() }
+        Self { world, ski, contact, carriage }
     }
 
-    /// The station contact (panics on a column rig: use [`Rig::view`]).
-    pub fn contact(&self) -> &SkiContact {
-        self.world.system::<SkiContact>(self.contact)
+    /// The ski's contact.
+    pub fn contact(&self) -> &ColumnContact {
+        self.world.system::<ColumnContact>(self.contact)
     }
 
-    /// Either contact's stations, sections and reports.
+    /// The contact's stations, sections and reports.
     pub fn view(&self) -> &dyn ContactView {
-        if self.columns { self.world.system::<ColumnContact>(self.contact) } else { self.contact() }
-    }
-
-    /// Kinetic + gravitational + elastic energy including the elastic
-    /// energy stored in the snow (memory as it stands). Station contact
-    /// only (the column contact does not report its work yet).
-    pub fn energy(&self) -> f64 {
-        assert!(!self.columns, "Rig::energy: station contact only (set RigSpec::columns = None)");
-        let states = self.world.states();
-        let c = self.contact();
-        let snow_e: f64 = (0..c.stations().len()).map(|k| c.station_work(k, &self.world.snow, &states)).sum();
-        self.world.energy() + snow_e
+        self.contact()
     }
 }

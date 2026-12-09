@@ -2,6 +2,8 @@
 
 **Status:** implemented 2026-12-08 on branch `claude/column-contact` (`core/src/ski/columns.rs`, `core/src/snow/columns.rs`). **Accepted 2026-12-08: the column contact is the default** in the rig, the cornering bench and the identity digest, after the 0008 gates passed on it. `CONTACT=stations` (cornering), `RigSpec::columns = None` or `wasm/identity.sh <steps> stations` select the station contact (0002, 0003, 0009). Station-only diagnostics (`jaccheck`, `touchdown`, `settle`: the rig's energy needs the station work) pin it. The sledge bench stays on stations until its re-test. Column rigs default to Newton tolerance `COLUMN_NEWTON_TOL` = 10⁻⁶ (constants).
 
+**Standing (2026-12-09):** the only contact in the code; the station contact it replaced was removed on 2026-12-09.
+
 ## Problem
 The station contact integrates the column work along the ski's faces against the plastic memory (0009). Three things kept it from the goal:
 - **Cost.** One ski at 35° on the cornering bench takes 60.6 ms per 2 ms step, about 30× slower than real time.

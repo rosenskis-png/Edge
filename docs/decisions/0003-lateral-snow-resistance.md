@@ -2,6 +2,8 @@
 
 **Status:** revised 2026-12-07; not implemented. Version 1 proposed replacing plowing with a Mössner shear element. It is withdrawn: it rested on comparing the model at a prescribed depth against an onset strength, which is the wrong test for skiing. Its evidence is kept at the end, reinterpreted. The next thread starts here.
 
+**Standing (2026-12-09):** implemented through the column contact (0010): sideways resistance from the column law at the resolved edge, plus crushing friction μ_c (results d). The station contact's step sweep and bridges (result c) were removed with it on 2026-12-09. Still open: steep faces at small attack angle (γ), the rate-dependent reload (also the grip cap's lever, 0010), μ_c's snow-state dependence, the 0–15° blend.
+
 ## What changed
 In skiing the load is given and the depth is the response. Machining of snow and ice under those conditions has been measured (Komissarov 2021, Sports Eng. 24:4, synthesising Tada & Hirano, Tada & Kobayashi and Lieu & Mote): the sideways force is F_c ≈ N·tan Ψ to 1.45·N·tan Ψ, with little dependence on hardness. The snow pushes back almost normal to the base. Hardness sets the depth, not the ratio.
 

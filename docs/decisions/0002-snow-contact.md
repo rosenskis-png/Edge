@@ -2,6 +2,8 @@
 
 **Status:** accepted for compaction, memory and friction. **Sideways resistance is wrong and is redesigned in 0003** (measured: plowing scales with hardness and is 10–100× too strong on hard snow; option 1 below is ill-posed).
 
+**Standing (2026-12-09):** the column law, plastic memory and bristle friction live on in the column contact (0010). The station contact this record describes was removed from the code on 2026-12-09.
+
 ## Context
 The snow must be a material, not a surface with a friction coefficient: the ski sinks, compacts, leaves a groove, rides in it, and meets a different response the next time it passes. Measured data for compacted piste snow (Mössner et al. 2013, *J. Glaciol.* 59(218):1170–1178) gives:
 

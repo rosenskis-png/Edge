@@ -90,3 +90,31 @@ This is the single list of sources. The detail lives where each source is used: 
 2. *(for the rate-dependent reload, deferred)* Theile-type reload data on a second snow state.
 3. *(for the γ effect)* Snow cutting at attack angles below 15°, to test the oblique chip-flow reduction Tada shows for steep faces. Check Tada & Hirano 2002 first; it may already have this.
 4. *(flow)* Rognon et al. chute paper (full text).
+
+## Full texts: where they are (2026-12-09)
+The repository is **public**, so no paper is committed here. What each paper gave us (values, tables, laws) is written into the tables above, `constants.md` and the decisions, so most work never needs the PDF again. When one is needed, a new session will not have it: the files below were uploaded into one Claude Code session (2026-12-07/08) or fetched there, and lived only in that container. Re-upload them, or fetch them where marked.
+
+| Source | How it came in (file name as uploaded) |
+|---|---|
+| Mössner et al. 2013, *J. Glaciol.* 59(218) | fetched (open access, doi:10.3189/2013JoG13J031) |
+| Federolf 2005, Diss. ETH 16065 | uploaded: `Simulation_of_a_Carving_Snow_Ski.pdf` (143 pp.) |
+| Federolf et al. 2006, *Cold Reg. Sci. Technol.* 46:69 | uploaded as phone photos of the pages (about 30 images, 2026-12-07) |
+| Federolf et al. 2010, *Sports Eng.* 12:123 (accepted preprint) | uploaded: `Finite_element_simulation_of_the_ski_sno.pdf` |
+| Theile et al. 2009, *Tribol. Lett.* 36:223 | uploaded: `s11249-009-9476-9.pdf` |
+| Abele & Gow, compressibility of compacted snow (CRREL) | uploaded: `p266001coll1_6184.pdf` (57 pp.) |
+| Fukue 1977, PhD thesis, McGill | uploaded: `NK35715.pdf` (284 pp., National Library of Canada scan) |
+| Shoop 2001, CRREL TR-01-16 | uploaded: `finite-element-modeling-of-tire-terrain-interaction-….pdf` |
+| Shoop 1993, CRREL Report 93-6 | uploaded: `content.pdf` |
+| Wong 1990, bevameter tests in deep snow | uploaded: `DR52-4-7-1990-eng.pdf` (scan without a text layer; OCR'd in session) |
+| Tada 2014, *J. Ski Sci.* 11(1) | uploaded: `en.pdf` (6 pp.) |
+| Heinrich et al. 2022, *Front. Bioeng. Biotechnol.* 10:894568 | uploaded: `pdf.pdf` (12 pp.) |
+| Hildebrandt et al. 2017, *J. Hum. Kinet.* 57 | uploaded: `hukin-57-051.pdf` |
+| Muscolo & Binosi 2026, *Front. Sports Act. Living* 8:1887357 | uploaded: `pdf.pdf` (17 pp.) |
+| Almqvist et al. 2025, *Sport Sci. Health* 21:3229 | uploaded: `s11332-025-01533-4.pdf` |
+| Barthelmes 2018, TerRA | uploaded: `barthelmes2018terra.pdf` |
+| Kern et al. 2026, arXiv 2601.04547 | uploaded: `2601.04547.pdf` (open on arXiv) |
+| Reid et al. 2020, *Front. Sports Act. Living* 2:25 | fetched (open access) |
+| *J. Glaciol.* 10(60), 1971, "The relationship between density and strength in snow" | fetched |
+| Tada & Hirano 2002, Mössner et al. 2014 | read in session (marked R above); not among the saved files |
+
+To keep them with the project without publishing them, the options are a **private** companion repository (Claude can create one and attach it to a session when asked), or making this repository private.

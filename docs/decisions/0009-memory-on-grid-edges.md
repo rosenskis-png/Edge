@@ -2,6 +2,8 @@
 
 **Status:** implemented 2026-12-08 (`core/src/snow/memory.rs`). Replaces the 2 mm raster, detailed cells and halos of 0003 (results a and e).
 
+**Standing (2026-12-09): superseded by 0010 and removed from the code** with the station contact (`core/src/snow/memory.rs` is in the archive branch named in docs/HANDOFF.md).
+
 ## Problem
 The old memory had three layers:
 - a 2 mm raster of node values;

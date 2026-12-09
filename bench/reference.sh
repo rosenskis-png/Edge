@@ -29,8 +29,7 @@ run() {
 }
 CO=$B/cornering
 # Native/WASM identity (needs the wasm32 target and node).
-run identity-columns "identical, 16d69a59dbc31343 at 1000 steps" "identical|native|wasm" sh wasm/identity.sh 1000
-run identity-stations "identical" "identical|native|wasm" sh wasm/identity.sh 1000 stations
+run identity "identical, 8a726eca6f0d4f83 at 1000 steps" "identical|native|wasm" sh wasm/identity.sh 1000
 # Carve at 8 m/s, 35°, DEMAND 0.5, pitch free: cell and step ladders, reference sweep (0010 Results).
 for cell in 0.5 0.25 0.125; do
     run "carve8-cell$cell" "R_path 22.2 m, ratio 1.00 (0.5 mm)" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=$cell $CO gs

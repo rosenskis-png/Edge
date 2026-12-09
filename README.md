@@ -2,7 +2,7 @@
 
 A big-mountain freeride ski game built on real ski–snow physics: a body standing on two flexible skis, on snow that behaves like a layered material. It is not a vehicle driving down a road.
 
-**Status:** pre-Milestone 1. The physics core (flexible ski, snow contact with plastic memory, implicit solver) runs on benches; there is no game yet. For the current state, see [docs/HANDOFF.md](docs/HANDOFF.md). This document is the vision and the rules everything gets measured against.
+**Status (2026-12-09):** Milestone 1 is mostly passed on the bench (below). The physics core (flexible ski, column snow contact with plastic memory, implicit solver) runs on test rigs with no skier; there is no game yet. Next is a dev-playable prototype with a simple skier ([decision 0013](docs/decisions/0013-playable-prototype.md)). For the current state, see [docs/HANDOFF.md](docs/HANDOFF.md). This document is the vision and the rules everything gets measured against.
 
 ---
 
@@ -103,6 +103,7 @@ These decide every argument. Any change that conflicts with them is wrong, even 
   - The physics and the rider model are identical whichever device is used. Only the input layer is tuned per device.
   - The rider's high floor exists partly so that imprecise thumbs on glass don't cause falls.
 - **One physics core, two builds.** The core is Rust. It compiles to WebAssembly for the phone client and to native code for the desktop game and the test runner. Both builds must produce **bit-identical results**. That rules out the platform's own math library, since system `sin`/`cos` differ in the last bits between targets. Both builds use one software math library, and the builds are compared in CI.
+- **CPU budget.** The ski physics is openly the game's main CPU cost (decided 2026-12-09). Target: a ~$3k desktop, 16 cores. Two skis currently use about 0.6 of real time on average there, worst ≈ 1.2 (HANDOFF, "Cost").
 - **Fidelity levels.** The phone may run a cheaper level, such as fewer contact points or a coarser time step, while the desktop runs the full one. This is only allowed because of the convergence rule: a lower level may lose detail, never change behaviour.
 - **Replays.** A run is fully described by its starting state plus its input log. A run recorded on the phone can be replayed headless in the cloud, frame for frame, to find out what went wrong. This is the main troubleshooting tool.
 - **Desktop-only features come later.** These include DualSense haptics and adaptive triggers (for example, trigger resistance following leg load) and high-end rendering. They need native APIs and arrive with the desktop client. They must stay driven by the physics.
@@ -115,12 +116,13 @@ These decide every argument. Any change that conflicts with them is wrong, even 
 core/          Rust library. Physics: skis, snow, rider body, contact, solver, rider senses.
                No engine, renderer or platform dependencies. Deterministic.
                Takes joint torques in; gives out simulation state and rider senses.
-rider/         The rider's nervous system: player inputs + rider senses → joint torques.
+rider/         (planned, 0013) The rider's nervous system: player inputs + rider senses → joint torques.
                Isolated from core internals by the interface (see Principle 7).
 bench/         Headless test fixtures and checks (native). Physics claims, convergence, replays.
-clients/dev/   Phone-friendly web development viewer (WebAssembly core + a lightweight renderer):
-               the test bench, debug overlays, telemetry, replay capture.
-clients/game/  The desktop game client. Engine and renderer decision is open (see below).
+wasm/          The core compiled to WebAssembly: the identity gate and the dev viewer's API.
+clients/dev/   Web development viewer (WebAssembly core, canvas drawing): the cornering bench in a browser.
+clients/play/  (planned, 0013) The dev-playable prototype: a skier, controls, simple graphics, a cost recorder.
+clients/game/  (later) The desktop game client. Engine and renderer decision is open (see below).
 docs/          Design notes, the documented-constants list, decision records.
 ```
 
@@ -179,8 +181,8 @@ The dev viewer is a permanent laboratory tool, not a prototype of the game rende
 
 ### Solver
 - One coupled solve of the whole system: skis, rider, bindings and contacts. Subsystems never pass each other values from the previous step, and nothing quietly falls back when a solve fails.
-- **The first candidate** is many small XPBD-style steps, a common simple and robust physics approach. **The alternative** is an implicit Newton solve. The Milestone 1 checks decide, and the decision gets recorded.
-- Real masses everywhere. The step rate is around 1–2 kHz and must pass the convergence check.
+- **Decided ([0001](docs/decisions/0001-solver.md)):** an implicit BDF2 step solved by Newton with exact (automatic-differentiation) Jacobians. Small XPBD-style steps were the first candidate; the snow's distributed contact law decided against them.
+- Real masses everywhere. The step is 0.5–2 ms, chosen from the snow and edge angle, and passes the convergence check.
 
 ### Feel channels
 All of these are driven by the simulation:
@@ -213,7 +215,7 @@ A carriage loads one ski through a binding. It is explicitly a test fixture, lik
 
 **Gate.** All of these must pass with zero unreal terms:
 - Penetration depth falls within sourced ranges for each snow type.
-- Mössner's measured tool experiments, replicated on the bench with prescribed motion: penetration force H_V·V at any tilt up to 60°, and sideways failure S_f = F_t/(L·e) within the measured 0.04–0.40 N/mm² (`lateral_shear` example), converged in resolution.
+- Mössner's measured tool experiments, replicated on the bench with prescribed motion: penetration force H_V·V at any tilt up to 60°, and sideways failure S_f = F_t/(L·e) within the measured 0.04–0.40 N/mm², converged in resolution.
 - Bending and twisting match analytic beam results, and vibration frequencies are plausible.
 - The ski holds still on a slope.
 - A groove forms and the tail rides in it.
@@ -223,6 +225,24 @@ A carriage loads one ski through a binding. It is explicitly a test fixture, lik
 - Breakable crust breaks under load and holds under less.
 - Results don't change when the time step or resolution is halved.
 - The native and WebAssembly builds give identical results.
+
+**Where it stands (2026-12-09).**
+- **Passed on the bench:**
+  - H_V·V under a flat press, exact (`core/tests/columns.rs`);
+  - the carving radius in Howe's band at 15–55°;
+  - the speed limit and carve → skid, both emerging;
+  - the static hold, with no creep;
+  - halving h and the cell on the carve and the skid;
+  - crust holds then breaks (the ski on the plate, not yet in motion);
+  - native/WebAssembly identity;
+  - the dev viewer in a desktop browser.
+- **Open:**
+  - sideways failure S_f: the prescribed-motion shear bench ran on the station contact, now removed;
+  - groove riding (shown indirectly);
+  - layered, uneven snow (one snow per world; waves only);
+  - the viewer on a phone.
+
+Details: [HANDOFF](docs/HANDOFF.md), decisions [0008](docs/decisions/0008-carving-gates.md) and [0010](docs/decisions/0010-column-contact.md).
 
 ### Milestone 2 — two skis and the rider in one test bowl
 A single bowl containing every snow type, including a steep face and a cliff band. The six-body rider is driven by the hand-built controller under the elite capability profile. Player body commands come from phone touch (the primary development input), the DualSense or the keyboard. The three feel channels are included.
@@ -319,11 +339,12 @@ An earlier single-file browser prototype had a carefully derived contact law and
 ---
 
 ## Open decisions
+Decided so far: the solver ([0001](docs/decisions/0001-solver.md)); the dev viewer draws with a plain 2D canvas.
+
 
 | Decision | How it gets decided |
 |---|---|
-| Solver: small XPBD-style steps vs an implicit Newton solve | Milestone 1 checks (accuracy, convergence, cost) |
+| Where the playable prototype runs (native desktop or browser) | The user's hardware and workflow; recommendation in [0013](docs/decisions/0013-playable-prototype.md) |
 | Desktop game client: one Rust/wgpu app for both web and native, or a native engine (e.g. Bevy, Godot, Unreal) hosting the core | After Milestone 2, when visuals start to matter |
-| Lightweight renderer for the dev viewer | Simplest option that runs well in phone browsers; it is a tool, not the game |
-| Where to host each build URL for phone testing | Milestone 1 setup |
+| Where to host each build URL for phone testing | The dev viewer is published as a private claude.ai artifact for now |
 | Whether the hand-built rider controller generalises across terrain | Milestone 2 gate and later terrain tests |

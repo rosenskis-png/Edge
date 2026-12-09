@@ -1,5 +1,5 @@
 //! Snow: the undisturbed surface ([`Terrain`]), the material ([`Snowpack`])
-//! and everything the snow remembers ([`Memory`]).
+//! and what the snow remembers ([`Columns`]).
 //!
 //! Material law, per column of snow under a point of the ski (vertical
 //! column model; see docs/decisions/0002-snow-contact.md):
@@ -24,14 +24,12 @@ pub mod column;
 pub mod columns;
 pub mod crust;
 pub mod flow;
-pub mod memory;
 pub mod terrain;
 
 pub use column::{ColumnLaw, Layer};
 pub use columns::{COLUMN_CELL, Columns};
 pub use crust::{Beam, Crust, Plate, PlateSolve};
 pub use flow::{Edge, Edges, FlowLayer, StepReport};
-pub use memory::{Breakpoint, GridLine, Memory, Part};
 pub use terrain::{Terrain, Wave};
 
 use crate::math::{Real, det};
@@ -291,21 +289,6 @@ impl Snowpack {
         Some(hi)
     }
 
-    /// [`Snowpack::plastic_after`] continued below the crush onset δ_e
-    /// along its tangent there (negative), and its slope dδ_p/dδ: the
-    /// memory finds where an imprint starts crushing by where this crosses
-    /// the old δ_p (decision 0009).
-    pub fn plastic_raw(&self, delta: f64) -> (f64, f64) {
-        let de = self.elastic_limit();
-        if delta > de {
-            let dp = self.column.pressure(crate::math::Dual::<1>::var(delta - de, 0)).d[0];
-            (self.plastic_after(delta), 1.0 - dp / self.ke)
-        } else {
-            let slope = 1.0 - self.column.initial_hardness() / self.ke;
-            ((delta - de) * slope, slope)
-        }
-    }
-
     /// The column law as the column contact evaluates it, with its kinks
     /// rounded over ±`eps` (m): see [`ColumnEval`].
     pub fn column_eval(&self, eps: f64) -> ColumnEval<'_> {
@@ -551,15 +534,12 @@ pub const Z_REF: f64 = 0.2e-3;
 /// Crushing friction μ_c (Tada 2014; see [`Snowpack::mu_crush`]): the
 /// measured excess 0.19 less the face friction μ_k already in the model.
 pub const MU_CRUSH: f64 = 0.15;
-/// Memory grid cell (m).
-pub const MEMORY_CELL: f64 = 0.002;
 
 /// All the snow in the world.
 #[derive(Clone, Debug)]
 pub struct Snow {
     pub terrain: Terrain,
     pub pack: Snowpack,
-    pub memory: Memory,
     /// Short-term plastic memory as columns (decision 0010).
     pub columns: Columns,
 }
@@ -567,16 +547,16 @@ pub struct Snow {
 impl Snow {
     /// No snow: contact is disabled.
     pub fn none() -> Self {
-        Self { terrain: Terrain::None, pack: Snowpack::groomed(), memory: Memory::new(MEMORY_CELL), columns: Columns::new(COLUMN_CELL) }
+        Self { terrain: Terrain::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL) }
     }
+    /// Columns at the reference cell [`COLUMN_CELL`] (0.25 mm). At play,
+    /// set the cell from the snow: `columns = Columns::new(pack.column_cell())`.
     pub fn new(terrain: Terrain, pack: Snowpack) -> Self {
-        Self { terrain, pack, memory: Memory::new(MEMORY_CELL), columns: Columns::new(COLUMN_CELL) }
+        Self { terrain, pack, columns: Columns::new(COLUMN_CELL) }
     }
     /// The world's origin moved ([`crate::system::Shift`]): the terrain and
-    /// the columns move with it. The station memory does not (its pieces
-    /// and kink lines are not moved): it must be empty.
+    /// the columns move with it.
     pub fn shift_origin(&mut self, s: &crate::system::Shift) {
-        assert!(self.memory.is_empty(), "the station memory does not move with the origin");
         self.terrain.shift(s.d);
         self.columns.shift(s);
     }
@@ -587,10 +567,6 @@ impl Snow {
         let Snow { columns, terrain, pack, .. } = self;
         let mem = |x: f64, y: f64, z: f64| pack.plastic_after(terrain.height(x, y) - z);
         columns.finish(&mem);
-    }
-    /// Current surface height: undisturbed surface minus plastic sinkage.
-    pub fn surface(&self, x: f64, y: f64) -> f64 {
-        self.terrain.height(x, y) - self.memory.at(x, y)
     }
 }
 
@@ -613,7 +589,7 @@ mod tests {
         // A sharp edge on ice: the snow's own depth, 1/90 mm, sets L.
         assert!((ms(Snowpack::glacier(), 5e-6) - 1.25 / 3.0).abs() < 1e-6);
         // At 65° the base wall is cot 65° as wide.
-        let c65 = 1.0 / 65f64.to_radians().tan();
+        let c65 = 1.0 / det::tan(65f64.to_radians());
         assert!((Snowpack::hard_piste().step_limit(r, 65f64.to_radians()) * 1e3 - 1.25 * c65.sqrt()).abs() < 1e-6);
         let fh = ms(Snowpack::federolf_hard(), r);
         assert!(fh > 1.0 && fh <= 2.0, "federolf hard {fh}");

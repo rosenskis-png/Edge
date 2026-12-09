@@ -6,8 +6,10 @@
 //! Δ = max over track points of the distance to the simulated path.
 //!
 //! The snow is a linear column at their measured hardness H (Table 1)
-//! through our contact law (column work, facet memory, crushing friction):
-//! nothing is fitted. Their Δ at the Table 1 means: hypoplastic 0.85 m (GS),
+//! through our contact law (the column contact, 0010, with crushing
+//! friction): nothing is fitted. The results in decision 0007 were run on
+//! the station contact, which the column contact replaced on 2026-12-09;
+//! this bench has not been re-run since. Their Δ at the Table 1 means: hypoplastic 0.85 m (GS),
 //! 0.70 m (CA); elastic 2.32 m, 10.47 m. With H, S fitted: 0.44, 0.14; 0.60,
 //! 7.5 m. Their μ(v) is fitted to light-barrier times in every case.
 //!
@@ -19,7 +21,7 @@
 //! iterates of every NTRACE-th step).
 use edge_bench::sledge::{RETRY_DEPTH, Sledge, SledgeSpec, mossner_ski};
 use edge_core::math::{Vec3, det};
-use edge_core::ski::{ContactSettings, Discretization, SkiDesign, SkiProfile};
+use edge_core::ski::{ColumnSettings, Discretization, SkiDesign, SkiProfile};
 use edge_core::snow::Snowpack;
 use std::io::Write;
 
@@ -168,7 +170,7 @@ fn main() {
         pitch_kr: env("PITCH_KR").unwrap_or(0.0),
         h,
         disc: Discretization::default(),
-        contact: ContactSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ..ContactSettings::default() },
+        columns: ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ..ColumnSettings::default() },
     };
     let prof = SkiProfile::new(r.ski.clone());
     let mut sl = Sledge::build(&spec);
@@ -212,7 +214,7 @@ fn main() {
     }
     let load = |sl: &Sledge, k: usize| sl.contact(k).reports().iter().map(|s| s.load).sum::<f64>();
     println!("  settle: {settle_retries} steps retried in half steps");
-    println!("  settled in {:.0} s wall: N_out {:.0} N, N_in {:.0} N (weight {:.0} N), kinks {}", wall.elapsed().as_secs_f64(), load(&sl, 0), load(&sl, 1), 76.2 * 9.81 * det::cos(13f64.to_radians()), sl.world.snow.memory.kink_count());
+    println!("  settled in {:.0} s wall: N_out {:.0} N, N_in {:.0} N (weight {:.0} N)", wall.elapsed().as_secs_f64(), load(&sl, 0), load(&sl, 1), 76.2 * 9.81 * det::cos(13f64.to_radians()));
     {
         let v = sl.world.bodies[sl.frame].v;
         let lat = sl.normal.cross(sl.forward);
@@ -261,7 +263,7 @@ fn main() {
                 retried += usize::from(k > 1);
                 if std::env::var("STEPLOG").is_ok() {
                     let load = |k: usize| sl.contact(k).reports().iter().map(|s| s.load).sum::<f64>();
-                    println!("    step {i}: it {} line {} reg {} nd {} corr {:.1e} N_out {:.0} N_in {:.0} kinks {}", st.iterations, st.line_evals, st.regularized, st.non_descent, st.last_correction, load(0), load(1), sl.world.snow.memory.kink_count());
+                    println!("    step {i}: it {} line {} reg {} nd {} corr {:.1e} N_out {:.0} N_in {:.0}", st.iterations, st.line_evals, st.regularized, st.non_descent, st.last_correction, load(0), load(1));
                 }
             }
             Err(e) => {

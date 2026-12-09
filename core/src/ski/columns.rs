@@ -1,9 +1,10 @@
 //! Ski–snow contact on snow columns (decision 0010).
 //!
-//! The same physics as [`super::contact`] (decision 0002's vertical column
-//! law, Mössner's H_V, the crush front, Tada's crushing friction, the
-//! bristle), discretized the other way round: instead of integrating the
-//! column work along the ski's faces against a memory field, the work is
+//! The physics of decisions 0002 and 0003 (the vertical column law,
+//! Mössner's H_V, the crush front, Tada's crushing friction, the bristle),
+//! discretized the other way round from the station contact it replaced
+//! (removed 2026-12-09): instead of integrating the column work along the
+//! ski's faces against a memory field, the work is
 //! summed over the snow's own columns ([`crate::snow::Columns`]), each of
 //! area c² with one plastic sinkage δ_p:
 //!
@@ -50,8 +51,8 @@
 //! pressure swept column (swept deeper than the face lies now, reloading
 //! from it leaves nothing) is settled in the f64 pass without dual numbers.
 //!
-//! **Friction.** One bristle per element at the centroid of face-normal
-//! pressure, as in [`super::contact`]; crushing friction μ_c per face.
+//! **Friction.** One bristle ([`super::contact::Bristle`]) per element at
+//! the centroid of face-normal pressure; crushing friction μ_c per face.
 //!
 //! **Cost.** Per element and pose, an f64 pass finds the lower triangles
 //! in contact and sums their plain columns' pressure moments (Σp, Σp·x,
@@ -2194,7 +2195,7 @@ impl ForceSystem for ColumnContact {
                 self.reports[ri] = StationReport { load: f.norm(), force: f, friction: ev.friction * (f.norm() / ev.force.norm().max(1e-300)), centroid: p, max_sinkage, sliding };
                 // The new vertices in, the old buffer out to be refilled.
                 let new = std::mem::take(vs);
-                *vs = std::mem::replace(&mut self.start[ri], Some(new)).unwrap_or_default();
+                *vs = self.start[ri].replace(new).unwrap_or_default();
                 self.ring_last[ri] = Some(p);
             }
             *self.start_spare[e].get_mut().expect("start") = verts;

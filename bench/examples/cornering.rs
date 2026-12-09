@@ -15,11 +15,9 @@
 //! roll only. x_N, x_F: load and side-force centroids ahead of the
 //! carriage (m). drift: horizontal distance from the launch point (mm);
 //! with V=0 this is the static-hold test (no speed damper along the heading).
-//! The column contact (0010) is the default: RING is its ring spacing (mm),
-//! FILTER its crease filter; Newton tolerance 10⁻⁶ unless TOL
-//! (`COLUMN_NEWTON_TOL`). CONTACT=stations: the station contact (0002,
-//! 0003, 0009); then CELL is its memory cell (mm; 2). TOL: Newton
-//! tolerance (m/s and N·s). EDGE_R: steel edge corner radius (mm; 0.05).
+//! Column contact (0010): RING is its ring spacing (mm), FILTER its crease
+//! filter; Newton tolerance 10⁻⁶ unless TOL (m/s and N·s;
+//! `COLUMN_NEWTON_TOL`). EDGE_R: steel edge corner radius (mm; 0.05).
 //! ROUND: the column law's corner rounding ε (µm; `COLUMN_ROUND`).
 //! DEMAND=k: replaces F by the push that makes the lateral demand on the
 //! snow k·tan θ of the vertical load (a carve needs k < 1).
@@ -30,8 +28,8 @@
 use edge_bench::corner::{Corner, CornerSpec, Drive};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
-use edge_core::ski::{ColumnSettings, ContactSettings, Discretization};
-use edge_core::snow::{Columns, Memory, Snowpack};
+use edge_core::ski::{ColumnSettings, Discretization};
+use edge_core::snow::{Columns, Snowpack};
 
 /// Per report row: path radius, ω/(v/R_e), slip, R_e.
 type Row = (f64, f64, f64, f64);
@@ -65,21 +63,17 @@ fn main() {
         pitch_kr: env("PITCH_KR").unwrap_or(0.0),
         h,
         disc: Discretization::default(),
-        contact: ContactSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ..ContactSettings::default() },
-        columns: (std::env::var("CONTACT").as_deref() != Ok("stations")).then(|| ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6) }),
+        columns: ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6) },
     };
     let mut c = Corner::build(&spec);
     if let Some(cell) = env("CELL") {
-        c.world.snow.memory = Memory::new(cell * 1e-3);
         c.world.snow.columns = Columns::new(cell * 1e-3);
     }
     if let Some(tol) = env("TOL") {
         c.world.newton.tol_velocity = tol;
         c.world.newton.tol_residual = tol;
     }
-    if c.columns {
-        println!("  column contact: cell {} mm, {} rings", c.world.snow.columns.cell() * 1e3, c.contact().stations().len());
-    }
+    println!("  column contact: cell {} mm, {} rings", c.world.snow.columns.cell() * 1e3, c.contact().stations().len());
     println!("cornering {which}: H {hv} N/mm³, load {load} kg, edge {edge}°, v {speed} m/s, side force {f_side:+} N, h {} ms", h * 1e3);
     let r_sc = edge_core::ski::SkiProfile::new(spec.ski.clone()).sidecut_radius();
     println!(
@@ -258,10 +252,5 @@ fn main() {
         mean(&|r| r.2),
         wall.elapsed().as_secs_f64()
     );
-    if c.columns {
-        println!("  columns: {} disturbed in {} tiles, {} in contact", c.world.snow.columns.disturbed(), c.world.snow.columns.tile_count(), c.column_count());
-    } else {
-        let (cells, pieces, lines) = c.world.snow.memory.mesh_counts();
-        println!("  memory: {} kinks, {cells} cells with pieces ({pieces} pieces, {lines} lines)", c.world.snow.memory.kink_count());
-    }
+    println!("  columns: {} disturbed in {} tiles, {} in contact", c.world.snow.columns.disturbed(), c.world.snow.columns.tile_count(), c.column_count());
 }

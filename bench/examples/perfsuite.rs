@@ -35,7 +35,7 @@
 use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
-use edge_core::ski::{ColumnSettings, ContactSettings, Discretization};
+use edge_core::ski::{ColumnSettings, Discretization};
 use edge_core::snow::{Columns, Snowpack, Terrain, Wave};
 use std::io::Write;
 use std::time::Instant;
@@ -173,8 +173,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         pitch_kr: 0.0,
         h,
         disc: Discretization::default(),
-        contact: ContactSettings::default(),
-        columns: Some(ColumnSettings { ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), ..ColumnSettings::default() }),
+        columns: ColumnSettings { ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), ..ColumnSettings::default() },
     };
     // Two skis (stance m apart) on a carriage of twice the load: the side
     // force doubles with it.

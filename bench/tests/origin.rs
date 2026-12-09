@@ -5,7 +5,7 @@
 use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
-use edge_core::ski::{ColumnSettings, ContactSettings, Discretization};
+use edge_core::ski::{ColumnSettings, Discretization};
 use edge_core::snow::{Columns, Snowpack};
 
 fn corner() -> Corner {
@@ -17,8 +17,7 @@ fn corner() -> Corner {
         pitch_kr: 0.0,
         h: 2e-3,
         disc: Discretization::default(),
-        contact: ContactSettings::default(),
-        columns: Some(ColumnSettings::default()),
+        columns: ColumnSettings::default(),
     };
     let mut c = Corner::build(&spec);
     c.world.snow.columns = Columns::new(0.5e-3);

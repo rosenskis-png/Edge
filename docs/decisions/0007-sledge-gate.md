@@ -2,6 +2,8 @@
 
 **Status:** gate built, not passed. After the outline fix (2026-12-08) both runs follow the measured track until the sledge is too fast and tips over outward. Speed (friction) and the unknown sledge geometry now set the result. Before the fix, the skis yawed at about half their carving rate on hard snow.
 
+**Standing (2026-12-09):** every result below was run on the station contact. The bench (`sledge_turn`) was ported to the column contact when the station contact was removed (2026-12-09) and has not been re-run since.
+
 ## The test
 Mössner et al. (2014) ran a rigid sledge on two skis, both edged 35°, on a 13° planar slope (Stuben, Mössner et al. 2001). It starts in a traverse and turns on its own, so the turn belongs to the skis and the snow alone. A theodolite surveyed the track of the loaded outer ski. Two runs:
 - **GS:** giant-slalom skis, hard snow, H = 0.670 ± 0.075 N/mm³, track 66.9 m in 10.0 s.

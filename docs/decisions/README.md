@@ -1,0 +1,19 @@
+# Decision records
+
+One file per decision: context, the choice, the evidence, what stays open. Records are history: when a later decision replaces part of one, the older record keeps its text and gains a **Standing** line under its status. Results quoted in a record were measured on the code of its date; bench names in older records may refer to examples since removed (the archive branch in [../HANDOFF.md](../HANDOFF.md) has them).
+
+| # | Decision | Standing (2026-12-09) |
+|---|---|---|
+| [0001](0001-solver.md) | Implicit BDF2 on rigid bodies, converged Newton with line search, AD Jacobians, block-sparse LU | in force |
+| [0002](0002-snow-contact.md) | Snow contact: vertical columns with memory, energy-gradient forces, bristle friction | law in force via 0010; its station contact removed |
+| [0003](0003-lateral-snow-resistance.md) | Sideways resistance: keep the column law, resolve the edge; crushing friction μ_c | in force via 0010; items γ, reload, μ_c(state), 0–15° open |
+| [0004](0004-local-snow-transport.md) | Displaced snow that flows: spray, sluff, deposit | proposed; the flowing layer is built and verified, not coupled |
+| [0005](0005-near-field-snow.md) | Near-field snow under and around the ski (inertia, plow, deep snow) | proposed; the priority snow track, not started |
+| [0006](0006-one-snow.md) | One snow: a local state, one set of laws, no snow types | proposed frame; `Snowpack` is still one preset per world |
+| [0007](0007-sledge-gate.md) | System gate: Mössner's 2014 sledge turn | built, not passed; results are from the station contact |
+| [0008](0008-carving-gates.md) | Milestone 1 carving gates (Howe, speed limit, carve → skid, static hold, halving) | passed on the bench; re-run on columns |
+| [0009](0009-memory-on-grid-edges.md) | Plastic memory on shared grid edges | superseded by 0010, removed |
+| [0010](0010-column-contact.md) | Contact summed over the snow's own columns; cell and step per snow | in force: the contact |
+| [0011](0011-crust-plate.md) | Breakable crust as a plate on the snow below | built and gated on the bench; not coupled to the moving ski |
+| [0012](0012-floating-origin.md) | Floating origin | built; off by default, the game turns it on |
+| [0013](0013-playable-prototype.md) | The dev-playable prototype (vertical slice) | planned, next |

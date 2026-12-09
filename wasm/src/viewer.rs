@@ -9,8 +9,8 @@ use std::cell::RefCell;
 use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
-use edge_core::ski::{ColumnSettings, ContactSettings, Discretization};
-use edge_core::snow::{Columns, Memory, Snowpack};
+use edge_core::ski::{ColumnSettings, Discretization};
+use edge_core::snow::{Columns, Snowpack};
 
 /// Longest time step (s; `Snowpack::step_limit` may shorten it) and
 /// column cell (m) of the bench.
@@ -73,12 +73,10 @@ pub fn new_session(speed: f64, edge_deg: f64, snow: u32) {
         pitch_kr: 0.0,
         h,
         disc: Discretization::default(),
-        contact: ContactSettings::default(),
-        columns: Some(ColumnSettings::default()),
+        columns: ColumnSettings::default(),
     };
     let mut c = Corner::build(&spec);
     c.world.max_stray = stray.is_finite().then_some(stray);
-    c.world.snow.memory = Memory::new(CELL);
     c.world.snow.columns = Columns::new(CELL);
     S.with(|s| *s.borrow_mut() = Some(Session { c, steps: 0, settle: (SETTLE / h).round() as u32, speed, edge, failed: false, last_iters: 0, retries: 0, frame: Vec::new() }));
 }
