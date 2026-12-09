@@ -26,13 +26,17 @@ static PHASE_NS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
 /// Event counts, in [`Snapshot::counts`] order: the column contact's
 /// element passes by kind and the columns they evaluated.
-pub const COUNTS: [&str; 5] = ["record passes", "frozen passes", "plain passes", "recorded columns", "frozen columns"];
+pub const COUNTS: [&str; 7] = ["record passes", "frozen passes", "plain passes", "recorded columns", "frozen columns", "raster rows", "raster visits"];
 pub(crate) const N_RECORD: usize = 0;
 pub(crate) const N_FROZEN: usize = 1;
 pub(crate) const N_PLAIN: usize = 2;
 pub(crate) const N_RECORD_COLS: usize = 3;
 pub(crate) const N_FROZEN_COLS: usize = 4;
-static COUNT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// Rows and columns the f64 pass rasterizes (columns inside a triangle's
+/// plan, before the depth test).
+pub(crate) const N_ROWS: usize = 5;
+pub(crate) const N_VISITS: usize = 6;
+static COUNT: [AtomicU64; COUNTS.len()] = [const { AtomicU64::new(0) }; COUNTS.len()];
 
 /// Adds `n` to count `i`.
 pub(crate) fn count(i: usize, n: u64) {
@@ -85,7 +89,7 @@ pub struct Snapshot {
     pub pool_run_ns: u64,
     pub pool_task_ns: u64,
     /// The [`COUNTS`].
-    pub counts: [u64; 5],
+    pub counts: [u64; COUNTS.len()],
 }
 
 impl Snapshot {

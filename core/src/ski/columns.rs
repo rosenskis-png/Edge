@@ -947,6 +947,7 @@ impl ColumnContact {
         // Recording: every lower triangle of each strip with its plan box,
         // for the depth of columns near a crease (`FCol`).
         let band = crease_band();
+        let (mut nrows, mut nvisits) = (0u64, 0u64);
         let mut strip_lower: Vec<(u32, [f64; 4])> = Vec::new();
         for j in 0..nr - 1 {
             let tr_v = match (travel(j), travel(j + 1)) {
@@ -1072,7 +1073,27 @@ impl ColumnContact {
                     let (mut mo, mut mc) = (Moments::default(), Moments::default());
                     let sw0 = out.swept.len();
                     let (fc0, fs0) = rec.as_ref().map_or((0, 0), |r| (r.cols.len(), r.special.len()));
+                    // The depth (plus margin) is linear over the plan
+                    // triangle on affine terrain, and departs from that by
+                    // at most ½·κ·L² on curved terrain (L the longest edge,
+                    // κ the curvature bound). A column needs d > −ε (its
+                    // memory is never negative), so on each row only an
+                    // interval of columns can count; the rest are skipped
+                    // unless swept (their memory is raised in the air).
+                    let (gx, gy) = {
+                        let (e1, e2) = ([plan[1][0] - plan[0][0], plan[1][1] - plan[0][1]], [plan[2][0] - plan[0][0], plan[2][1] - plan[0][1]]);
+                        let det = e1[0] * e2[1] - e1[1] * e2[0];
+                        let (f1, f2) = (d[1] - d[0], d[2] - d[0]);
+                        ((f1 * e2[1] - f2 * e1[1]) / det, (e1[0] * f2 - e2[0] * f1) / det)
+                    };
+                    let lmax = (0..3).fold(0.0_f64, |m, i| {
+                        let (p, r) = (plan[i], plan[(i + 1) % 3]);
+                        m.max((r[0] - p[0]).hypot(r[1] - p[1]))
+                    });
+                    let floor = -(law.eps + 0.5 * slack * lmax * lmax + 1e-9);
+                    let clip = !all_dual && gx.is_finite() && gy.is_finite();
                     for jj in j0..=j1 {
+                        nrows += 1;
                         // The triangle's span on this row: columns more
                         // than a cell inside it are inside; the edge
                         // function decides the rest.
@@ -1099,11 +1120,40 @@ impl ColumnContact {
                         let (ia, ib) = cols.range(xa - EDGE_TOL, xb + EDGE_TOL);
                         let runs = if check_sweep { sw.row(jj) } else { &[] };
                         let mut run = 0;
+                        // This row's depth d₀ + gx·(x − x₀) > floor.
+                        let d_row = d[0] + gy * (y - plan[0][1]);
+                        let (xc_lo, xc_hi) = if !clip {
+                            (f64::NEG_INFINITY, f64::INFINITY)
+                        } else if gx > 0.0 {
+                            (plan[0][0] + (floor - d_row) / gx, f64::INFINITY)
+                        } else if gx < 0.0 {
+                            (f64::NEG_INFINITY, plan[0][0] + (floor - d_row) / gx)
+                        } else if d_row > floor {
+                            (f64::NEG_INFINITY, f64::INFINITY)
+                        } else {
+                            (f64::INFINITY, f64::NEG_INFINITY)
+                        };
+                        if xc_lo > xb + EDGE_TOL || xc_hi < xa - EDGE_TOL {
+                            if runs.is_empty() {
+                                continue;
+                            }
+                        }
                         for ii in ia.max(i0)..=ib.min(i1) {
                             let x = (ii as f64 + 0.5) * c;
+                            while run < runs.len() && runs[run].1 < ii {
+                                run += 1;
+                            }
+                            let cand = match runs.get(run) {
+                                Some(&(r0, _, o)) if ii >= r0 => Some(sw.cands[o + (ii - r0) as usize]),
+                                _ => None,
+                            };
+                            if cand.is_none() && (x < xc_lo || x > xc_hi) {
+                                continue;
+                            }
                             if (x - xa < EDGE_TOL || xb - x < EDGE_TOL) && !inside_cw(&plan, x, y) {
                                 continue;
                             }
+                            nvisits += 1;
                             let (xr, yr) = (x - o_x, y - o_y);
                             let zg = z0(x, y);
                             let m = reader.get(ii, jj);
@@ -1112,13 +1162,6 @@ impl ColumnContact {
                                     let cg = &creases[j][ci].1;
                                     ((x - cg[0]) * cg[2] + (y - cg[1]) * cg[3]).abs() < half
                                 });
-                            while run < runs.len() && runs[run].1 < ii {
-                                run += 1;
-                            }
-                            let cand = match runs.get(run) {
-                                Some(&(r0, _, o)) if ii >= r0 => Some(sw.cands[o + (ii - r0) as usize]),
-                                _ => None,
-                            };
                             let mut dv = zg - (al + be * xr + ga * yr);
                             if let Some(r) = rec.as_deref_mut() {
                                 if near || cand.is_some() || all_dual {
@@ -1194,6 +1237,8 @@ impl ColumnContact {
                 }
             }
         }
+        crate::stats::count(crate::stats::N_ROWS, nrows);
+        crate::stats::count(crate::stats::N_VISITS, nvisits);
     }
 
     /// The f64 pass from the frozen column lists of this step (see
