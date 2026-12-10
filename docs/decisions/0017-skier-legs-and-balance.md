@@ -1,6 +1,6 @@
 # 0017: The skier: legs, then balance
 
-**Status:** stage 1 (legs) built 2026-12-10. Stage 2 (balance) is next. The carriage path is unchanged: golden's three digests are identical, and a fourth, a skier run, joins them.
+**Status:** stage 1 (legs) built 2026-12-10. A first stage-2 attempt (balance) is parked unfinished: see "Stage 2: first attempt (parked)". The user will build the skier afresh in a separate thread; this record stays as history and as a list of lessons. The carriage path is unchanged: golden's three digests are identical, and a fourth, a skier run, joins them.
 
 ## Context
 - **Earlier findings.** Watching the replays (0015, 0016), the crashes after the airs and the hop of a held hockey stop look like what a body that does not absorb would do. HANDOFF Open 2 said so: the carriage is rigid and holds its roll exactly, and landing feel cannot be judged without legs.
@@ -88,6 +88,19 @@ Skier against the carriage with the same two skis 0.25 m apart (`PAIR=0.25`), St
   - The controller places the body by the hip offset. It runs a PD on the lean error against the measured specific force, with perfect state.
   - It limits the edge to what it can balance at the speed (catalogue 7.22). Too little edge drifts (7.21).
 - **Checks.** 7.21–7.22, linked turns, and the four stick-and-trigger orders of `docs/controls.md` (3.34–3.37, 4.05) once the brain maps them.
+
+## Stage 2: first attempt (parked 2026-12-10)
+- **What is in the code.**
+  - `skier::Balance` and `Sense`: a brain with perfect state that places the feet under the centre of mass along the snow force's line (PID on the offset) and sets the angulation from the edge asked for.
+  - perfsuite `SKIER=balance`. It builds the body at the launch's balance lean, holds it with the roll spring through the settle, then lets go.
+  - `BAL=kp,ki,kd,k_lean,d_lean[,tau,shift_mm,angulation_deg]` sets the gains, with open-loop probes. `BALTRACE=1` prints the brain's readings.
+  - Nothing in the free or driven sets uses it; golden is unchanged.
+- **What it found.** Standing balances. The free carve on the flat at 35° and 8 m/s falls outward within about 1 s in every variant tried, except one with an integral hip shift, which survives in a slow oscillation with the edge sagging to 3°. The lessons:
+  1. An offset measured from the force-weighted centre of pressure tracks angular acceleration, not lean. Measure from a geometric support.
+  2. The snow force's direction includes the legs' own pushes. Low-pass it, or compute the turn's demand from the motion.
+  3. Angulation set as edge minus the measured lean leaves the body's roll free, which is positive feedback.
+  4. The two skis' base resists only about ±8° of lean error (load × half the stance against M·g·L).
+- **The user's reading (2026-12-10).** The ankle does not move in a ski boot: the shin is locked to the boot in roll, so the edge comes from the knees and hips, and the leg joint should not sit at the ankle. The starting hip and body angles are likely wrong too. The skier will be built in a new thread.
 
 ## Open
 1. The stiff landing's spin (Reading 4).

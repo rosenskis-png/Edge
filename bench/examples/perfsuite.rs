@@ -43,7 +43,7 @@
 //! and an index to `dir/index.json`, for the replay viewer
 //! (`bench/viewer.sh`, `bench/viewer/index.html`).
 use edge_bench::corner::{Corner, CornerSpec, SkierSpec};
-use edge_core::skier::{LegMode, Legs};
+use edge_core::skier::{Balance, LegMode, Legs, Sense};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Quat, Vec3, det};
 use edge_core::ski::{ColumnContact, ColumnSettings, Discretization, SkiModel};
@@ -108,6 +108,10 @@ enum Rider {
     Legs(LegMode),
     /// A skier who tucks at launch and extends at this time (s): a jump.
     Jump(f64),
+    /// A skier on legs who balances (0017 stage 2): the bench's roll hold
+    /// lets go at launch, and the brain keeps the body over the edges and
+    /// the skis at the scenario's edge angle.
+    Balanced(LegMode),
 }
 
 /// How a run is read against the behaviour catalogue (docs/behaviour.md).
@@ -496,13 +500,23 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         Ok("absorb") => Rider::Legs(LegMode::Absorb),
         Ok("stiff") => Rider::Legs(LegMode::Stiff),
         Ok("tuck") => Rider::Legs(LegMode::Tuck),
+        Ok("balance") => Rider::Balanced(LegMode::Absorb),
         _ => sc.rider,
+    };
+    // A balanced skier is built leaning as a carve at the launch speed
+    // needs (tan φ = v²/(g·R), R = R_sc cos θ); its edge beyond is angulation.
+    let g_slope = 9.81 * det::cos(sc.slope.to_radians());
+    let r_sc = edge_core::ski::SkiProfile::new(spec.ski.clone()).sidecut_radius();
+    let lean = match (rider, sc.mode) {
+        (Rider::Balanced(_), Mode::Free(..)) if sc.edge > 0.0 => -det::atan(sc.v * sc.v / (g_slope * r_sc * det::cos(sc.edge.to_radians()))),
+        (Rider::Balanced(_), _) => 0.0,
+        _ => spec.edge_angle,
     };
     let pair = if rider == Rider::Carriage { pair } else { Some(pair.unwrap_or(0.25)) };
     let mut c = match (rider, pair) {
         (Rider::Carriage, Some(st)) => Corner::build_pair(&spec, st),
         (Rider::Carriage, None) => Corner::build(&spec),
-        (_, st) => Corner::build_skier(&spec, st.unwrap_or(0.0), &SkierSpec::default()),
+        (_, st) => Corner::build_skier(&spec, st.unwrap_or(0.0), &SkierSpec { lean: Some(lean), ..SkierSpec::default() }),
     };
     let nski = if pair.is_some() { 2.0 } else { 1.0 };
     if sc.wave > 0.0 {
@@ -572,7 +586,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         }
     };
     match rider {
-        Rider::Legs(m) => set_legs(&mut c, m),
+        Rider::Legs(m) | Rider::Balanced(m) => set_legs(&mut c, m),
         Rider::Jump(_) => set_legs(&mut c, LegMode::Absorb),
         Rider::Carriage => {}
     }
@@ -621,14 +635,42 @@ fn run(sc: &Sc, t_run: f64) -> Out {
                 }
             }
         }
+        if let Rider::Balanced(_) = rider {
+            (d.k_r, d.c_r) = (0.0, 0.0);
+        }
     }
     match sc.mode {
         Mode::Skid(b) => c.launch_at(sc.v, 0.0, b.to_radians()),
         Mode::Carve(_) => c.launch(sc.v, sc.v / r0),
         Mode::Hold(_) => c.launch(0.0, 0.0),
+        // A balanced carve starts turning on its edge line.
+        Mode::Free(b, _) if matches!(rider, Rider::Balanced(_)) && sc.edge > 0.0 => c.launch_at(sc.v, sc.v / r0, b.to_radians()),
         Mode::Free(b, _) => c.launch_at(sc.v, 0.0, b.to_radians()),
     }
     c.world.t = 0.0;
+    let mut brain = match (rider, c.legs) {
+        (Rider::Balanced(_), Some(id)) => {
+            let mut b = Balance::expert(spec.edge_angle, c.world.system::<Legs>(id).legs.iter().map(|l| l.target_pos).collect());
+            // BAL=kp,ki,kd,k_lean,d_lean overrides the brain's gains (tuning).
+            if let Ok(g) = std::env::var("BAL") {
+                let g: Vec<f64> = g.split(',').map(|x| x.parse().expect("BAL")).collect();
+                (b.kp, b.ki, b.kd, b.k_lean, b.d_lean) = (g[0], g[1], g[2], g[3], g[4]);
+                if g.len() > 5 {
+                    b.tau_force = g[5];
+                }
+                if g.len() > 7 {
+                    b.probe = (g[6] * 1e-3, g[7].to_radians());
+                }
+            }
+            // The force a carve on the edge line asks at launch.
+            let m: f64 = c.world.bodies.iter().map(|b| b.mass).sum();
+            let a_c = if sc.edge > 0.0 { sc.v * sc.v / r0 } else { 0.0 };
+            b.prime(Vec3::new(0.0, a_c, g_n) * m);
+            Some(b)
+        }
+        _ => None,
+    };
+    let (mut b_lean, mut b_ang, mut b_edge, mut b_off, mut b_n) = (0.0, 0.0, 0.0, 0.0, 0.0);
     if let Rider::Jump(_) = rider {
         set_legs(&mut c, LegMode::Tuck);
     }
@@ -690,6 +732,59 @@ fn run(sc: &Sc, t_run: f64) -> Out {
                 set_legs(&mut c, LegMode::Extend);
             } else if t < tj + 0.3 && t + h >= tj + 0.3 {
                 set_legs(&mut c, LegMode::Absorb);
+            }
+        }
+        // The balanced skier's brain sets the legs for the step (on the snow).
+        if let (Some(br), Some(id)) = (brain.as_mut(), c.legs) {
+            // The support's middle: under each boot, the ski's running edge
+            // (the base's lowest side, 3.5 cm out and 12 cm down in the
+            // boot's frame), with its velocity.
+            let (mut f, mut load) = (Vec3::ZERO, 0.0);
+            for (_, cid) in skis(&c) {
+                for r in c.world.system::<ColumnContact>(cid).reports() {
+                    f += r.force;
+                    load += r.load;
+                }
+            }
+            let nb = c.boots.len() as f64;
+            let (mut sup, mut sup_v) = (Vec3::ZERO, Vec3::ZERO);
+            for &bb in &c.boots {
+                let bo = &c.world.bodies[bb];
+                let rb = bo.rot();
+                let tilt = -rb.col(2).dot(rb.col(1).cross(Vec3::Z).cross(Vec3::Z));
+                let e = rb.mul_vec(Vec3::new(0.0, 0.035 * (tilt / 0.05).clamp(-1.0, 1.0), -0.12));
+                sup += (bo.x + e) * (1.0 / nb);
+                sup_v += (bo.v + bo.w.cross(e)) * (1.0 / nb);
+            }
+            if load > 0.01 * w0 {
+                let m: f64 = c.world.bodies.iter().map(|b| b.mass).sum();
+                let com = c.world.bodies.iter().fold(Vec3::ZERO, |a, b| a + b.x * b.mass) * (1.0 / m);
+                let com_v = c.world.bodies.iter().fold(Vec3::ZERO, |a, b| a + b.v * b.mass) * (1.0 / m);
+                let b = &c.world.bodies[c.carriage];
+                let heading = if b.v.norm() > 0.3 { b.v } else { b.rot().col(0) };
+                let heading = Vec3::new(heading.x, heading.y, heading.z);
+                let st = c.world.states();
+                let sense = Sense { com, com_v, snow_force: f, support: sup, support_v: sup_v, normal: Vec3::Z, heading };
+                br.control(h, &st[c.carriage], &sense, &mut c.world.system_mut::<Legs>(id).legs);
+                if std::env::var("BALTRACE").is_ok() && i % 10 == 0 {
+                    let fl = det::atan2(f.dot(Vec3::Z.cross(Vec3::new(heading.x, heading.y, 0.0) * (1.0 / (heading.x * heading.x + heading.y * heading.y).sqrt()))), f.z).to_degrees();
+                    let ed: Vec<String> = c.boots.iter().map(|&bb| { let zb = c.world.bodies[bb].rot().col(2); let t = Vec3::new(heading.x, heading.y, 0.0); let lat = Vec3::Z.cross(t * (1.0 / t.norm())); format!("{:+.1}", -det::atan2(-zb.dot(lat), zb.z).to_degrees()) }).collect();
+                    let ls: Vec<String> = skis(&c).iter().map(|(_, cid)| format!("{:.0}", c.world.system::<ColumnContact>(*cid).reports().iter().map(|r| r.load).sum::<f64>())).collect();
+                    let b = &c.world.bodies[c.carriage];
+                    let lg = &c.world.system::<Legs>(id).legs;
+                    let stt = c.world.states();
+                    let act: Vec<String> = lg.iter().map(|l| { let (hp, an) = l.ends(&stt[l.body], &stt[l.boot]); let d = stt[l.body].r.tmul_vec(an - hp); format!("{:+.0}/{:+.0}", d.y * 1e3, l.target_pos.y * 1e3) }).collect();
+                    eprint!("legs y act/target mm {} ", act.join(" "));
+                    eprintln!("t {:.2} v {:.2} lean {:+.1} ang {:+.1} edges {} F {:+.1} off {:+.0} mm shift {:+.0} mm loads {}", c.world.t, b.v.norm(), -br.lean.to_degrees(), -br.angulation.to_degrees(), ed.join("/"), fl, br.offset * 1e3, br.shift * 1e3, ls.join("/"));
+                }
+                if i > n / 2 {
+                    let bt = &c.world.bodies[c.boots[0]];
+                    let zb = bt.rot().col(2);
+                    let t = Vec3::new(heading.x, heading.y, 0.0);
+                    let lat = Vec3::Z.cross(t * (1.0 / t.norm()));
+                    b_edge += det::atan2(-zb.dot(lat), zb.z);
+                    (b_lean, b_ang, b_off, b_n) = (b_lean + br.lean, b_ang + br.angulation, b_off + br.offset.abs(), b_n + 1.0);
+                }
             }
         }
         let t0 = Instant::now();
@@ -887,7 +982,11 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             let slip = if slip.is_finite() { format!(", slip {slip:+.0}°") } else { String::new() };
             let rp = if ns > 0.0 && turn.abs() > 0.2 { format!(", R_path {:.1} m", ns / curv) } else { String::new() };
             let air_s = if air > 0.0 { format!(", air {air:.2} s") } else { String::new() };
-            format!("v {:.1} -> {v1:.1} m/s, run {run_len:.1} m, heading turned {:+.0}°{slip}{rp}{stop}, peak load {peak:.1} W{air_s}", sc.v, turn.to_degrees())
+            // A balanced skier: its lean, angulation and edge (into the
+            // turn asked for), and the centre of mass's distance off the
+            // snow force's line, second-half means.
+            let bal = if b_n > 0.0 { format!(", lean {:.1}°, angulation {:.1}°, edge {:.1}°, off {:.0} mm", -b_lean / b_n * 57.2958, -b_ang / b_n * 57.2958, -b_edge / b_n * 57.2958, b_off / b_n * 1e3) } else { String::new() };
+            format!("v {:.1} -> {v1:.1} m/s, run {run_len:.1} m, heading turned {:+.0}°{slip}{rp}{stop}, peak load {peak:.1} W{air_s}{bal}", sc.v, turn.to_degrees())
         }
         _ => String::new(),
     };

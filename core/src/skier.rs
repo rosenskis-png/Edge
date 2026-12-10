@@ -15,7 +15,7 @@
 
 use crate::body::{BodyId, BodyState, Wrench};
 use crate::forward_terms;
-use crate::math::{Mat3, Real, Vec3, jl_inv};
+use crate::math::{Mat3, Real, Vec3, det, jl_inv};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 
 /// A leg's muscles and skeleton.
@@ -218,6 +218,129 @@ impl ForceSystem for Legs {
         TermBodies::two(self.legs[i].body, self.legs[i].boot)
     }
     forward_terms!();
+}
+
+/// What the skier's brain reads each step (perfect state, 0017): the
+/// centre of mass of everything the snow carries (skier and skis) and its
+/// velocity, the snow's force on the skis, the middle of the support (the
+/// skis' running edges under the boots) and its velocity, the snow's normal
+/// and the direction of travel.
+#[derive(Clone, Copy, Debug)]
+pub struct Sense {
+    pub com: Vec3,
+    pub com_v: Vec3,
+    pub snow_force: Vec3,
+    pub support: Vec3,
+    pub support_v: Vec3,
+    pub normal: Vec3,
+    pub heading: Vec3,
+}
+
+/// The skier's balance (0017, stage 2): the brain keeps the centre of mass
+/// on the line of the snow's force through the middle of the support, by
+/// placing the feet, and the skis at the edge asked for, by angulation
+/// within what it can give. Perfect state, no delay, game-tuned gains; it
+/// acts only by setting the legs' targets, so every force stays internal.
+#[derive(Clone, Debug)]
+pub struct Balance {
+    /// The edge angle asked for (rad): the skis' roll from the snow's normal
+    /// about the direction of travel, the bench's sign (negative rolls them
+    /// onto their left edges, for a left turn).
+    pub edge: f64,
+    /// The most angulation the body gives (rad): the edge beyond its lean.
+    pub max_angulation: f64,
+    /// The feet's shift toward the side the centre of mass lies off the
+    /// force's line: per metre off it (`kp`), per metre·second (`ki`, 1/s)
+    /// and per m/s (`kd`, s); at most `max_shift` (m).
+    pub kp: f64,
+    pub ki: f64,
+    pub kd: f64,
+    pub max_shift: f64,
+    /// The angulation's give per radian of the body's lean error (`k_lean`)
+    /// and per rad/s of its roll rate (`d_lean`, s).
+    pub k_lean: f64,
+    pub d_lean: f64,
+    /// Low-pass time (s) of the snow's force: the turn's demand, not the
+    /// legs' own pushes.
+    pub tau_force: f64,
+    /// Each leg's neutral target (the ankle relative to the hip).
+    pub base: Vec<Vec3>,
+    /// Open-loop offsets added to the feet's shift (m, along the body's y)
+    /// and to the angulation (rad): for probing the controller.
+    pub probe: (f64, f64),
+    force: Option<Vec3>,
+    integral: Vec3,
+    /// Last readings: the body's lean (rad, the edge's sign), the
+    /// angulation given (rad), the centre of mass's offset from the force's
+    /// line (m, signed along the left) and the feet's shift (m).
+    pub lean: f64,
+    pub angulation: f64,
+    pub offset: f64,
+    pub shift: f64,
+}
+
+impl Balance {
+    /// An expert's balance (game feel) for legs whose neutral targets are
+    /// `base`.
+    pub fn expert(edge: f64, base: Vec<Vec3>) -> Self {
+        Self { edge, max_angulation: 0.6, kp: 0.8, ki: 6.0, kd: 0.12, max_shift: 0.25, k_lean: 1.5, d_lean: 0.15, tau_force: 0.15, base, probe: (0.0, 0.0), force: None, integral: Vec3::ZERO, lean: 0.0, angulation: 0.0, offset: 0.0, shift: 0.0 }
+    }
+
+    /// Start the force's low-pass at `f` (N): what the turn is expected to
+    /// ask at launch.
+    pub fn prime(&mut self, f: Vec3) {
+        self.force = Some(f);
+    }
+
+    /// Set the legs' targets for the next step `h` (s) from the body's state
+    /// and what the brain reads.
+    pub fn control(&mut self, h: f64, body: &BodyState<f64>, s: &Sense, legs: &mut [Leg]) {
+        let n = s.normal;
+        let f = match self.force {
+            Some(f0) => f0 + (s.snow_force - f0) * (h / (self.tau_force + h)),
+            None => s.snow_force,
+        };
+        self.force = Some(f);
+        let t = s.heading - n * s.heading.dot(n);
+        let t = t * (1.0 / t.norm().max(1e-9));
+        let lat = n.cross(t);
+        // In the plane across the direction of travel: the line along the
+        // snow's force through the middle of the support, and the centre of
+        // mass's offset from it and the offset's rate.
+        let fp = f - t * f.dot(t);
+        let fh = if fp.norm() > 1e-6 { fp * (1.0 / fp.norm()) } else { n };
+        let across = |v: Vec3| {
+            let v = v - t * v.dot(t);
+            v - fh * v.dot(fh)
+        };
+        let off = across(s.com - s.support);
+        let rate = across(s.com_v - s.support_v);
+        self.integral += off * (self.ki * h);
+        if self.integral.norm() > self.max_shift {
+            self.integral = self.integral * (self.max_shift / self.integral.norm());
+        }
+        let mut sh = self.integral + off * self.kp + rate * self.kd;
+        if sh.norm() > self.max_shift {
+            sh = sh * (self.max_shift / sh.norm());
+        }
+        let shb = body.r.tmul_vec(sh);
+        // The edge: angulation is the edge asked for beyond the lean the
+        // turn asks (the force's), less the body's error from that lean:
+        // a body falling out of the turn is rolled back against the skis,
+        // which press the outside ski (the ankles' share of balance).
+        let lean_f = det::atan2(-fh.dot(lat), fh.dot(n));
+        let zb = body.r.col(2);
+        let lean = det::atan2(-zb.dot(lat), zb.dot(n));
+        let lean_rate = body.w.dot(t);
+        let a = (self.edge - lean_f + (lean - lean_f) * self.k_lean + lean_rate * self.d_lean + self.probe.1).clamp(-self.max_angulation, self.max_angulation);
+        let rot = Mat3::exp_rot(Vec3::new(a, 0.0, 0.0));
+        for (leg, b) in legs.iter_mut().zip(&self.base) {
+            leg.target_pos.x = b.x;
+            leg.target_pos.y = b.y + shb.y + self.probe.0;
+            leg.target_rot = rot;
+        }
+        (self.lean, self.angulation, self.offset, self.shift) = (lean, a, off.dot(lat), shb.y);
+    }
 }
 
 #[cfg(test)]

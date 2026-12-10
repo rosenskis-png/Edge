@@ -102,7 +102,7 @@ docs/      this file, decisions, constants, provenance, references, validation;
 9. **Smaller items:** lateral-force aliasing at section creases (0010 Open); the γ effect on steep faces (0003 d); μ_c's dependence on snow state; elastic-branch damping (Mellor tan δ); the crust coupled to the moving contact (0011); unsourced constants (μ_s, z_ref, rig constants, ski torsion and loss factors); the rig's energy total omits the bristle's stored energy; `World::solve_static` has no friction.
 
 ## Next
-The skier's balance ([0017](decisions/0017-skier-legs-and-balance.md) stage 2): remove the bench's roll spring from the skier and balance the body over the edges. Then decision [0013](decisions/0013-playable-prototype.md): a dev-playable prototype with a simple skier (balance and strength), body controls with a moderate rider assist, simple graphics, and a recorder for every stretch where the physics falls behind real time.
+The skier is to be rebuilt in a separate thread (the user, 2026-12-10). Stage 1's legs and a parked stage-2 attempt are in 0017, with its lessons and the user's notes: the ankle is locked in a ski boot, and the start pose needs revisiting. This thread continues on snow physics. Then decision [0013](decisions/0013-playable-prototype.md): a dev-playable prototype with a simple skier (balance and strength), body controls with a moderate rider assist, simple graphics, and a recorder for every stretch where the physics falls behind real time.
 
 ## Diagnostics (bench/examples)
 | Example | What it does |

@@ -176,11 +176,15 @@ pub struct SkierSpec {
     pub leg_len: f64,
     pub com_above_hip: f64,
     pub hip_half_width: f64,
+    /// The body's roll at build (rad, the edge's sign; None: with the skis).
+    /// A balanced skier leans less than the skis are edged; the difference
+    /// is angulation.
+    pub lean: Option<f64>,
 }
 
 impl Default for SkierSpec {
     fn default() -> Self {
-        Self { boot_mass: 6.7, leg_len: 0.70, com_above_hip: 0.15, hip_half_width: 0.09 }
+        Self { boot_mass: 6.7, leg_len: 0.70, com_above_hip: 0.15, hip_half_width: 0.09, lean: None }
     }
 }
 
@@ -236,8 +240,9 @@ impl Corner {
             bound.push((b, e));
         }
         let m_body = spec.load * n - n * sk.boot_mass;
-        let com = ankle_mid + rot.mul_vec(Vec3::new(0.0, 0.0, sk.leg_len + sk.com_above_hip));
-        let body = world.add_body(Body::new("skier", m_body, box_inertia(m_body, [0.25, 0.35, 0.9]), com, q));
+        let brot = sk.lean.map_or(rot, |l| Mat3::exp_rot(Vec3::new(l, 0.0, 0.0)));
+        let com = ankle_mid + brot.mul_vec(Vec3::new(0.0, 0.0, sk.leg_len + sk.com_above_hip));
+        let body = world.add_body(Body::new("skier", m_body, box_inertia(m_body, [0.25, 0.35, 0.9]), com, Quat::from_mat(&brot)));
         let states = world.states();
         let params = LegParams::expert(spec.load * n);
         let legs: Vec<Leg> = boots
@@ -251,7 +256,10 @@ impl Corner {
             })
             .collect();
         let legs = world.add_system(Box::new(Legs { legs }));
-        Self::finish(world, spec, skis, &bound, rot, body, n, boots, Some(legs))
+        let mut c = Self::finish(world, spec, skis, &bound, rot, body, n, boots, Some(legs));
+        // The drive's roll hold, while it holds, holds the body's lean.
+        c.drive_mut().edge = sk.lean.unwrap_or(spec.edge_angle);
+        c
     }
 
     /// The world with the skis placed `offsets` (m) across, edged and
