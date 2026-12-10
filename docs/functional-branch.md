@@ -302,3 +302,32 @@ This build was an exercise to find problems that the coding before it had missed
   - The open peak draws 1.06–1.14 M triangles; that should be measured on the phone before it is trusted.
 
 Not done: none of these is fixed on this branch. The soft-landing miss is an inference from the logs, not reproduced headlessly.
+
+### Flight build: the user's play notes, and what they trace to (2026-12-10)
+
+These are the user's notes after playing on an iPhone, each with its likely cause. Nothing here is fixed yet.
+
+1. **"Leaning back keeps it faster; otherwise the skis seem to be below the snow."**
+   - Not reproduced in a straight run. Open peak, seed 1, average piste, 15 s, `fore_aft` held at +0.5, 0 and −0.5 reached 10.96, 11.19 and 11.20 m/s.
+   - The effect must come from turns or skids, where weight forward loads the shovels, or from the drawing. The drawn snow is linear triangles over 1–2 m cells. In hollows the drawn surface lies above the physics surface, so skis can look buried there.
+   - Not yet checked.
+2. **Too much bouncing; it plays like an icy race course; hockey stops fail on steep slopes; pivoting is too easy.**
+   - Every snow on offer is a piste model. Average piste (the default) crushes only above 0.2 MPa, so a ski penetrates millimetres.
+   - There is no deep snow. That means no volume to compact, no lateral bulk resistance to a sideways ski, no buried ski resisting a pivot, and no damping over decimetres. The skier's legs are springs with no active absorption.
+3. **The first-person view is too smoothed, and the field of view is too small.**
+   - The view looks along the direction of travel, not where the body faces, so a skid hides your heading.
+   - The field of view is 58° landscape (72° portrait).
+4. **Rocks launch or knock you down at a touch.**
+   - These are the game rules for rock: rock steeper than 50° at over 2 m/s knocks you down, and the rock geometry is roughened with 2.5–11 m waves.
+   - Rock is not a material in the physics.
+5. **Can't take hard enough landings.**
+   - The landing judge ends the run over 11 m/s into the snow, or over 7 m/s when tilted. The leg caps are 4 body weights.
+   - With no deep snow to decelerate in, a landing has only the legs to stop it.
+6. **We need deeper snow.** This is the same cause as 2 and 5.
+7. **Narrow chutes are too fast to pick through, and the lean drops you into the slope.**
+   - `tip` asks for inclination: the whole body leaning, as in a carve.
+   - Big-mountain skiing mostly edges by angulation, with the upper body quiet and plumb and the legs turning beneath. It controls speed by sideslip, pivots and jump turns, all of which need snow that resists a sideways ski (point 2).
+8. **The feel: responsive, yet at the mercy of the snow, without feeling cheap.**
+   - This is a design target. See the discussion in the session; summarised: legible snow, a reflex layer that absorbs small upsets, and failure that degrades rather than snaps.
+
+Most of points 2, 5, 6 and 7 come down to one missing piece of physics: deep, variable snow.
