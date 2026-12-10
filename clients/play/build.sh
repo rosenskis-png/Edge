@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 THREE=0.170.0
 cargo build -q --release -p edge-wasm --target wasm32-unknown-unknown
 mkdir -p clients/play/dist
-cp clients/play/index.html clients/play/worker.js clients/play/dist/
+cp clients/play/index.html clients/play/worker.js clients/play/scenery.js clients/play/venue.js clients/play/ragdoll.js clients/play/dist/
 cp target/wasm32-unknown-unknown/release/edge_wasm.wasm clients/play/dist/
 if [ ! -f clients/play/dist/three.module.min.js ]; then
   tmp=$(mktemp -d)

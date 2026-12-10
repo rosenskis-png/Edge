@@ -90,6 +90,15 @@ pub struct Run {
     pub trees: Vec<[f64; 3]>,
     /// Where the rock bands are (x, m), for the camera to look over.
     pub rollers: Vec<f64>,
+    /// Race gates (x, y of the turning pole, y of the outer pole, colour
+    /// 0 red / 1 blue): pass between the poles as x is crossed.
+    pub gates: Vec<[f64; 4]>,
+    /// Things for the renderer and the client's timing (kind, x, y, three
+    /// parameters): see `events.rs`.
+    pub decor: Vec<[f64; 6]>,
+    /// The snow this level is skied on (index into `session::SNOWS`), if
+    /// it sets one (a race is on hard snow).
+    pub snow: Option<u32>,
 }
 
 /// The mountain for `seed` (flight build): a peak at the field's centre,
@@ -256,12 +265,12 @@ fn peak(seed: u64) -> Run {
         }
     }
     let mask = slope_mask(&field, 52.0);
-    Run { field, centre: vec![0.0; nx], half_width: vec![r_max; nx], start: START, heading: 0.0, mask, cornices: Vec::new(), trees, rollers: arcs.iter().map(|a| a.r).collect() }
+    Run { field, centre: vec![0.0; nx], half_width: vec![r_max; nx], start: START, heading: 0.0, mask, cornices: Vec::new(), trees, rollers: arcs.iter().map(|a| a.r).collect(), gates: Vec::new(), decor: Vec::new(), snow: None }
 }
 
 
 /// The levels: (name, one line on its vibe).
-pub const LEVELS: [(&str, &str); 8] = [
+pub const LEVELS: [(&str, &str); 10] = [
     ("Open peak", "a big peak, open on every side: go where you like"),
     ("Summit block", "three lines off a rock summit: the ramp, the needle, the minefield"),
     ("Tree run", "steep glades, a gully, pillow drops: trees close in"),
@@ -270,6 +279,8 @@ pub const LEVELS: [(&str, &str); 8] = [
     ("Ridge line", "a knife ridge: cornices on one side, rock on the other"),
     ("Spine wall", "55° spines and runnels above a bergschrund"),
     ("Hanging face", "a 52° face over a 55 m cliff: find the way off"),
+    ("Giant slalom", "a winter-games GS: 40-odd gates on hard snow, against the clock"),
+    ("Jump park", "two lines of table jumps, 9 to 26 m, and a 34 m big air"),
 ];
 
 /// Rock (code 1) wherever the surface is steeper than `deg`.
@@ -292,6 +303,8 @@ pub fn generate(seed: u64, level: u32) -> Run {
     match level {
         2 => themed(seed, 2),
         1 | 3..=7 => crate::levels::generate(seed, level),
+        8 => crate::events::giant_slalom(seed),
+        9 => crate::events::jump_park(seed),
         _ => peak(seed),
     }
 }
@@ -497,7 +510,7 @@ fn themed(seed: u64, level: u32) -> Run {
     }
     let centre: Vec<f64> = (0..nx).map(|i| yc(i as f64 * SPACING) - yc0).collect();
     let mask = slope_mask(&field, 52.0);
-    Run { field, centre, half_width: vec![0.5 * wid - 40.0; nx], start: (12.0, yc(12.0)), heading: 0.0, mask, cornices: Vec::new(), trees, rollers: bands.iter().map(|b| b.0).collect() }
+    Run { field, centre, half_width: vec![0.5 * wid - 40.0; nx], start: (12.0, yc(12.0)), heading: 0.0, mask, cornices: Vec::new(), trees, rollers: bands.iter().map(|b| b.0).collect(), gates: Vec::new(), decor: Vec::new(), snow: None }
 }
 
 #[cfg(test)]

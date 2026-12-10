@@ -192,7 +192,17 @@ impl Rider {
         self.vf = Some(vf);
         let n = s.snow_normal;
         let vt = vf - n * vf.dot(n);
-        let up = if vt.norm() > 0.5 {
+        // Flight build: in the air the felt force is the air drag alone
+        // (~0.1 g), with nothing to balance on; leaning into it (over the
+        // 1 m/s² floor below) stood the body plumb over a 33° landing. In
+        // the air the body line is the snow's normal under the feet, the
+        // landing a skier looks at, leaned by the commands (`fore_aft` < 0,
+        // weight forward, pitches it forward).
+        let up = if self.state.airborne {
+            let lat = unit(n.cross(if vt.norm() > 0.5 { vt } else { Vec3::X }));
+            let lon = lat.cross(n);
+            unit(n - lat * det::tan(self.cmd.tip * p.lean) - lon * det::tan(0.35 * self.cmd.fore_aft))
+        } else if vt.norm() > 0.5 {
             // Flight branch: the whole felt force a − g, across and along
             // the motion, so a skid that brakes leans the body back against
             // it and a traverse stands the body plumb (edges into the hill).

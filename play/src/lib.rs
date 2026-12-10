@@ -3,6 +3,7 @@
 //! of telemetry per step for the client's recorder.
 
 pub mod session;
+pub mod events;
 pub mod levels;
 pub mod terrain;
 

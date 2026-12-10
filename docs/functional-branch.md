@@ -177,3 +177,61 @@ Not done:
 - No steered descent of each line was run headlessly; the lines were checked open by tracing the mask.
 - Snow types per zone.
 - The headless browser's game speed is not a phone's. On Spine wall it read 0.05×, before the cost cheat for falls.
+
+### Flight build, fifth pass: rock, ragdoll, a GS and a jump park (2026-12-10)
+
+- **Rock.** Rock no longer ends the run.
+  - **No control.** While any ski node is within 0.15 m of rock, the commands are zeroed: no hold, no control.
+  - **Scrape.** Friction of 0.4 of the weight on the rock acts against the motion along the snow, at the boots.
+  - **Knocked down (crash 2).** Touching rock steeper than 50° at over 2 m/s, or slowing by more than 25 m/s² along the motion while on rock. These are game rules, not physics.
+- **Ragdoll (client only).** After any fall, the physics run ends as before. The client then throws a particle ragdoll:
+  - It has a 7-point rigid torso, knees, feet, and each ski's tip and tail.
+  - It starts from the trunk's velocity and spin, which the frame header now carries.
+  - It collides with the height field: friction 0.32 on snow and 0.6 on rock.
+  - A ski releases on an impact over 4 m/s.
+  - The camera goes to a smoothed third person, from first person too.
+  - The fall banner shows once the body has been still for 0.8 s, or 8 s in.
+  - It is drawn only: no physics term, and nothing it does feeds back.
+- **Winter games theme.** The theme is original: "Edge Winter Games 2027" with a snowflake mark. There are no Olympic rings or marks.
+- **Giant slalom** (`play/src/events.rs`).
+  - 1320 × 300 m on a 2 m grid, on hard snow (pack 4).
+  - 41 gates, 24–29 m apart (32–36 m at a delay), set 3.5–6.5 m off the fall line.
+  - A 32° wall at 530 m.
+  - Nets, start house, finish arch, stands, scoreboard.
+  - The client times the start, two splits and the finish. A gate counts when the skier passes between its poles; the best time is kept in the browser.
+- **Jump park.** 1260 × 230 m on a 1 m grid, on hard snow.
+  - Two lines of tables. The medium line has 9, 12 and 15 m decks with 18–22° takeoffs. The competition line has 18, 22 and 26 m decks with 24–28° takeoffs. All have 30–33° landings.
+  - A 34 m big air with a 30° takeoff and a 35° landing.
+  - Each landing's length is solved so it returns to the base slope.
+  - Speed signs give the takeoff speed that lands a third of the way down the landing. This is a point mass with the skier's drag, found by bisection: 9 m deck 56 km/h, 12 m 59, 15 m 63, 18 m 66, 22 m 70, 26 m 74, 34 m 83.
+- **Rider in the air** (`rider/src/lib.rs`).
+  - **The fault.** In the air the felt force is drag alone, about 0.1 g. Leaning into it, over the 1 m/s² floor, stood the body plumb, so every table landed at impact 8.4 m/s with the skis pitched 38° to the 33° landing (crash 5). `fore_aft` changed nothing: 38.2–38.3° for every value.
+  - **The change.** In the air, the body line is now the snow's normal under the feet, the landing a skier looks at. It is leaned by `tip` and by `fore_aft` (0.35 rad at full).
+  - **Status.** It acts through the existing upright assist, so it is the same departure, not a new one.
+- **Graphics.**
+  - A sky dome; a 9 km ring of ridged far mountains with forest; sun shadows baked from the terrain (soft); ambient occlusion from curvature.
+  - Granite colour in linear values. Before, sRGB values made it read pale grey.
+  - A wind-ripple and sastrugi normal map at two scales, damped on rock and on groomed snow. Before, its slopes were about 1°.
+  - Bluish sky light in the shadows.
+- **Offline.** `clients/play/offline.py` packs `dist` into one file, `edge-offline.html` (3.0 MB). The modules go in an import map as `data:` URLs, the worker in a blob, the WebAssembly in base64, and the web font is dropped. Checked from `file://` in headless Chromium with the network off: no requests, no errors, the GS clock runs at 1.00×.
+
+Measured headless runs (`play/examples/run.rs`, seed 1, one thread):
+
+| Run | Result | Cost |
+|---|---|---|
+| Park, competition line, straight, no input | all three tables landed (flights of 2.5–4 s), no fall in 45 s | worst 1.68×, mean 0.42× |
+| Same, half weight back held | all landed | worst 1.07× |
+| Same, half weight forward held | over-rotated on the 26 m table: impact 7.6 m/s, pitch 35° (crash 5) | worst 1.12× |
+| Park, medium line, straight | all three landed, no fall in 45 s | worst 1.29× |
+| Park, big air from 885 m | landed (2 s flight at 66 km/h, under the 83 km/h sweet speed) | worst 1.12× |
+| GS, linked turns | no fall in 25 s | worst 2.91×, mean 0.97× |
+| Hanging face, linked turns | no fall in 14 s, 44 m/s | worst 1.80× |
+| Cliff bands, straight | off a band, impact 11.1 m/s (crash 5) | worst 1.18× |
+
+- The core is untouched in this pass: golden is identical.
+- In the headless browser (software GL, about 6 frames/s), the ragdoll runs slower than real time, since its step is capped at 0.1 s a frame. A fall into the Couloirs slot slid for the 8 s cap and then showed "Landed too hard".
+
+Not done:
+- No steered GS run against the gates headlessly.
+- The ragdoll is not physics.
+- The frame rate on real hardware is not measured here.

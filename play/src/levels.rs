@@ -20,18 +20,18 @@ pub const DROP: u8 = 2;
 const SP: f64 = 1.0;
 const TAU: f64 = core::f64::consts::TAU;
 
-type Waves = Vec<(f64, f64, f64, f64)>;
+pub(crate) type Waves = Vec<(f64, f64, f64, f64)>;
 
-fn waves(rng: &mut Rng, n: usize, lmin: f64, lmax: f64, amp: f64) -> Waves {
+pub(crate) fn waves(rng: &mut Rng, n: usize, lmin: f64, lmax: f64, amp: f64) -> Waves {
     (0..n).map(|_| (TAU / rng.range(lmin, lmax), rng.range(0.0, TAU), amp * rng.range(0.5, 1.0), rng.range(0.0, TAU))).collect()
 }
 
-fn wave(w: &Waves, x: f64, y: f64) -> f64 {
+pub(crate) fn wave(w: &Waves, x: f64, y: f64) -> f64 {
     w.iter().map(|&(k, p, a, d)| a * det::sin(k * (x * det::cos(d) + y * det::sin(d)) + p)).sum()
 }
 
 /// Sharp step from 0 to 1 across u = 0, over width `w` (m).
-fn step(u: f64, w: f64) -> f64 {
+pub(crate) fn step(u: f64, w: f64) -> f64 {
     smoothstep(u / w + 0.5)
 }
 
@@ -91,9 +91,10 @@ fn drop_at(a: f64, a0: f64, h: f64, rec: f64) -> f64 {
     h * (step(a - a0, 1.2) - smoothstep((a - a0 - 6.0) / rec))
 }
 
-struct Grid {
+pub(crate) struct Grid {
     len: f64,
     wid: f64,
+    sp: f64,
     nx: usize,
     ny: usize,
     z: Vec<f64>,
@@ -101,26 +102,26 @@ struct Grid {
 }
 
 /// Evaluates `f` (height, code) at every control point.
-fn grid(len: f64, wid: f64, f: &dyn Fn(f64, f64) -> (f64, u8)) -> Grid {
-    let nx = (len / SP) as usize + 1;
-    let ny = (wid / SP) as usize + 1;
+pub(crate) fn grid(len: f64, wid: f64, sp: f64, f: &dyn Fn(f64, f64) -> (f64, u8)) -> Grid {
+    let nx = (len / sp) as usize + 1;
+    let ny = (wid / sp) as usize + 1;
     let mut z = vec![0.0; nx * ny];
     let mut m = vec![SNOW; nx * ny];
     for j in 0..ny {
         for i in 0..nx {
-            let (zz, c) = f(i as f64 * SP, j as f64 * SP);
+            let (zz, c) = f(i as f64 * sp, j as f64 * sp);
             z[j * nx + i] = zz;
             m[j * nx + i] = c;
         }
     }
-    Grid { len, wid, nx, ny, z, m }
+    Grid { len, wid, sp, nx, ny, z, m }
 }
 
 /// Marks as rock what is steeper than `rock_deg`, roughens rock (fading
 /// in over 1–4 m from snow, so snow stays smooth), and builds the field
 /// with its curvature bound taken over snow only.
-fn finish(mut g: Grid, rng: &mut Rng, rock_deg: f64, jag_amp: f64) -> (HeightField, Vec<u8>) {
-    let (nx, ny) = (g.nx, g.ny);
+pub(crate) fn finish(mut g: Grid, rng: &mut Rng, rock_deg: f64, jag_amp: f64) -> (HeightField, Vec<u8>) {
+    let (nx, ny, sp) = (g.nx, g.ny, g.sp);
     let t = det::tan(deg(rock_deg));
     let zc = g.z.clone();
     let at = |i: usize, j: usize| zc[j.min(ny - 1) * nx + i.min(nx - 1)];
@@ -133,13 +134,13 @@ fn finish(mut g: Grid, rng: &mut Rng, rock_deg: f64, jag_amp: f64) -> (HeightFie
     for j in 1..ny - 1 {
         for i in 1..nx - 1 {
             let k = j * nx + i;
-            let gx = (at(i + 1, j) - at(i - 1, j)) / (2.0 * SP);
-            let gy = (at(i, j + 1) - at(i, j - 1)) / (2.0 * SP);
+            let gx = (at(i + 1, j) - at(i - 1, j)) / (2.0 * sp);
+            let gy = (at(i, j + 1) - at(i, j - 1)) / (2.0 * sp);
             if g.m[k] == SNOW && gx * gx + gy * gy > t * t {
                 g.m[k] = ROCK;
             }
-            let gx = mm(at(i + 1, j) - at(i, j), at(i, j) - at(i - 1, j)) / SP;
-            let gy = mm(at(i, j + 1) - at(i, j), at(i, j) - at(i, j - 1)) / SP;
+            let gx = mm(at(i + 1, j) - at(i, j), at(i, j) - at(i - 1, j)) / sp;
+            let gy = mm(at(i, j + 1) - at(i, j), at(i, j) - at(i, j - 1)) / sp;
             if out[k] == SNOW && gx * gx + gy * gy > t * t {
                 out[k] = ROCK;
             }
@@ -192,7 +193,7 @@ fn finish(mut g: Grid, rng: &mut Rng, rock_deg: f64, jag_amp: f64) -> (HeightFie
             let k = j * nx + i;
             if g.m[k] == ROCK && out[k] == ROCK {
                 let f = ((dist[k] as f64 - 1.0) / 3.0).clamp(0.0, 1.0);
-                g.z[k] += jag_amp * f * wave(&jag, i as f64 * SP, j as f64 * SP);
+                g.z[k] += jag_amp * f * wave(&jag, i as f64 * sp, j as f64 * sp);
             }
         }
     }
@@ -214,13 +215,13 @@ fn finish(mut g: Grid, rng: &mut Rng, rock_deg: f64, jag_amp: f64) -> (HeightFie
             b = b.max((atz(i + 1, j + 1) - atz(i + 1, j) - atz(i, j + 1) + atz(i, j)).abs());
         }
     }
-    let bound = ((a + b) / (SP * SP)).max(0.05);
+    let bound = ((a + b) / (sp * sp)).max(0.05);
     let _ = (g.len, g.wid);
-    (HeightField::new(nx, ny, SP, g.z).with_curvature_bound(bound), out)
+    (HeightField::new(nx, ny, sp, g.z).with_curvature_bound(bound), out)
 }
 
 /// Trees on snow, gentler than `max_deg`, where `ok` says.
-fn plant(f: &HeightField, m: &[u8], rng: &mut Rng, tries: usize, max_deg: f64, ok: &dyn Fn(f64, f64, f64) -> bool) -> Vec<[f64; 3]> {
+pub(crate) fn plant(f: &HeightField, m: &[u8], rng: &mut Rng, tries: usize, max_deg: f64, ok: &dyn Fn(f64, f64, f64) -> bool) -> Vec<[f64; 3]> {
     let t = det::tan(deg(max_deg));
     let (len, wid) = ((f.nx - 1) as f64 * f.spacing, (f.ny - 1) as f64 * f.spacing);
     let mut out = Vec::new();
@@ -239,10 +240,10 @@ fn plant(f: &HeightField, m: &[u8], rng: &mut Rng, tries: usize, max_deg: f64, o
     out
 }
 
-fn run(f: HeightField, m: Vec<u8>, start: (f64, f64), heading: f64, trees: Vec<[f64; 3]>, cornices: Vec<[f64; 6]>) -> Run {
+pub(crate) fn run(f: HeightField, m: Vec<u8>, start: (f64, f64), heading: f64, trees: Vec<[f64; 3]>, cornices: Vec<[f64; 6]>) -> Run {
     let nx = f.nx;
     let half = 0.5 * (f.ny - 1) as f64 * f.spacing;
-    Run { field: f, centre: vec![0.0; nx], half_width: vec![half; nx], start, heading, mask: m, cornices, trees, rollers: Vec::new() }
+    Run { field: f, centre: vec![0.0; nx], half_width: vec![half; nx], start, heading, mask: m, cornices, trees, rollers: Vec::new(), gates: Vec::new(), decor: Vec::new(), snow: None }
 }
 
 /// Rock walls at the field's sides (y), holding the skier in.
@@ -333,7 +334,7 @@ fn couloirs(rng: &mut Rng) -> Run {
         }
         (z, c)
     };
-    let g = grid(len, wid, &f);
+    let g = grid(len, wid, SP, &f);
     let (field, m) = finish(g, rng, 62.0, 1.2);
     let trees = plant(&field, &m, rng, 3000, 36.0, &|x, y, u| x > xcl + 40.0 && (y < 160.0 || u < 0.3));
     let mut corn = Vec::new();
@@ -431,7 +432,7 @@ fn cliffs(rng: &mut Rng) -> Run {
         }
         (z, c)
     };
-    let g = grid(len, wid, &f);
+    let g = grid(len, wid, SP, &f);
     let (field, m) = finish(g, rng, 60.0, 1.0);
     let trees = plant(&field, &m, rng, 3000, 34.0, &|x, _, u| x > 590.0 && u < 0.6);
     run(field, m, (10.0, 0.5 * wid), 0.0, trees, Vec::new())
@@ -495,7 +496,7 @@ fn hanging(rng: &mut Rng) -> Run {
         }
         (z, c)
     };
-    let g = grid(len, wid, &f);
+    let g = grid(len, wid, SP, &f);
     let (field, m) = finish(g, rng, 60.0, 1.2);
     let trees = plant(&field, &m, rng, 3000, 34.0, &|x, _, u| x > 470.0 && u < 0.6);
     run(field, m, (10.0, 120.0), 0.0, trees, Vec::new())
@@ -546,7 +547,7 @@ fn spines(rng: &mut Rng) -> Run {
         }
         (z, c)
     };
-    let g = grid(len, wid, &f);
+    let g = grid(len, wid, SP, &f);
     let (field, m) = finish(g, rng, 66.0, 1.0);
     let trees = plant(&field, &m, rng, 3000, 34.0, &|x, _, u| x > 440.0 && u < 0.6);
     let mut corn = Vec::new();
@@ -653,7 +654,7 @@ fn ridge(rng: &mut Rng) -> Run {
         }
         (z, c)
     };
-    let g = grid(len, wid, &f);
+    let g = grid(len, wid, SP, &f);
     let (field, m) = finish(g, rng, 62.0, 1.0);
     let trees = plant(&field, &m, rng, 3500, 34.0, &|x, y, u| (y - yc(x)).abs() > 110.0 && (x > 450.0 || u < 0.3));
     let mut corn = Vec::new();
@@ -734,7 +735,7 @@ fn summit(rng: &mut Rng) -> Run {
         }
         (z, c)
     };
-    let g = grid(len, wid, &f);
+    let g = grid(len, wid, SP, &f);
     let (field, m) = finish(g, rng, 62.0, 1.3);
     let trees = plant(&field, &m, rng, 3000, 34.0, &|x, _, u| x > 420.0 && u < 0.6);
     let corn = vec![[22.0, 196.0, 1.0, 0.0, 5.0, 3.0]];

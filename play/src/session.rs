@@ -246,11 +246,18 @@ pub struct Session {
     pub upright: SystemId,
     pub drag: SystemId,
     pub push: SystemId,
+    /// Flight build: scraping on rock, at each boot.
+    pub rock_push: [SystemId; 2],
+    /// The share of ski nodes on rock this step (0–1): the skier has no
+    /// control while it is over 0.
+    pub on_rock: f64,
+    v_prev: Vec3,
     /// When the skis last left the snow (NaN on it), and soft landings taken.
     pub air_since: f64,
     pub landings: u32,
-    /// Why the run ended, when it did by a hazard (flight build): 2 rock,
-    /// 3 a cornice or crevasse face, 4 a tree, 5 a landing too hard.
+    /// Why the run ended, when it did by a hazard (flight build): 1 down,
+    /// 2 knocked down on rock, 3 a cornice or crevasse face, 4 a tree,
+    /// 5 a landing too hard.
     pub crash: u32,
     /// The last landing judged: closing speed (m/s), trunk tilt, ski
     /// pitch and yaw to the motion (deg).
@@ -296,7 +303,7 @@ impl Session {
     pub fn new(cfg: Config) -> Self {
         let run = terrain::generate(cfg.seed, cfg.level);
         let field = Arc::new(run.field.clone());
-        let pack = snowpack(cfg.snow);
+        let pack = snowpack(run.snow.unwrap_or(cfg.snow));
         // World origin at the start point, on the snow.
         let (x0, y0) = cfg.start.map_or(run.start, |s| (s.0, s.1));
         let z0 = field.height(x0, y0);
@@ -363,6 +370,7 @@ impl Session {
         let skier = Skier::build(&mut world, [&skis[0], &skis[1]], &spec, rp.leg, &rot);
         let drag = world.add_system(Box::new(AirDrag { body: skier.trunk, k: AIR_K }));
         let push = world.add_system(Box::new(Push { body: skier.trunk, f: Vec3::ZERO }));
+        let rock_push = skier.boots.map(|b| world.add_system(Box::new(Push { body: b, f: Vec3::ZERO })));
         let upright = world.add_system(Box::new(Upright { body: skier.trunk, up: n, fwd: Vec3::X, k: UPRIGHT_K, k_yaw: UPRIGHT_K_YAW, c: UPRIGHT_C }));
         let contacts: Vec<SystemId> = contacts.into_iter().map(|c| world.add_system(Box::new(c))).collect();
         world.snow = Snow::new(terrain, pack.clone());
@@ -370,7 +378,7 @@ impl Session {
         let carried = skier.mass(&world) + skis.iter().map(|s| s.mass(&world)).sum::<f64>();
         let skis: [SkiModel; 2] = skis.try_into().unwrap_or_else(|_| unreachable!());
         let settle_steps = (SETTLE / fid.h).round() as u64;
-        let mut s = Self { upright, drag, push, skate: (0.0, f64::NEG_INFINITY), air_since: f64::NAN, landings: 0, crash: 0, last_landing: [0.0; 4], world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, down_since: f64::NAN, settle_steps, launched: false, failed: None, last: StepRow::default() };
+        let mut s = Self { upright, drag, push, rock_push, on_rock: 0.0, v_prev: Vec3::ZERO, skate: (0.0, f64::NEG_INFINITY), air_since: f64::NAN, landings: 0, crash: 0, last_landing: [0.0; 4], world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, down_since: f64::NAN, settle_steps, launched: false, failed: None, last: StepRow::default() };
         s.adjust_step();
         s
     }
@@ -435,7 +443,8 @@ impl Session {
             self.launch(self.cfg.speed);
         }
         let senses = self.skier.sense(&self.world, [self.contact(0) as &dyn ContactView, self.contact(1)], self.carried);
-        let cmd = if self.launched { self.cmd } else { Commands::default() };
+        // Flight build: on rock the skis have no hold, and the skier no control.
+        let cmd = if self.launched && self.on_rock == 0.0 { self.cmd } else { Commands::default() };
         let targets = self.rider.update(&senses, &cmd);
         for (leg, t) in self.skier.legs_mut(&mut self.world).legs.iter_mut().zip(targets) {
             leg.target = t;
@@ -465,6 +474,12 @@ impl Session {
             Vec3::ZERO
         };
         self.world.system_mut::<Push>(self.push).f = f;
+        // Scraping on rock: friction 0.4 of the weight on it, against the
+        // motion along the snow, at the boots.
+        let scrape = if self.on_rock > 0.0 && vt.norm() > 0.5 { vt * (-0.4 * 9.81 * self.carried * self.on_rock * 0.5 / vt.norm()) } else { Vec3::ZERO };
+        for k in 0..2 {
+            self.world.system_mut::<Push>(self.rock_push[k]).f = scrape;
+        }
         let u = self.world.system_mut::<Upright>(self.upright);
         u.up = up;
         u.fwd = fwd;
@@ -474,8 +489,11 @@ impl Session {
             Ok((st, solves)) => {
                 self.steps += 1;
                 if self.crash == 0 {
-                    self.crash = self.hazards();
+                    let (c, r) = self.hazards();
+                    self.crash = c;
+                    self.on_rock = r;
                 }
+                self.v_prev = self.world.bodies[self.skier.trunk].v;
                 // Flight build, a cost cheat: a step that needed many
                 // solves or Newton iterations with the trunk tipped past
                 // 55° is a skier going down; end the run there rather than
@@ -606,33 +624,58 @@ impl Session {
     /// The trunk within 0.7 m of rock or a cornice face (down on it), a ski node within
     /// 15 cm of one while moving (2 m/s), or the trunk within 0.45 m of a
     /// tree's axis.
-    fn hazards(&self) -> u32 {
+    fn hazards(&self) -> (u32, f64) {
         if !self.launched {
-            return 0;
+            return (0, 0.0);
         }
         let terrain = &self.world.snow.terrain;
         let tr = &self.world.bodies[self.skier.trunk];
         let p = self.to_field(tr.x);
         if self.run.trees.iter().any(|t| sq(t[0] - p.x) + sq(t[1] - p.y) < 0.45 * 0.45) {
-            return 4;
+            return (4, 0.0);
         }
+        // The trunk down on rock or a cornice face: knocked down.
         let c = self.code_at(p.x, p.y);
         if c != 0 && tr.x.z - terrain.height(tr.x.x, tr.x.y) < 0.7 {
-            return u32::from(c) + 1;
+            return (u32::from(c) + 1, 0.0);
         }
-        if tr.v.norm() > 2.0 {
-            for ski in &self.skis {
-                for &b in &ski.bodies {
-                    let bd = &self.world.bodies[b];
-                    let q = self.to_field(bd.x);
-                    let c = self.code_at(q.x, q.y);
-                    if c != 0 && bd.x.z - terrain.height(bd.x.x, bd.x.y) < 0.15 {
-                        return u32::from(c) + 1;
+        // Ski nodes on rock (no hold: no control), on a rock face steeper
+        // than 50° (hitting it), or on a cornice or crevasse face.
+        let (mut rock, mut all) = (0usize, 0usize);
+        let wall = det::tan(50f64.to_radians());
+        for ski in &self.skis {
+            for &b in &ski.bodies {
+                all += 1;
+                let bd = &self.world.bodies[b];
+                if bd.x.z - terrain.height(bd.x.x, bd.x.y) > 0.15 {
+                    continue;
+                }
+                let q = self.to_field(bd.x);
+                match self.code_at(q.x, q.y) {
+                    0 => {}
+                    1 => {
+                        let (gx, gy) = terrain.gradient(bd.x.x, bd.x.y);
+                        if tr.v.norm() > 2.0 && gx * gx + gy * gy > wall * wall {
+                            return (2, 1.0);
+                        }
+                        rock += 1;
+                    }
+                    c => {
+                        if tr.v.norm() > 2.0 {
+                            return (u32::from(c) + 1, 0.0);
+                        }
                     }
                 }
             }
         }
-        0
+        let on = rock as f64 / all.max(1) as f64;
+        // Stopped hard while on rock (over 2.5 g along the motion): hit it.
+        let h = self.world.h();
+        let vp = self.v_prev;
+        if on > 0.0 && vp.norm() > 3.0 && (vp - tr.v).dot(vp * (1.0 / vp.norm())) > 25.0 * h {
+            return (2, on);
+        }
+        (0, on)
     }
 
     /// A skating push off foot `side` (−1 left, +1 right): taken only

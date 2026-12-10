@@ -12,7 +12,7 @@ use edge_rider::Commands;
 /// Floats in a step row.
 pub const ROW: usize = 20;
 /// Floats in the frame header.
-pub const HEADER: usize = 32;
+pub const HEADER: usize = 36;
 /// Floats per ski station in the frame.
 pub const PER_STATION: usize = 11;
 
@@ -166,9 +166,15 @@ pub fn frame() -> (*const f64, usize) {
             s.steps as f64,
             f64::from(r.line),
             w.snow.columns.cell(),
-            0.0,
-            0.0,
-            0.0,
+            // Flight build: the trunk's velocity and spin (for the ragdoll
+            // that takes over at a fall), and the share of ski on rock.
+            tr.v.x,
+            tr.v.y,
+            tr.v.z,
+            s.on_rock,
+            tr.w.x,
+            tr.w.y,
+            tr.w.z,
         ]);
         // Trunk and boots: position and orientation columns.
         for b in [s.skier.trunk, s.skier.boots[0], s.skier.boots[1]] {
@@ -290,6 +296,10 @@ pub fn lines() -> (*const f64, usize) {
         v.extend(run.trees.iter().flatten());
         v.push(run.cornices.len() as f64);
         v.extend(run.cornices.iter().flatten());
+        v.push(run.gates.len() as f64);
+        v.extend(run.gates.iter().flatten());
+        v.push(run.decor.len() as f64);
+        v.extend(run.decor.iter().flatten());
         x.lines = v;
         (x.lines.as_ptr(), x.lines.len())
     })
