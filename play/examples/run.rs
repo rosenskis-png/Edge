@@ -39,7 +39,7 @@ fn script(name: &str, t: f64) -> Commands {
 fn main() {
     let name = std::env::args().nth(1).unwrap_or_else(|| "none".into());
     let ski: &'static str = if std::env::var("SKI").as_deref() == Ok("gs") { "gs" } else { "ca" };
-    let cfg = Config { seed: env("SEED").map_or(1, |s| s as u64), snow: env("SNOW").map_or(0, |s| s as u32), ski, speed: env("V").unwrap_or(10.0) };
+    let cfg = Config { fid: edge_play::session::Fidelity::from_env(), seed: env("SEED").map_or(1, |s| s as u64), snow: env("SNOW").map_or(3, |s| s as u32), ski, speed: env("V").unwrap_or(10.0) };
     let tmax = env("T").unwrap_or(6.0);
     let every = env("EVERY").unwrap_or(0.1);
     let t0 = Instant::now();

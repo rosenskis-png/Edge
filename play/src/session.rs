@@ -51,8 +51,39 @@ const STRAY_WIDTHS: f64 = 4.0;
 /// Time (s) the skier stands before the launch.
 const SETTLE: f64 = 0.4;
 
+/// How finely the physics resolves the snow and the skis (this branch:
+/// function over accuracy). Env overrides in `Fidelity::from_env`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fidelity {
+    /// Column cell (m).
+    pub cell: f64,
+    /// Ring spacing within an element (m).
+    pub ring: f64,
+    pub element: f64,
+    pub station: f64,
+    /// Newton tolerance.
+    pub tol: f64,
+    /// Fixed step (s); the snow's step rule is ignored.
+    pub h: f64,
+}
+
+impl Default for Fidelity {
+    fn default() -> Self {
+        Self { cell: 4e-3, ring: 0.03, element: 0.50, station: 0.15, tol: 1e-5, h: 4e-3 }
+    }
+}
+
+impl Fidelity {
+    pub fn from_env() -> Self {
+        let e = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<f64>().ok());
+        let d = Self::default();
+        Self { cell: e("CELL").map_or(d.cell, |v| v * 1e-3), ring: e("RING").map_or(d.ring, |v| v * 1e-3), element: e("ELEM").map_or(d.element, |v| v * 1e-3), station: e("STATION").map_or(d.station, |v| v * 1e-3), tol: e("TOL").unwrap_or(d.tol), h: e("H").map_or(d.h, |v| v * 1e-3) }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
+    pub fid: Fidelity,
     pub seed: u64,
     /// Index into [`SNOWS`].
     pub snow: u32,
@@ -64,7 +95,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { seed: 1, snow: 0, ski: "ca", speed: 10.0 }
+        Self { fid: Fidelity::default(), seed: 1, snow: 3, ski: "ca", speed: 10.0 }
     }
 }
 
@@ -87,12 +118,54 @@ pub fn body_spec(rider: &RiderParams) -> BodySpec {
         hip_below: rider.hip_below,
         hip_half: rider.hip_half,
         muscle: LegMuscle {
-            k: [3.0e4, 3.0e4, 3.0e4, 8.0e3, 8.0e3, 1.5e3],
-            c: [1.6e3, 1.6e3, 1.6e3, 4.0e2, 4.0e2, 60.0],
+            k: [2.5e4, 2.5e4, 2.5e4, 8.0e3, 8.0e3, 1.5e3],
+            c: [3.5e3, 3.5e3, 3.5e3, 9.0e2, 9.0e2, 120.0],
             cap: [1.0 * w, 1.0 * w, 2.5 * w, 300.0, 300.0, 60.0],
         },
         binding: BindingSpec { k: BINDING_K, k_heel_long: HEEL_K_LONG, kr: BINDING_KR, beta: BINDING_BETA, sole: BOOT_SOLE },
     }
+}
+
+/// The upright assist (this branch's departure from README Principle 1):
+/// a torque on the trunk toward the body line the rider wants, and a
+/// soft hold of its heading to the skis'. A stand-in for balance the
+/// rider cannot yet do on its own.
+#[derive(Clone, Debug)]
+pub struct Upright {
+    pub body: BodyId,
+    pub up: Vec3,
+    pub fwd: Vec3,
+    pub k: f64,
+    pub k_yaw: f64,
+    pub c: f64,
+}
+
+impl Upright {
+    fn term<T: edge_core::math::Real>(&self, _i: usize, _ctx: &edge_core::system::EvalCtx, s: &[edge_core::body::BodyState<T>], out: &mut [edge_core::body::Wrench<T>]) {
+        let st = &s[0];
+        let z = st.r.col(2);
+        let up = Vec3::cst(self.up);
+        // Heading: the trunk's x toward the skis' mean heading, across the
+        // body line (yaw held softly, so rotary turns the feet against it).
+        let f = Vec3::cst(self.fwd);
+        let f = f - up * f.dot(up);
+        let e = z.cross(up) + st.r.col(0).cross(f) * T::cst(self.k_yaw / self.k);
+        let w = st.w;
+        out[0] = edge_core::body::Wrench { f: Vec3::<T>::zero(), t: e * T::cst(self.k) - w * T::cst(self.c) };
+    }
+}
+
+impl edge_core::system::ForceSystem for Upright {
+    fn name(&self) -> &str {
+        "upright assist"
+    }
+    fn term_count(&self) -> usize {
+        1
+    }
+    fn term_bodies(&self, _i: usize) -> edge_core::system::TermBodies {
+        edge_core::system::TermBodies::one(self.body)
+    }
+    edge_core::forward_terms!();
 }
 
 /// One step's record (the recorder's row; the client adds wall time).
@@ -123,6 +196,7 @@ pub struct StepRow {
 }
 
 pub struct Session {
+    pub upright: SystemId,
     pub world: World,
     pub skis: [SkiModel; 2],
     pub contacts: [SystemId; 2],
@@ -153,7 +227,7 @@ pub fn edge_angle(r: &Mat3, n: Vec3) -> f64 {
     let z = r.col(2);
     let zp = z - x * z.dot(x);
     let np = n - x * n.dot(x);
-    -det::atan2(np.cross(zp).dot(x), np.dot(zp))
+    det::atan2(np.cross(zp).dot(x), np.dot(zp))
 }
 
 impl Session {
@@ -165,9 +239,11 @@ impl Session {
         let (x0, y0) = (terrain::START_X, run.centre[(terrain::START_X / terrain::SPACING) as usize] + 0.5 * terrain::WIDTH);
         let z0 = field.height(x0, y0);
         let terrain = Terrain::field(Vec3::new(-x0, -y0, -z0), field.clone());
-        let mut world = World::new(H_LEVELS[0]);
-        world.newton.tol_velocity = COLUMN_NEWTON_TOL;
-        world.newton.tol_residual = COLUMN_NEWTON_TOL;
+        let fid = cfg.fid;
+        let _ = COLUMN_NEWTON_TOL;
+        let mut world = World::new(fid.h);
+        world.newton.tol_velocity = fid.tol;
+        world.newton.tol_residual = fid.tol;
         world.newton.chord = COLUMN_CHORD;
         world.recentre = Some(32.0);
         let n = terrain.normal(0.0, 0.0);
@@ -183,8 +259,8 @@ impl Session {
             let profile = SkiProfile::new(design.clone());
             let s_mount = profile.s_mount();
             let origin = rot.mul_vec(Vec3::new(-s_mount, 0.5 * side * rp.stance, 0.05));
-            let ski = SkiModel::build(&mut world, profile, Discretization::default(), Placement { origin, rot }, Some(BOOT_SOLE));
-            let contact = ColumnContact::new(&ski, ColumnSettings::default());
+            let ski = SkiModel::build(&mut world, profile, Discretization { element_length: fid.element, station_spacing: fid.station, ..Discretization::default() }, Placement { origin, rot }, Some(BOOT_SOLE));
+            let contact = ColumnContact::new(&ski, ColumnSettings { ring_spacing: fid.ring, ..ColumnSettings::default() });
             // Lower until the lowest section vertex is 10 µm above the snow.
             let states = world.states();
             let mut gap = f64::INFINITY;
@@ -207,13 +283,14 @@ impl Session {
         let spec = body_spec(&rp);
         let skier = Skier::build(&mut world, [&skis[0], &skis[1]], &spec, rp.leg, &rot);
         world.add_system(Box::new(AirDrag { body: skier.trunk, k: AIR_K }));
+        let upright = world.add_system(Box::new(Upright { body: skier.trunk, up: n, fwd: Vec3::X, k: UPRIGHT_K, k_yaw: UPRIGHT_K_YAW, c: UPRIGHT_C }));
         let contacts: Vec<SystemId> = contacts.into_iter().map(|c| world.add_system(Box::new(c))).collect();
         world.snow = Snow::new(terrain, pack.clone());
-        world.snow.columns = Columns::new(pack.column_cell());
+        world.snow.columns = Columns::new(fid.cell);
         let carried = skier.mass(&world) + skis.iter().map(|s| s.mass(&world)).sum::<f64>();
         let skis: [SkiModel; 2] = skis.try_into().unwrap_or_else(|_| unreachable!());
-        let settle_steps = (SETTLE / H_LEVELS[0]).round() as u64;
-        let mut s = Self { world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, settle_steps, launched: false, failed: None, last: StepRow::default() };
+        let settle_steps = (SETTLE / fid.h).round() as u64;
+        let mut s = Self { upright, world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, settle_steps, launched: false, failed: None, last: StepRow::default() };
         s.adjust_step();
         s
     }
@@ -237,6 +314,9 @@ impl Session {
         let want = e.iter().map(|a| self.pack.step_limit(r, *a)).fold(f64::INFINITY, f64::min);
         let width = e.iter().map(|a| self.pack.contact_width(r, *a)).fold(f64::INFINITY, f64::min);
         self.world.max_stray = width.is_finite().then_some(STRAY_WIDTHS * width);
+        if self.cfg.fid.h > 0.0 {
+            return;
+        }
         let fit = H_LEVELS.iter().position(|&h| h <= want * (1.0 + 1e-9)).unwrap_or(H_LEVELS.len() - 1);
         let t = self.world.t;
         if fit > self.level {
@@ -280,6 +360,11 @@ impl Session {
         for (leg, t) in self.skier.legs_mut(&mut self.world).legs.iter_mut().zip(targets) {
             leg.target = t;
         }
+        let up = self.rider.state.up_world;
+        let fwd = self.skier.boots.iter().fold(Vec3::ZERO, |a, &b| a + self.world.bodies[b].rot().col(0));
+        let u = self.world.system_mut::<Upright>(self.upright);
+        u.up = up;
+        u.fwd = fwd;
         let h = self.world.h();
         match self.world.step_retry(RETRY_DEPTH) {
             Ok((st, solves)) => {
@@ -321,9 +406,12 @@ impl Session {
         (p.z - t.height(p.x, p.y)) * t.normal(p.x, p.y).z
     }
 
-    /// Whether the skier is down: the trunk within 0.45 m of the snow.
+    /// Whether the skier is down: the trunk within 0.25 m of the snow or
+    /// tipped more than 80° from its normal.
     pub fn fallen(&self) -> bool {
-        self.trunk_height() < 0.45
+        let b = &self.world.bodies[self.skier.trunk];
+        let n = self.world.snow.terrain.normal(b.x.x, b.x.y);
+        self.trunk_height() < 0.25 || b.rot().col(2).dot(n) < det::cos(80f64.to_radians())
     }
 
     /// Position in the field's own coordinates of a world point.
@@ -343,3 +431,9 @@ impl Session {
 /// ½ρC_dA (kg/m) of the skier upright: ρ 1.0 kg/m³ (≈ 2000 m), C_dA
 /// 0.5 m² (docs/constants.md).
 pub const AIR_K: f64 = 0.25;
+
+/// Upright assist stiffness (N·m/rad) and damping (N·m·s/rad).
+pub const UPRIGHT_K: f64 = 30000.0;
+pub const UPRIGHT_C: f64 = 3000.0;
+/// Heading hold (N·m/rad): the trunk turns with the skis.
+pub const UPRIGHT_K_YAW: f64 = 3000.0;

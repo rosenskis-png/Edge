@@ -69,6 +69,8 @@ pub struct RiderParams {
     /// Below this share of body weight felt through the feet the rider is
     /// airborne and holds its posture.
     pub air: f64,
+    /// Time constant (s) the wanted body line follows the felt force with.
+    pub line_tau: f64,
 }
 
 impl Default for RiderParams {
@@ -76,7 +78,7 @@ impl Default for RiderParams {
         Self {
             delay: 0.05,
             feel_tau: 0.03,
-            move_tau: 0.08,
+            move_tau: 0.15,
             leg: 0.66,
             crouch: 0.26,
             extend: 0.10,
@@ -88,6 +90,7 @@ impl Default for RiderParams {
             fore_aft: 0.10,
             rotary: 25f64.to_radians(),
             air: 0.3,
+            line_tau: 0.30,
         }
     }
 }
@@ -101,12 +104,17 @@ pub struct RiderState {
     pub felt_pitch: f64,
     /// Whether the rider felt itself airborne.
     pub airborne: bool,
+    /// The body line the rider wants (world, unit): the felt force's
+    /// direction leaned into the commanded turn.
+    pub up_world: Vec3,
 }
 
 pub struct Rider {
     pub params: RiderParams,
     hist: VecDeque<Senses>,
     feel: Option<Vec3>,
+    vf: Option<Vec3>,
+    af: Vec3,
     /// The felt "up" (specific force direction) and the snow normal, in
     /// the trunk's frame, as last felt on the snow.
     up: Vec3,
@@ -127,7 +135,7 @@ fn rot(u: Vec3, a: f64) -> Mat3 {
 
 impl Rider {
     pub fn new(params: RiderParams) -> Self {
-        Self { params, hist: VecDeque::new(), feel: None, up: Vec3::Z, normal: Vec3::Z, cmd: Commands::default(), last_t: f64::NAN, state: RiderState::default() }
+        Self { params, hist: VecDeque::new(), feel: None, vf: None, af: Vec3::ZERO, up: Vec3::Z, normal: Vec3::Z, cmd: Commands::default(), last_t: f64::NAN, state: RiderState { up_world: Vec3::Z, ..RiderState::default() } }
     }
 
     /// The commands as the body carries them out (smoothed toward the
@@ -167,7 +175,34 @@ impl Rider {
             self.up = unit(d.trunk_rot.tmul_vec(ff));
             self.normal = unit(d.trunk_rot.tmul_vec(d.snow_normal));
         }
-        self.targets()
+        let tg = self.targets();
+        // This branch: the body line is set from the trunk's path, not the
+        // felt foot force (which chatters): the snow normal leaned by the
+        // turn's sideways acceleration (balance in a steady turn), plus the
+        // commanded lean. The trunk's path is smooth, so this cannot feed
+        // the snow's chatter back into the lean.
+        let e = if dt > 0.0 { dt / (p.line_tau + dt) } else { 1.0 };
+        let vf = match self.vf { Some(v) => v + (s.trunk_v - v) * e, None => s.trunk_v };
+        if dt > 0.0 {
+            if let Some(v0) = self.vf {
+                let acc = (vf - v0) * (1.0 / dt);
+                self.af = self.af + (acc - self.af) * e;
+            }
+        }
+        self.vf = Some(vf);
+        let n = s.snow_normal;
+        let vt = vf - n * vf.dot(n);
+        let up = if vt.norm() > 0.5 {
+            let lat = unit(n.cross(vt));
+            let g_n = (9.81 * n.z).max(1.0);
+            let r = det::atan2(self.af.dot(lat), g_n) - self.cmd.tip * p.lean;
+            let r = r.clamp(-1.05, 1.05);
+            unit(n * det::cos(r) + lat * det::sin(r))
+        } else {
+            n
+        };
+        self.state.up_world = up;
+        tg
     }
 
     /// The legs' targets from the felt up, the snow normal (trunk frame)
@@ -178,10 +213,9 @@ impl Rider {
         // T: the trunk frame the rider wants, upright along the felt force,
         // leaning into the commanded turn. Tipping right (+) leans right
         // (toward −y), a rotation about +x.
-        let x0 = unit(Vec3::X - self.up * self.up.dot(Vec3::X));
-        let up = rot(x0, c.tip * p.lean).mul_vec(self.up);
-        let x = unit(Vec3::X - up * up.dot(Vec3::X));
-        let t = Mat3::from_cols(x, up.cross(x), up);
+        // This branch: the upright assist holds the trunk; the legs work
+        // in the trunk's own frame.
+        let t = Mat3::identity();
         // The snow normal in T.
         let n = unit(t.tmul_vec(self.normal));
         self.state.felt_roll = det::atan2(-n.y, n.z);

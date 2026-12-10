@@ -31,7 +31,7 @@ thread_local! {
 /// New run: seed, snow index (`session::SNOWS`), ski (0 GS, 1 carver),
 /// launch speed (m/s).
 pub fn new_session(seed: u32, snow: u32, ski: u32, speed: f64) {
-    let cfg = Config { seed: u64::from(seed), snow, ski: if ski == 0 { "gs" } else { "ca" }, speed };
+    let cfg = Config { fid: Default::default(), seed: u64::from(seed), snow, ski: if ski == 0 { "gs" } else { "ca" }, speed };
     let s = Session::new(cfg);
     S.with(|st| *st.borrow_mut() = Some(State { s, row: [0.0; ROW], frame: Vec::new(), surface: Vec::new(), lines: Vec::new() }));
 }
