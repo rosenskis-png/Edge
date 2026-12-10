@@ -32,7 +32,8 @@ core/      the physics library (deterministic Rust, no platform dependencies)
 bench/     benches and checks (native)
   src/rig.rs, corner.rs, sledge.rs   the one-ski rig, the cornering carriage (one or two skis), the sledge
   src/golden.rs       the quick tier's scenarios and the identity run
-  examples/           see Diagnostics below; golden.sh, reference.sh, perf.sh; tools/*.py
+  examples/           see Diagnostics below; golden.sh, reference.sh, perf.sh, viewer.sh; tools/*.py
+  viewer/index.html   the replay viewer (0015): every suite and free-running scenario in 3D at real speed
 wasm/      the core as WebAssembly: identity exports and the dev viewer's API (src/viewer.rs)
 clients/dev/   the dev viewer page (build.sh → dist/, not committed)
 docs/      this file, decisions, constants, provenance, references, validation
@@ -77,11 +78,11 @@ docs/      this file, decisions, constants, provenance, references, validation
 
 ## Open, ranked by what the game needs
 1. **Live control is untested.** Every result is steady state: a fixed edge angle, settled. Untested: edge changes through flat (the 0–15° blend), linked turns, unweighting, landings. Spin-outs at low edge angles under push have been seen. The step limit depends on the edge angle, so at play it must follow the current angle (0013).
-2. **No skier.** The carriage is rigid and holds the roll exactly; legs supply compliance, damping and the balance limit. The wave landings are the costliest frames partly because of it. The carriage's ≈ 25 Hz vertical mode on hard snow has no physical damping (Theile's delayed reload is not modelled).
+2. **No skier.** The carriage is rigid and holds the roll exactly; legs supply compliance, damping and the balance limit. The wave landings are the costliest frames partly because of it. The carriage's ≈ 25 Hz vertical mode on hard snow has no physical damping (Theile's delayed reload is not modelled). Running free (0015), a held hockey stop hops (snow load 0–4.6× weight at ≈ 8–10 Hz) and a roller landing peaks at 81× weight: chatter and landing feel cannot be judged before legs.
 3. **One snow per world.** `Snow` holds one `Snowpack` and one column grid with one cell size. Snow that varies over the terrain needs a spatial snow state (0006) and grids of different cells meeting. Structural, not tuning.
 4. **Columns are vertical; real terrain is steep.** The height field exists (0014), and so do the prototype's 26–44° pitches. The snow's response should not depend on which way is down. Against columns along the surface normal, vertical columns overweight a face's work by 1/cos α when the face is parallel to the surface (+15 % at 30°), and by (1 + tan α tan θ)/cos α for a ski edged θ into the hill on a traverse (×1.82 at α 30°, θ 45°). Dividing the law by n_z fixes only the parallel face. The fix is rasterizing along the local normal (0014 Open 1). The benches tilt gravity on flat snow, which is exact.
 5. **The grip cap and the reload law** (0003 b, 0010): Theile's rate-dependent reload, the virgin curve indexed by plastic sinkage; k_e = 10·H_V on the Mössner presets is unsourced.
-6. **Powder and deep snow** (0005): the inertia of displaced snow, the plow pile, snow above the ski. Today powder is soft columns with no flotation dynamics.
+6. **Displaced snow: skid braking, powder and deep snow** (0004, 0005): the inertia of displaced snow, the plow pile, snow above the ski. Today powder is soft columns with no flotation dynamics, and skid drag does not depend on speed: a free hockey stop loses speed linearly (0.66 g on Stuben from 15 m/s, 0.77 g on soft; 0015), and no gate measures skid deceleration yet.
 7. **The sledge gate (0007)** was run on the station contact. Its bench now runs the column contact (a smoke run settles and steps at 3.7 ms per 1 ms step, 100× faster than before); the gate has not been re-run.
 8. **Landings and fast skids at fine cells** (0014 Open 2–6): a flat landing touches the whole base (10⁵ columns or more at sub-mm cells). Fast skids pay for their swept trail (2–2.7× since 0014). The end pose can stray past the 2 mm sweep margin at a landing. Height-field lookups run per column.
 9. **Smaller items:** lateral-force aliasing at section creases (0010 Open); the γ effect on steep faces (0003 d); μ_c's dependence on snow state; elastic-branch damping (Mellor tan δ); the crust coupled to the moving contact (0011); unsourced constants (μ_s, z_ref, rig constants, ski torsion and loss factors); the rig's energy total omits the bristle's stored energy; `World::solve_static` has no friction.
@@ -92,7 +93,8 @@ Decision [0013](decisions/0013-playable-prototype.md): a dev-playable prototype 
 ## Diagnostics (bench/examples)
 | Example | What it does |
 |---|---|
-| `perfsuite` (`bench/perf.sh`) | 43 cost and behaviour scenarios, among them waves and two rollers (airs off a height-field ridge); env options in its header (`PAIR`, `POOLSTAT`, `STATIONLOG`, `PREDLOG`, `STEPTRACE`, `FREE`, `DEMAND`, `SNOW`, `HV`, `CELL`, `H`, …) |
+| `perfsuite` (`bench/perf.sh`) | 43 cost and behaviour scenarios, among them waves and two rollers (airs off a height-field ridge); env options in its header (`PAIR`, `POOLSTAT`, `STATIONLOG`, `PREDLOG`, `STEPTRACE`, `FREE`, `DEMAND`, `SNOW`, `HV`, `CELL`, `H`, …). `SET=free` runs the 12 free-running scenarios (gravity and the edge hold only), `SET=all` both; `RECORD=dir` writes each run's motion for the viewer |
+| `bench/viewer.sh` | records all 55 scenarios (~15 min) into `target/viewer`; watch with `python3 -m http.server -d target/viewer`, or publish its index.html, data/index.json and data/*.txt as the "Edge replay" artifact (0015) |
 | `cornering gs\|ca` | the cornering carriage; carve, skid (`DRIVE=path SLIP=β`), hold (`V=0 F=…`); env in its header |
 | `golden` (`bench/golden.sh`) | the quick tier's digests |
 | `coljac` | each contact term's Jacobian against central differences |
