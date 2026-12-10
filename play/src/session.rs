@@ -63,13 +63,21 @@ pub struct Fidelity {
     pub station: f64,
     /// Newton tolerance.
     pub tol: f64,
+    /// Iteration budget and its looser tolerance (m/s), and chord steps
+    /// (`NewtonSettings`).
+    pub accept_after: usize,
+    pub accept_tol: f64,
+    pub chord: bool,
+    /// Newton trust region: largest trial move (m) and turn (rad).
+    pub max_move: f64,
+    pub max_turn: f64,
     /// Fixed step (s); the snow's step rule is ignored.
     pub h: f64,
 }
 
 impl Default for Fidelity {
     fn default() -> Self {
-        Self { cell: 4e-3, ring: 0.03, element: 0.50, station: 0.15, tol: 1e-5, h: 4e-3 }
+        Self { cell: 6e-3, ring: 0.03, element: 0.50, station: 0.15, tol: 1e-3, h: 4e-3, accept_after: 0, accept_tol: 0.0, chord: false, max_move: 0.05, max_turn: 0.3 }
     }
 }
 
@@ -77,7 +85,7 @@ impl Fidelity {
     pub fn from_env() -> Self {
         let e = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<f64>().ok());
         let d = Self::default();
-        Self { cell: e("CELL").map_or(d.cell, |v| v * 1e-3), ring: e("RING").map_or(d.ring, |v| v * 1e-3), element: e("ELEM").map_or(d.element, |v| v * 1e-3), station: e("STATION").map_or(d.station, |v| v * 1e-3), tol: e("TOL").unwrap_or(d.tol), h: e("H").map_or(d.h, |v| v * 1e-3) }
+        Self { cell: e("CELL").map_or(d.cell, |v| v * 1e-3), ring: e("RING").map_or(d.ring, |v| v * 1e-3), element: e("ELEM").map_or(d.element, |v| v * 1e-3), station: e("STATION").map_or(d.station, |v| v * 1e-3), tol: e("TOL").unwrap_or(d.tol), h: e("H").map_or(d.h, |v| v * 1e-3), accept_after: e("ACCEPT").map_or(d.accept_after, |v| v as usize), accept_tol: e("ACCEPT_TOL").unwrap_or(d.accept_tol), chord: e("CHORD").map_or(d.chord, |v| v > 0.0), max_move: e("MOVE").map_or(d.max_move, |v| v * 1e-3), max_turn: e("TURN").unwrap_or(d.max_turn) }
     }
 }
 
@@ -95,7 +103,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { fid: Fidelity::default(), seed: 1, snow: 3, ski: "ca", speed: 10.0 }
+        Self { fid: Fidelity::default(), seed: 1, snow: 3, ski: "ca", speed: 3.0 }
     }
 }
 
@@ -246,6 +254,21 @@ impl Session {
         let mut world = World::new(fid.h);
         world.newton.tol_velocity = fid.tol;
         world.newton.tol_residual = fid.tol;
+        world.newton.accept_after = fid.accept_after;
+        world.newton.accept_tol = fid.accept_tol;
+        world.newton.chord = fid.chord;
+        world.newton.max_move = fid.max_move;
+        world.newton.max_turn = fid.max_turn;
+        (world.newton.accept_after, world.newton.accept_tol) = EFFORT[0];
+        // Frozen column lists reused within 0.3 mm of their recording pose
+        // (1 mm margin), not 10 µm: ~25% less contact work per step.
+        if std::env::var("FREEZE_MOVE").is_err() {
+            edge_core::ski::columns::set_freeze(300e-6, 1000e-6);
+        }
+        world.newton.extrapolate = std::env::var("EXTRAP").map_or(true, |v| v != "0");
+        if let Some(c) = std::env::var("C2").ok().and_then(|v| v.parse().ok()) {
+            world.newton.line_c2 = c;
+        }
         world.newton.chord = COLUMN_CHORD;
         world.recentre = Some(32.0);
         let n = terrain.normal(0.0, 0.0);
@@ -415,6 +438,21 @@ impl Session {
 
     /// Whether the skier is down: the trunk within 0.25 m of the snow or
     /// tipped more than 80° from its normal.
+    /// Solver effort ([`EFFORT`]): from level 0 (accept a step after 6
+    /// Newton iterations once its correction is under 0.05 m/s) to 2 (3
+    /// iterations, under 3 m/s). Fewer is not cheaper: at 2 iterations the
+    /// steps accepted early make the next ones harder (mean RT 1.55 against
+    /// 0.79 at 3), and one alone (linearly implicit) is unstable (the skis
+    /// sink through the snow within 0.15 s). A level's tolerance bounds the
+    /// iterate's position error per step by that times γh (at 4 ms: 0.13
+    /// mm at level 0, ~3–30 mm at 1–3, mostly in the light ski elements).
+    /// The client raises the level when the physics falls behind real time.
+    pub fn set_effort(&mut self, level: u32) {
+        let (after, tol) = EFFORT[(level as usize).min(EFFORT.len() - 1)];
+        self.world.newton.accept_after = after;
+        self.world.newton.accept_tol = tol;
+    }
+
     /// Down for good: down (see [`Session::down`]) for 0.4 s on end, so a
     /// hard landing that folds the legs for a moment is not a fall.
     pub fn fallen(&self) -> bool {
@@ -445,6 +483,9 @@ impl Session {
 /// ½ρC_dA (kg/m) of the skier upright: ρ 1.0 kg/m³ (≈ 2000 m), C_dA
 /// 0.5 m² (docs/constants.md).
 pub const AIR_K: f64 = 0.25;
+
+/// Effort levels: (iteration budget, accept tolerance m/s).
+pub const EFFORT: [(usize, f64); 3] = [(6, 0.05), (4, 1.0), (3, 3.0)];
 
 /// Upright assist stiffness (N·m/rad) and damping (N·m·s/rad).
 pub const UPRIGHT_K: f64 = 30000.0;

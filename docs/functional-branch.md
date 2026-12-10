@@ -7,13 +7,22 @@ The question this branch asks: what if we made a functioning game that's as clos
 1. **Upright assist** (`play/src/session.rs`, `Upright`). This is a torque on the trunk toward the body line the rider wants (k 30 kN·m/rad, c 3 kN·m·s/rad). It also softly holds the trunk's heading to the skis' mean heading (3 kN·m/rad). It breaks Principle 1: an assist on the body, not a muscle. Without the heading hold the trunk's yaw was free. It drifted against the skis, the leg targets (in the trunk frame) twisted the boots, and the skier pitched over within 2–3 s of the first turn.
 2. **The body line from the trunk's path, not the felt foot force** (`rider/src/lib.rs`). The body line is the snow normal, leaned by the turn's sideways acceleration (balance in a steady turn), plus the commanded lean (8° at full tip). The acceleration comes from the trunk's velocity, filtered over 0.3 s. Following the felt foot force (filtered over 30 ms after a 50 ms delay) fed the snow's chatter back into the lean. Edges swung 0–54° at a ~1 s period under constant tip; with this they hold 33–41°.
 3. **Legs.** Damping is about twice the stiffness ratio before (c 3.5 kN·s/m against k 25 kN/m), and the caps are higher (lateral 1.5 BW, vertical 4 BW). The rider's voluntary movements follow over 0.15 s (was 0.08 s).
-4. **Fidelity** (`Fidelity`, overridable by env: CELL, RING, ELEM, STATION in mm, TOL, H in ms): 4 mm cells, 0.5 m ski elements, 0.15 m stations, tolerance 1e-5, fixed 4 ms step. Mean RT is about 1.6–2.4 natively on one VM thread in turns (~1 when running straight). The cost is then mostly column contact (~60%) and terrain height lookups inside it (~19%), so a coarser cell no longer helps. Larger steps raised the Newton iterations in turns and cost as much as they saved.
-5. **A fall** needs the trunk to be down (on the snow, or tipped past 80°) for 0.4 s on end, so a hard landing that folds the legs for a moment does not end the run.
+4. **Fidelity** (`Fidelity`, overridable by env: CELL, RING, ELEM, STATION in mm, TOL, H in ms): 6 mm cells, 0.5 m ski elements, 0.15 m stations, fixed 4 ms step, velocity tolerance 1e-3 m/s (was 1e-5). The 6 mm cell matters mostly at landings, where a flat ski touches 1,300–3,000 columns against ~150–200 in a carve; at 4 mm the worst 0.25 s window natively was 1.7–2.1×, at 6 mm 1.2–1.5×. Before the effort levels, mean RT was about 1.6–2.4 natively on one VM thread in turns (~1 when running straight). The cost is then mostly column contact (~60%) and terrain height lookups inside it (~19%), so a coarser cell no longer helps. Larger steps raised the Newton iterations in turns and cost as much as they saved.
+5. **Solver effort and a governor** (`core/src/world.rs` `NewtonSettings`, all off by default so `main`'s physics and the golden digests are untouched; `Session::set_effort`, `clients/play/worker.js`).
+   - **Effort levels** (`EFFORT`): a step is accepted after 6, 4 or 3 Newton iterations once its full correction is under 0.05, 1 or 3 m/s. A stalled iterate within that bound is accepted too, instead of being split and retried.
+   - **Governor:** the worker measures the physics' own load (step wall time over game time, every 0.25 s of game). It starts at the cheapest level (2) and spends headroom on accuracy only: it moves to more effort below 0.35× load, and back above 0.8×.
+   - **Pacing:** the worker also paces game time to the wall clock. Before, it stepped as fast as it could.
+   - **Why:** in turns, Newton spends ~10 iterations in a rough phase before it converges fast, against the non-smooth snow (measured by trace). The worst stretches were retries of steps that had essentially converged, with corrections of 1e-5 to 0.2 m/s crawling against a small kink in the ski beam term.
+   - **The floor:** fewer iterations are not cheaper. At 2 per step, mean RT over 24 s of linked turns was 1.55 against 0.79 at 3, because early-accepted steps make the next ones harder; a governor that could reach 2 spent most of its time there and gained nothing. One iteration alone (linearly implicit) is unstable: the skis sank through the snow within 0.15 s.
+6. **Frozen column lists reused within 0.3 mm** of their recording pose, with a 1 mm depth margin (`set_freeze`; defaults 10 µm and 40 µm). Before, nearly every line-search trial re-rasterized the ski against the snow, and those passes cost 2.5× the Jacobian's. Mean cost fell about 25% (0.81 → 0.62 RT natively in linked turns), with the same edges and speeds to a degree or so.
+7. **Trust region** (`NewtonSettings::max_move`, `max_turn`: 5 cm and 0.3 rad per trial in the game). A wild line-search trial could pose a ski element so its plan triangles spanned square metres. The contact then rasterized millions of 4 mm columns: one trial allocated over 1 GB and stalled the step. This was the out-of-memory kills seen on long runs.
+8. **Wet points on curved terrain** (`core/src/ski/columns.rs`). On a height field, the "where it will stand next" region took every vertex of the element, and shifted it by a ring's last committed motion even when that was stale after an air. It now counts only vertices below the surface plus 3 cm, and ignores a motion over 0.5 m. Affine terrain is unchanged.
+9. **A fall** needs the trunk to be down (on the snow, or tipped past 80°) for 0.4 s on end, so a hard landing that folds the legs for a moment does not end the run.
 
 ## Terrain
 
 `play/src/terrain.rs` is now an open big-mountain face, 2400 × 600 m at 2 m spacing:
-- the fall line runs 26–44° with benches, after a gentle first pitch;
+- a gentle start (8–12°), then 15–18° and 21–25° pitches to find your feet on (launch speed 3 m/s), before the fall line runs 26–44° with benches;
 - bowls, and spines and gullies;
 - rounded rock bands of 5–14 m (50–60° faces);
 - couloirs with walls;
@@ -25,3 +34,18 @@ Rock bands are shaped so the field's curvature bound stays about 0.65 /m: the co
 
 - **No input:** stands, runs straight to 39 m/s, and takes a big air off a rock band at ~10 s, upright through it.
 - **Linked turns** (±0.7 tip every 1.6 s), first pitch: clean, with edges ±33–43° and both skis loaded. On the steep face it fell at 11.6 s, landing from an air; the fall rule was changed after that run.
+
+## Cost after the effort work (seed 1, 30 s runs, one thread)
+
+| | linked turns | no input (airs off bands) | held carve |
+|---|---|---|---|
+| native, level 2 fixed: mean / worst 0.25 s window | 0.60 / 1.51 | 0.49 / 1.18 | n/a |
+| wasm under V8 (Node), with the governor: mean / worst | 0.94 / 2.34 | 0.74 / 2.39 | 0.97 / 1.53 |
+
+V8 runs the wasm at about 1.6× native cost on this VM. The remaining overruns are landings, where corrections stay above the bound for 8–17 iterations. A looser second tier for those (5× the bound after twice the iterations) made it worse: 71 retries in 30 s of linked turns, against 2. A real iPhone was not measured; the HUD's effort figure and the recorder show what it does.
+
+Also tried and dropped:
+- larger steps (6–8 ms) gave mean 0.7–0.9 with worst windows 2.4–12;
+- not extrapolating the velocity guess gained ~10%;
+- a looser line-search curvature condition (0.6, 0.9) gained nothing;
+- skipping the line search (trust-region steps only) diverged at launch.

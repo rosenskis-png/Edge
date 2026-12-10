@@ -111,12 +111,14 @@ pub fn generate(seed: u64) -> Run {
     let ny = (WIDTH / SPACING) as usize + 1;
     let x_of = |i: usize| i as f64 * SPACING;
     // Pitch profile: segments of steady pitch, blended over up to 30 m.
-    let mut knots = vec![(0.0, 14f64.to_radians()), (START_X + 20.0, 20f64.to_radians())];
-    let mut x = START_X + 70.0;
+    let mut knots = vec![(0.0, 8f64.to_radians()), (START_X + 30.0, 12f64.to_radians())];
+    let mut x = START_X + 90.0;
     let runout = LENGTH - 200.0;
-    // A first pitch to find your feet on.
-    knots.push((x, rng.range(22.0, 27.0).to_radians()));
-    x += rng.range(180.0, 260.0);
+    // First pitches to find your feet on: blue, then red.
+    knots.push((x, rng.range(15.0, 18.0).to_radians()));
+    x += rng.range(150.0, 220.0);
+    knots.push((x, rng.range(21.0, 25.0).to_radians()));
+    x += rng.range(120.0, 200.0);
     while x < runout {
         let (deg, len) = match rng.range(0.0, 1.0) {
             u if u < 0.2 => (rng.range(12.0, 20.0), rng.range(40.0, 90.0)),
@@ -163,12 +165,12 @@ pub fn generate(seed: u64) -> Run {
     let wobble_dir: Vec<f64> = wobble.iter().map(|_| rng.range(-1.2, 1.2)).collect();
     let sum = |s: &[(f64, f64, f64)], x: f64| s.iter().map(|&(k, p, a)| a * det::sin(k * x + p)).sum::<f64>();
     // Everything fades in after the start, so the start is clean.
-    let fade = |x: f64| smoothstep((x - START_X - 20.0) / 120.0);
+    let fade = |x: f64| smoothstep((x - START_X - 40.0) / 250.0);
     let centre = vec![0.0; nx];
     let half_width = vec![0.5 * WIDTH - 40.0; nx];
     // Rock bands: a drop over a length that keeps κ ≈ 5.8·drop/len² ≤ 0.45.
     let mut bands = Vec::new();
-    let mut x = START_X + rng.range(260.0, 340.0);
+    let mut x = START_X + rng.range(400.0, 480.0);
     while x < runout - 80.0 {
         let drop = rng.range(5.0, 14.0);
         let len = (5.8 * drop / 0.38).sqrt();
@@ -179,7 +181,7 @@ pub fn generate(seed: u64) -> Run {
     // Couloirs: channels 6–11 m deep, 12–20 m half-width, 80–260 m long.
     let mut couloirs = Vec::new();
     for _ in 0..(LENGTH / 220.0) as usize {
-        let x0 = rng.range(START_X + 300.0, runout - 120.0);
+        let x0 = rng.range(START_X + 420.0, runout - 120.0);
         let half = rng.range(12.0, 20.0);
         couloirs.push(Couloir { x0, x1: x0 + rng.range(80.0, 260.0), y: rng.range(-220.0, 220.0), depth: rng.range(0.4, 0.6) * half, half, bend: (tau / rng.range(80.0, 200.0), rng.range(0.0, tau), rng.range(3.0, 10.0)) });
     }
@@ -258,7 +260,7 @@ mod tests {
         let share = steep as f64 / n as f64;
         eprintln!("steepest {:.1}°, share over 30° {:.2}, curvature bound {:.3}", det::atan(steepest).to_degrees(), share, f.curvature_bound());
         assert!(share > 0.25, "share {share}");
-        assert!(f.curvature_bound() < 0.7, "curvature {}", f.curvature_bound());
+        assert!(f.curvature_bound() < 0.75, "curvature {}", f.curvature_bound());
         assert!(!a.rollers.is_empty());
     }
 }

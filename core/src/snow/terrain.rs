@@ -81,7 +81,8 @@ impl HeightField {
     fn cell<T: Real>(u: T, n: usize) -> (usize, T, bool) {
         let hi = (n - 3) as f64;
         let uv = u.val().clamp(1.0, hi + 1.0);
-        let i = (uv.floor() as usize).min(n - 3);
+        // uv ≥ 1: truncation is the floor, without libm's software floor.
+        let i = (uv as usize).min(n - 3);
         if uv != u.val() {
             // Outside: flat from the edge (the coordinate's derivative
             // dropped, so the height stops depending on it).

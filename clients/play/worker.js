@@ -186,24 +186,53 @@ chan.port1.onmessage = tick;
 function schedule() { chan.port2.postMessage(0); }
 
 let lastPost = 0, rtfWindow = [];
+// Real-time pacing: game time never runs ahead of the wall clock; when the
+// physics falls behind, the anchor moves (slow motion, no catching up).
+let anchor = null; // { wall: ms, game: s }
+let gameT = 0;
+// Effort governor: the physics' own load (step wall time over game time,
+// over the last 0.25 s of game) picks the solver effort level (0 most, 2
+// fewest iterations). It starts at the cheapest and spends headroom on
+// accuracy only (more effort below 0.35× load, less above 0.8×), so the
+// game stays within 1–2× real time.
+let effort = 2, govWall = 0, govGame = 0, lastLoad = NaN;
+const EFFORT_MAX = 2;
+function govern(h, wallS) {
+  govWall += wallS; govGame += h;
+  if (govGame < 0.25) return;
+  lastLoad = govWall / govGame;
+  const was = effort;
+  if (lastLoad > 0.8 && effort < EFFORT_MAX) effort++;
+  else if (lastLoad < 0.35 && effort > 0) effort--;
+  if (effort !== was) ex.edge_play_effort(effort);
+  govWall = 0; govGame = 0;
+}
 function tick() {
   if (!running || !ex) return;
-  const until = performance.now() + 12;
-  let stepped = 0;
+  const start = performance.now();
+  if (!anchor) anchor = { wall: start, game: gameT };
+  const until = start + 12;
+  let stepped = 0, ahead = false;
   while (performance.now() < until) {
+    const now = performance.now();
+    const target = anchor.game + (now - anchor.wall) / 1000;
+    if (gameT >= target) { ahead = true; break; }
+    if (target - gameT > 0.1) anchor = { wall: now, game: gameT };
     const t0 = performance.now();
     const ok = ex.edge_play_step();
     const wall = performance.now() - t0;
     if (!ok) { failed = true; running = false; break; }
     const row = Float64Array.from(f64(ex.edge_play_row(), ROW));
+    gameT = row[R.t];
     record(row, wall);
     rtfWindow.push([row[R.h], wall / 1000]);
+    govern(row[R.h], wall / 1000);
     stepped++;
     if (row[R.fallen] > 0) { down = true; running = false; break; }
   }
   while (rtfWindow.length > 1 && rtfWindow.reduce((a, b) => a + b[0], 0) > 0.05) rtfWindow.shift();
-  postFrame(stepped);
-  if (running) schedule();
+  if (stepped) postFrame(stepped);
+  if (running) { if (ahead) setTimeout(tick, 4); else schedule(); }
 }
 
 function postFrame(stepped) {
@@ -213,7 +242,7 @@ function postFrame(stepped) {
   let g = 0, w = 0;
   for (const [h, wl] of rtfWindow) { g += h; w += wl; }
   const live = g > 0 ? w / g : NaN;
-  postMessage({ type: 'frame', frame, stepped, live_phone: live, live_target: rtfTarget(live), stats: stats(), down, failed }, [frame.buffer]);
+  postMessage({ type: 'frame', frame, stepped, live_phone: live, live_target: rtfTarget(live), effort, load: lastLoad, stats: stats(), down, failed }, [frame.buffer]);
 }
 
 onmessage = async (ev) => {
@@ -242,14 +271,16 @@ onmessage = async (ev) => {
     rec = newRecorder();
     down = false; failed = false;
     rtfWindow = [];
+    anchor = null; gameT = 0; effort = 2; govWall = 0; govGame = 0; lastLoad = NaN;
+    ex.edge_play_effort(effort);
     postMessage({ type: 'world', surface, dims, lines }, [surface.buffer, lines.buffer]);
     running = true; schedule();
   } else if (m.type === 'cmd') {
     if (ex) ex.edge_play_cmd(m.c[0], m.c[1], m.c[2], m.c[3]);
   } else if (m.type === 'pause') {
-    running = false;
+    running = false; anchor = null;
   } else if (m.type === 'resume') {
-    if (!running && !down && !failed && ex && cfg) { running = true; schedule(); }
+    if (!running && !down && !failed && ex && cfg) { running = true; anchor = null; schedule(); }
   } else if (m.type === 'report') {
     // The page wants the session's record so far (save button).
     if (rec && cfg) postMessage({ type: 'session', stats: stats(), inputs: rec.inputs, calib: calibInfo, report: true });

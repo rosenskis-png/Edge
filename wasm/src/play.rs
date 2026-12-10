@@ -44,6 +44,15 @@ pub fn set_cmd(tip: f64, fore_aft: f64, flex: f64, rotary: f64) {
     });
 }
 
+/// Solver effort level (see `Session::set_effort`).
+pub fn set_effort(level: u32) {
+    S.with(|st| {
+        if let Some(x) = st.borrow_mut().as_mut() {
+            x.s.set_effort(level);
+        }
+    });
+}
+
 /// One step; 1 if it was taken, 0 if the session has failed.
 pub fn step() -> i32 {
     S.with(|st| {

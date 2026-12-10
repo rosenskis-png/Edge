@@ -66,6 +66,13 @@ pub extern "C" fn edge_play_cmd(tip: f64, fore_aft: f64, flex: f64, rotary: f64)
     play::set_cmd(tip, fore_aft, flex, rotary);
 }
 
+/// Prototype: solver effort level, 0 (converge fully) to 3 (fewest
+/// iterations); the client lowers it when the physics falls behind.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_effort(level: u32) {
+    play::set_effort(level);
+}
+
 /// Prototype: one step; 1 taken, 0 failed.
 #[unsafe(no_mangle)]
 pub extern "C" fn edge_play_step() -> i32 {

@@ -57,6 +57,8 @@ pub struct StepStats {
     /// Iterations where even that failed, so the line search fell back to
     /// backtracking on ‖G‖₂.
     pub non_descent: usize,
+    /// Iterations whose direction the trust region scaled down.
+    pub clipped: usize,
     pub bdf2: bool,
     /// How far the accepted end-of-step pose lies from the solver's
     /// initial guess (m): the largest body displacement, rotations counted
@@ -97,6 +99,25 @@ pub struct NewtonSettings {
     /// identical iterations, retries and readings, so no stalled step ever
     /// recovered; the retry starts 30-odd iterations sooner.
     pub stall_iters: usize,
+    /// Iteration budget (0: none). From this many iterations on, a step is
+    /// accepted once its full Newton correction is below `accept_tol`
+    /// (m/s, rad/s): a looser tolerance for a step that is converging
+    /// slowly (a game's choice of speed over accuracy; off by default).
+    pub accept_after: usize,
+    pub accept_tol: f64,
+    /// The first guess at each body's velocity: extrapolated from the last
+    /// two steps (true), or the last step's (false: better where the
+    /// velocity chatters from step to step).
+    pub extrapolate: bool,
+    /// The line search's curvature condition: it stops where the slope of
+    /// Φ along the direction is within this share of its start (0.25: a
+    /// near-exact search; nearer 1 accepts more steps as they come).
+    pub line_c2: f64,
+    /// Trust region: the largest move (m) and turn (rad) of any body that
+    /// one Newton trial may make within the step (∞: none). A wild trial
+    /// pose can sweep a ski element across square metres of snow columns.
+    pub max_move: f64,
+    pub max_turn: f64,
 }
 
 /// Ulps of position the velocity tolerance is floored at.
@@ -104,7 +125,7 @@ pub const ROUNDOFF_ULPS: f64 = 64.0;
 
 impl Default for NewtonSettings {
     fn default() -> Self {
-        Self { tol_velocity: 1e-12, tol_residual: 1e-12, max_iters: 40, chord: false, stall_iters: 3 }
+        Self { tol_velocity: 1e-12, tol_residual: 1e-12, max_iters: 40, chord: false, stall_iters: 3, accept_after: 0, accept_tol: 0.0, extrapolate: true, line_c2: 0.25, max_move: f64::INFINITY, max_turn: f64::INFINITY }
     }
 }
 
@@ -395,8 +416,7 @@ impl World {
                     ph: (pn * 4.0 - hs.p) * (1.0 / 3.0),
                     lh: (ln * 4.0 - hs.l) * (1.0 / 3.0),
                 });
-                let v0 = b.v * 2.0 - hs.v;
-                let w0 = b.w * 2.0 - hs.w;
+                let (v0, w0) = if self.newton.extrapolate { (b.v * 2.0 - hs.v, b.w * 2.0 - hs.w) } else { (b.v, b.w) };
                 u.push([v0.x, v0.y, v0.z, w0.x, w0.y, w0.z]);
             } else {
                 pred.push(Pred { xh: b.x, xi_h: Vec3::ZERO, rn, qn: b.q, ph: pn, lh: ln });
@@ -536,6 +556,24 @@ impl World {
                     }
                 }
             }
+            // Trust region (`NewtonSettings::max_move`): scale the whole
+            // direction down so no body's trial moves farther than that.
+            if settings.max_move.is_finite() {
+                let (mut lin, mut ang) = (0.0f64, 0.0f64);
+                for di in &d {
+                    lin = lin.max((di[0] * di[0] + di[1] * di[1] + di[2] * di[2]).sqrt());
+                    ang = ang.max((di[3] * di[3] + di[4] * di[4] + di[5] * di[5]).sqrt());
+                }
+                let k = (settings.max_move / (lin * gh).max(1e-300)).min(settings.max_turn / (ang * gh).max(1e-300));
+                if k < 1.0 {
+                    for di in d.iter_mut() {
+                        for x in di.iter_mut() {
+                            *x *= k;
+                        }
+                    }
+                    stats.clipped += 1;
+                }
+            }
             let tq = crate::stats::mark();
             let alpha = self.line_search(topo, &pred, &u, &d, &g, gh, &ctx, &mut u_try, &mut g_try, &mut stats);
             phase(stats::LINE, tq);
@@ -551,10 +589,17 @@ impl World {
                 converged = true;
                 break;
             }
+            if settings.accept_after > 0 && it + 1 >= settings.accept_after && correction <= settings.accept_tol {
+                converged = true;
+                break;
+            }
             // A stalled iterate (see `NewtonSettings::stall_iters`).
             if settings.stall_iters > 0 && alpha * correction <= tol_velocity {
                 stalled += 1;
                 if stalled >= settings.stall_iters {
+                    // Within the iteration budget's tolerance, a stalled
+                    // iterate is accepted rather than retried.
+                    converged = settings.accept_after > 0 && correction <= settings.accept_tol;
                     break;
                 }
             } else {
@@ -724,7 +769,7 @@ impl World {
         g_try: &mut [Vec6],
         stats: &mut StepStats,
     ) -> f64 {
-        const C2: f64 = 0.25;
+        let c2 = self.newton.line_c2;
         const MAX_EVALS: usize = 40;
         let dot = |a: &[Vec6], b: &[Vec6]| a.iter().zip(b).map(|(x, y)| (0..6).map(|k| x[k] * y[k]).sum::<f64>()).sum::<f64>();
         let norm2 = |v: &[Vec6]| dot(v, v).sqrt();
@@ -741,7 +786,7 @@ impl World {
         eval(1.0, u_try, g_try);
         if s0 < 0.0 {
             let s1 = dot(d, g_try);
-            if s1 <= C2 * -s0 {
+            if s1 <= c2 * -s0 {
                 return 1.0;
             }
             // Bracket [a, b] with s(a) < 0 < s(b).
@@ -755,7 +800,7 @@ impl World {
                 eval(c, u_try, g_try);
                 stats.line_evals += 1;
                 let sc = dot(d, g_try);
-                if sc.abs() <= C2 * -s0 {
+                if sc.abs() <= c2 * -s0 {
                     return c;
                 }
                 if sc < 0.0 {

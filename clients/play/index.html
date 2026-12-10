@@ -80,7 +80,7 @@ td{padding:4px 0;border-bottom:1px solid rgba(255,255,255,.08)}td:last-child{tex
     <span>felt force</span><span id="gee">–</span>
     <span>Howe radius</span><span id="howe">–</span>
     <span>sideways grip</span><span id="grip">–</span>
-    <span>step · Newton</span><span id="stp">–</span>
+    <span>step · Newton · effort</span><span id="stp">–</span>
   </div>
 </div>
 <div id="cost" class="panel">
@@ -105,7 +105,7 @@ td{padding:4px 0;border-bottom:1px solid rgba(255,255,255,.08)}td:last-child{tex
   <label>Skis</label>
   <div class="seg" id="skis"><button class="b ghost" data-v="1">Carver (Mössner)</button><button class="b ghost" data-v="0">GS (Mössner)</button></div>
   <label for="speed">Launch speed: <span id="speedv"></span> m/s</label>
-  <input type="range" id="speed" min="4" max="22" step="1">
+  <input type="range" id="speed" min="0" max="22" step="1">
   <div class="acts"><button class="b" id="go">Start this run</button></div>
   <h2>Recorder</h2>
   <table id="stats"></table>
@@ -135,10 +135,10 @@ let db = null, downloads = null;
 
 function loadCfg() {
   let c = null;
-  try { c = JSON.parse(localStorage.getItem('edge-proto-cfg') || 'null'); } catch (e) {}
-  return Object.assign({ seed: 1 + Math.floor(Math.random() * 9999), snow: 3, ski: 1, speed: 12 }, c || {});
+  try { c = JSON.parse(localStorage.getItem('edge-proto-cfg-2') || 'null'); } catch (e) {}
+  return Object.assign({ seed: 1 + Math.floor(Math.random() * 9999), snow: 3, ski: 1, speed: 3 }, c || {});
 }
-function saveCfg() { try { localStorage.setItem('edge-proto-cfg', JSON.stringify(cfg)); } catch (e) {} }
+function saveCfg() { try { localStorage.setItem('edge-proto-cfg-2', JSON.stringify(cfg)); } catch (e) {} }
 function newSessionId() { return Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e6).toString(36); }
 
 // ---------------- renderer ----------------
@@ -419,6 +419,7 @@ const tracks = [makeTrack(), makeTrack()];
 
 // ---------------- camera ----------------
 const camDir = new THREE.Vector3(1, 0, 0);
+let effortLevel = 0;
 const camPos = new THREE.Vector3();
 let camReady = false;
 function updateCamera(f, dt) {
@@ -492,7 +493,7 @@ function hud(f) {
   const e = Math.max(Math.abs(f[3]), Math.abs(f[4])) * Math.PI / 180;
   $('howe').textContent = e > 0.05 ? fmt(f[17] * Math.cos(e), 1) + ' m' : 'straight';
   $('grip').textContent = fmt(f[25], 2) + ' of load';
-  $('stp').textContent = fmt(f[1] * 1e3, 2) + ' ms · ' + fmt(f[12]);
+  $('stp').textContent = fmt(f[1] * 1e3, 2) + ' ms · ' + fmt(f[12]) + ' · ' + effortLevel;
   $('slow').textContent = isFinite(livePhone) ? (livePhone >= 1 ? fmt(livePhone, 1) + '× slow' : fmt(livePhone, 2) + '×') : '–';
   $('tgt').textContent = isFinite(liveTarget) ? fmt(liveTarget, 2) + '× real time' : 'calibrating';
   const bar = $('tbar');
@@ -583,7 +584,7 @@ worker.onmessage = ev => {
   else if (m.type === 'calibrated') { calInfo = m.info; showCal(); start(); }
   else if (m.type === 'world') { world = { surface: m.surface, dims: m.dims, lines: m.lines }; buildWorld(world); camReady = false; banner(null); }
   else if (m.type === 'frame') {
-    frame = m.frame; fresh = true; stats = m.stats; livePhone = m.live_phone; liveTarget = m.live_target;
+    frame = m.frame; fresh = true; stats = m.stats; effortLevel = m.effort; livePhone = m.live_phone; liveTarget = m.live_target;
     if (m.failed) banner('Solve failed', 'The physics could not converge a step. Its record is saved below.', null, 'Restart');
     else if (m.down) banner('Down', 'The skier fell. Tap to go again from the top.', null, 'Restart');
   }

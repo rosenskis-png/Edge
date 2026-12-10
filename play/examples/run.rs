@@ -25,11 +25,9 @@ fn script(name: &str, t: f64) -> Commands {
             }
         }
         "flex" => c.flex = if (t * 1.5).floor() as i64 % 2 == 0 { -1.0 } else { 1.0 },
-        "rotary" => {
-            if t > 0.6 {
-                c.rotary = 1.0;
-                c.tip = 0.2;
-            }
+        "rotary" if t > 0.6 => {
+            c.rotary = 1.0;
+            c.tip = 0.2;
         }
         _ => {}
     }
@@ -39,7 +37,7 @@ fn script(name: &str, t: f64) -> Commands {
 fn main() {
     let name = std::env::args().nth(1).unwrap_or_else(|| "none".into());
     let ski: &'static str = if std::env::var("SKI").as_deref() == Ok("gs") { "gs" } else { "ca" };
-    let cfg = Config { fid: edge_play::session::Fidelity::from_env(), seed: env("SEED").map_or(1, |s| s as u64), snow: env("SNOW").map_or(3, |s| s as u32), ski, speed: env("V").unwrap_or(10.0) };
+    let cfg = Config { fid: edge_play::session::Fidelity::from_env(), seed: env("SEED").map_or(1, |s| s as u64), snow: env("SNOW").map_or(3, |s| s as u32), ski, speed: env("V").unwrap_or(3.0) };
     let tmax = env("T").unwrap_or(6.0);
     let every = env("EVERY").unwrap_or(0.1);
     let t0 = Instant::now();
@@ -49,12 +47,29 @@ fn main() {
     let (mut next, mut wall, mut game) = (0.0, 0.0, 0.0);
     let (mut tot_wall, mut tot_game) = (0.0, 0.0);
     let launch_t = 0.4;
+    if std::env::var("RETRYLOG").is_ok() {
+        s.world.retry_log = Some(Vec::new());
+    }
+    let (mut win, mut worst) = ((0.0, 0.0), 0.0f64);
+    // GOV=1: the client's effort governor (clients/play/worker.js).
+    let gov = std::env::var("GOV").is_ok();
+    let (mut gw, mut gg, mut level, mut levels) = (0.0, 0.0, 2u32, [0.0f64; 3]);
+    if gov {
+        s.set_effort(2);
+    }
+    if let Some(l) = std::env::var("EFFORT").ok().and_then(|v| v.parse().ok()) {
+        s.set_effort(l);
+    }
     loop {
         let t = s.world.t;
         if t > tmax {
             break;
         }
         s.cmd = script(&name, t - launch_t);
+        let trace = std::env::var("TRACE").is_ok() && t > 2.0 && t < 2.2;
+        if trace {
+            s.world.newton_trace = Some(Vec::new());
+        }
         let w0 = Instant::now();
         let row = match s.step() {
             Ok(r) => r,
@@ -64,21 +79,74 @@ fn main() {
             }
         };
         let dw = w0.elapsed().as_secs_f64();
+        if let Some(tr) = s.world.newton_trace.take().filter(|tr| tr.len() >= 10) {
+            println!("trace t {:.3}: (r0, alpha, r, corr)", row.t);
+            for r in tr {
+                println!("   {:.2e} {:.3} {:.2e} {:.2e}", r[0], r[1], r[2], r[3]);
+            }
+        }
         wall += dw;
         game += row.h;
         tot_wall += dw;
+        if gov {
+            gw += dw;
+            gg += row.h;
+            if gg >= 0.25 {
+                let load = gw / gg;
+                if load > 0.8 && level < 2 {
+                    level += 1;
+                } else if load < 0.35 && level > 0 {
+                    level -= 1;
+                }
+                s.set_effort(level);
+                levels[level as usize] += gg;
+                (gw, gg) = (0.0, 0.0);
+            }
+        }
+        if std::env::var("SLOW").is_ok() && dw / row.h > 4.0 {
+            println!("  slow step t {:.3}: RT {:.1}, its {}, line evals {}, solves {}, cols {:?}, v {:.1}, air {}", row.t, dw / row.h, row.iters, row.line, row.solves, row.columns, row.speed, row.airborne);
+        }
+        win.0 += dw;
+        win.1 += row.h;
+        if win.1 >= 0.25 {
+            worst = worst.max(win.0 / win.1);
+            win = (0.0, 0.0);
+        }
         tot_game += row.h;
         if row.t >= next {
             next += every;
             let st = &s.rider.state;
             println!("{:6.2} {:5.2} {:6.2} {:7.1} {:7.1} {:6.0} {:6.0} {:5.2} {:4} {:4} {:5.2} {:6.2} {:6.1} {:6.1} {:>5}", row.t, row.h * 1e3, row.speed, row.edge[0], row.edge[1], row.load[0], row.load[1], row.g, row.iters, row.solves, s.trunk_height(), wall / game, st.felt_roll.to_degrees(), st.felt_pitch.to_degrees(), if row.airborne { "air" } else { "" });
             wall = 0.0;
+            if std::env::var("MEMSTAT").is_ok() {
+                let c = &s.world.snow.columns;
+                println!("    tiles {} disturbed {} unsettled {}", c.tile_count(), c.disturbed(), c.unsettled());
+            }
             game = 0.0;
         }
         if s.fallen() {
             println!("FALLEN at t {:.2}", row.t);
             break;
         }
+    }
+    if std::env::var("POOLSTAT").is_ok() {
+        let sn = edge_core::stats::snapshot();
+        let tot: u64 = sn.phase_ns.iter().sum();
+        for (k, n) in edge_core::stats::PHASES.iter().zip(sn.phase_ns) {
+            println!("  {k:20} {:5.1}%", 100.0 * n as f64 / tot.max(1) as f64);
+        }
+        for (k, n) in edge_core::stats::COUNTS.iter().zip(sn.counts) {
+            println!("  {k:20} {n}");
+        }
+    }
+    if let Some(l) = s.world.retry_log.as_ref() {
+        for m in l.iter().take(3) {
+            println!("RETRY {}", m.lines().take(14).collect::<Vec<_>>().join("\n      "));
+        }
+    }
+    println!("worst 0.25 s window RT {worst:.2}");
+    if gov {
+        println!("game s at effort 0-2: {levels:.1?}");
     }
     println!("mean RT {:.2} over {:.2} s game", tot_wall / tot_game, tot_game);
 }

@@ -242,13 +242,13 @@ fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f6
 /// [`wet_points`] into `out` (cleared first).
 fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: &mut Vec<[f64; 2]>) {
     out.clear();
-    let affine = terrain.is_affine();
-    if !affine {
-        out.extend(vv.iter().map(|q| [q.x, q.y]));
-        return;
-    }
+    // On a curved surface the crossings below are interpolated along a
+    // chord, not exact; counting a vertex within a few centimetres above
+    // the surface as wet covers the difference (and a ski in the air, far
+    // above it, then has no wet points: no region ahead to settle).
+    let slack = if terrain.is_affine() { 0.0 } else { 0.03 };
     let mut dz = Buf::<f64>::take();
-    dz.extend(vv.iter().map(|q| terrain.height(q.x, q.y) - q.z));
+    dz.extend(vv.iter().map(|q| terrain.height(q.x, q.y) - q.z + slack));
     for r in 0..vv.len() / nv {
         for k in 0..nv {
             let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
@@ -552,11 +552,33 @@ fn crease_band() -> f64 {
     2.0 * freeze_move()
 }
 
+/// Overrides of [`FREEZE_MOVE`] and [`FREEZE_MARGIN`] (f64 bits; NaN: none),
+/// set by [`set_freeze`].
+static FREEZE_SET: [std::sync::atomic::AtomicU64; 2] = [std::sync::atomic::AtomicU64::new(0x7ff8_0000_0000_0000), std::sync::atomic::AtomicU64::new(0x7ff8_0000_0000_0000)];
+
+/// Sets, for every column contact in the process, how far (m) a pose may
+/// move from the recording pose before the frozen lists are recorded anew,
+/// and their depth margin (m). A game may trade the column lists' reach
+/// for fewer recording passes (wider values); the defaults keep every pass
+/// within [`FREEZE_MOVE`] of its lists.
+pub fn set_freeze(move_m: f64, margin_m: f64) {
+    FREEZE_SET[0].store(move_m.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    FREEZE_SET[1].store(margin_m.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 fn freeze_move() -> f64 {
+    let o = f64::from_bits(FREEZE_SET[0].load(std::sync::atomic::Ordering::Relaxed));
+    if !o.is_nan() {
+        return o;
+    }
     static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var("FREEZE_MOVE").ok().and_then(|v| v.parse::<f64>().ok()).map_or(FREEZE_MOVE, |v| v * 1e-6))
 }
 fn freeze_margin() -> f64 {
+    let o = f64::from_bits(FREEZE_SET[1].load(std::sync::atomic::Ordering::Relaxed));
+    if !o.is_nan() {
+        return o;
+    }
     static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var("FREEZE_MARGIN").ok().and_then(|v| v.parse::<f64>().ok()).map_or(FREEZE_MARGIN, |v| v * 1e-6))
 }
@@ -842,6 +864,9 @@ impl ColumnContact {
         let mut vv = Vec::with_capacity(el.rings.len() * nv);
         for ((ri, vs), &p) in el.rings.clone().zip(&verts).zip(&poses) {
             let d = self.ring_last[ri].map_or(Vec3::ZERO, |q| p - q);
+            // A ring last committed long ago (in the air) has no useful
+            // step's motion: beyond a step's plausible travel, none.
+            let d = if !ctx.snow.terrain.is_affine() && d.norm() > 0.5 { Vec3::ZERO } else { d };
             vv.extend(vs.iter().map(|&q| q + d));
         }
         let ahead = (vv.len() == el.rings.len() * nv).then(|| hull(wet_points(&vv, nv, &ctx.snow.terrain)));
