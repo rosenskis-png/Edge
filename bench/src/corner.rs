@@ -161,6 +161,8 @@ pub struct Corner {
     /// carriage is then the skier's body.
     pub boots: Vec<BodyId>,
     pub legs: Option<SystemId>,
+    /// With a rider ([`Corner::build_rider`], 0018): its legs and its hand.
+    pub rider: Option<(SystemId, SystemId)>,
 }
 
 /// A ski's toe and heel binding bodies and their world points.
@@ -262,6 +264,99 @@ impl Corner {
         c
     }
 
+    /// The rider of decision 0018 on two skis: boots (boot, foot and
+    /// shank) bound to the skis, the trunk (the rest of `2·spec.load`) on
+    /// a leg per boot, posed for the skis' edge (`spec.edge_angle`) and a
+    /// lean `lean` (rad, + left) of the centre of mass, the difference
+    /// angulation. The stance is the brain's for that edge. The drive acts
+    /// on the trunk and holds its roll until released. Returns the bench
+    /// and the brain.
+    pub fn build_rider(spec: &CornerSpec, lean: f64) -> (Self, edge_core::rider::Rider) {
+        use edge_core::rider::{Hand, Rider, RiderGeom, RiderLeg, RiderLegs, rider_leg_params};
+        const BOOT: f64 = 6.85;
+        let edge = -spec.edge_angle;
+        let w = 0.22 + 0.12 * det::sin(edge.abs());
+        let offsets = [0.5 * w, -0.5 * w];
+        let (mut world, skis, rot) = Self::place_skis(spec, &offsets);
+        let ends = Self::binding_ends(&world, &skis);
+        let box_inertia = |m: f64, l: [f64; 3]| Mat3::diag(Vec3::new(m * (l[1] * l[1] + l[2] * l[2]) / 12.0, m * (l[0] * l[0] + l[2] * l[2]) / 12.0, m * (l[0] * l[0] + l[1] * l[1]) / 12.0));
+        let q = Quat::from_mat(&rot);
+        let profile = SkiProfile::new(spec.ski.clone());
+        let mut geom = RiderGeom { half_width: 0.5 * profile.width(profile.s_mount()), ..RiderGeom::default() };
+        let mut boots = Vec::new();
+        let mut bound = Vec::new();
+        let mut ankles = Vec::new();
+        for (e, (ski, _)) in ends.into_iter().zip(&skis) {
+            let mid = (e.2 + e.3) * 0.5;
+            let centre = mid + rot.mul_vec(Vec3::new(0.0, 0.0, 0.1));
+            // The ankle sits `ankle_height` above the base under the boot.
+            let h_bm = rot.tmul_vec(mid - ski.placement.origin).z;
+            geom.ankle = Vec3::new(0.0, 0.0, geom.ankle_height - h_bm - 0.1);
+            let b = world.add_body(Body::new("boot", BOOT, box_inertia(BOOT, [0.3, 0.12, 0.5]), centre, q));
+            ankles.push(centre + rot.mul_vec(geom.ankle));
+            boots.push(b);
+            bound.push((b, e));
+        }
+        geom.trunk_mass = spec.load * 2.0 - 2.0 * BOOT;
+        let rider = Rider::new(geom, profile.sidecut_radius());
+        // The pose: the outside ski is the right one in a left turn.
+        let io = if edge >= 0.0 { 1 } else { 0 };
+        let alpha = edge - lean;
+        let rel = Rider::trunk_in_boot(alpha, 0.0, 0.0);
+        let d_b = rot.tmul_vec(ankles[1 - io] - ankles[io]);
+        let share = 0.5 + 0.15 * (edge.abs() / 40f64.to_radians()).min(1.0);
+        let m_all: f64 = world.bodies.iter().map(|b| b.mass).sum::<f64>() + geom.trunk_mass;
+        let hips = rider.solve_hips(io, alpha, 0.78, 0.03, &[rel, rel], d_b, share, edge, m_all);
+        let r_t = rot.mul(&rel);
+        let hip_o = ankles[io] + rot.mul_vec(hips[io]);
+        let centre = hip_o - r_t.mul_vec(geom.hip[io]);
+        let trunk = world.add_body(Body::new("skier", geom.trunk_mass, box_inertia(geom.trunk_mass, [0.3, 0.45, 0.8]), centre, Quat::from_mat(&r_t)));
+        let params = rider_leg_params(spec.load * 2.0);
+        let legs: Vec<RiderLeg> = (0..2).map(|k| RiderLeg { boot: boots[k], trunk, ankle: geom.ankle, hip: geom.hip[k], target_hip: hips[k], target_rot: rel, preload: geom.trunk_mass * 9.81 * if k == io { share } else { 1.0 - share }, p: params }).collect();
+        let legs = world.add_system(Box::new(RiderLegs { legs }));
+        let hand = world.add_system(Box::new(Hand { body: trunk, torque: Vec3::ZERO }));
+        let mut c = Self::finish(world, spec, skis, &bound, rot, trunk, 2.0, boots, None);
+        c.rider = Some((legs, hand));
+        // The drive's roll hold, while it holds, holds the trunk's roll.
+        let z = r_t.col(2);
+        c.drive_mut().edge = det::atan2(-z.y, z.z);
+        (c, rider)
+    }
+
+    /// What the rider's brain reads (0018): perfect state.
+    pub fn rider_sense(&self) -> edge_core::rider::RiderSense {
+        let st = self.world.states();
+        let m: f64 = self.world.bodies.iter().map(|b| b.mass).sum();
+        let com = self.world.bodies.iter().fold(Vec3::ZERO, |a, b| a + b.x * b.mass) * (1.0 / m);
+        let com_v = self.world.bodies.iter().fold(Vec3::ZERO, |a, b| a + b.v * b.mass) * (1.0 / m);
+        let mut f = Vec3::ZERO;
+        let mut load = [0.0; 2];
+        let ids = std::iter::once(self.contact).chain(self.second.as_ref().map(|s| s.1));
+        for (k, id) in ids.enumerate() {
+            for r in self.world.system::<ColumnContact>(id).reports() {
+                f += r.force;
+                load[k.min(1)] += r.load;
+            }
+        }
+        let mid = (st[self.boots[0]].x + st[self.boots[1]].x) * 0.5;
+        let normal = if self.world.snow.terrain.is_none() { Vec3::Z } else { self.world.snow.terrain.normal(mid.x, mid.y) };
+        edge_core::rider::RiderSense { trunk: st[self.carriage], boots: [st[self.boots[0]], st[self.boots[1]]], com, com_v, mass: m, snow_force: f, load, gravity: self.world.gravity, normal }
+    }
+
+    /// Set the rider's legs and hand for the next step (0018).
+    pub fn rider_apply(&mut self, t: &edge_core::rider::LegTargets, hand: Vec3) {
+        use edge_core::rider::{Hand, RiderLegs};
+        let (legs, hid) = self.rider.expect("a rider");
+        for (k, leg) in self.world.system_mut::<RiderLegs>(legs).legs.iter_mut().enumerate() {
+            leg.target_hip = t.hip[k];
+            leg.target_rot = t.rot[k];
+            leg.preload = t.preload[k];
+            leg.p.k[2] = t.kz;
+            leg.p.c[2] = t.cz;
+        }
+        self.world.system_mut::<Hand>(hid).torque = hand;
+    }
+
     /// The world with the skis placed `offsets` (m) across, edged and
     /// lowered onto flat snow; and the rotation of the edge.
     fn place_skis(spec: &CornerSpec, offsets: &[f64]) -> (World, Vec<(SkiModel, ColumnContact)>, Mat3) {
@@ -329,7 +424,7 @@ impl Corner {
         let contact = world.add_system(Box::new(contact));
         let second = skis.next().map(|(s, c)| (s, world.add_system(Box::new(c))));
         let drive = world.add_system(Box::new(Drive { body: driven, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, c_n: 0.0, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
-        Self { world, ski, contact, carriage: driven, drive, second, boots, legs }
+        Self { world, ski, contact, carriage: driven, drive, second, boots, legs, rider: None }
     }
 
     pub fn contact(&self) -> &dyn ContactView {
