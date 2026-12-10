@@ -8,7 +8,7 @@ Edge is a ski game built on real ski–snow physics. Read `docs/HANDOFF.md` firs
 - **Native/WASM identity:** `wasm/identity.sh 1000`. It needs `rustup target add wasm32-unknown-unknown` and `node`. The recorded digest is in `bench/reference.sh`.
 - **Reference tier, after a physics change:** `bench/reference.sh target/<dir>`. It takes ~10 min; run it in the background and compare its report by eye.
 - **After a physics change, in the same commit:** run `bench/golden.sh bless`, and update the identity digest in `bench/reference.sh`.
-- **Cost:** `bench/perf.sh` (41 scenarios). For the desktop estimate, `POOLSTAT=1 PAIR=0.25 bench/perf.sh > run.txt; python3 bench/tools/desktop_rt.py run.txt`.
+- **Cost:** `bench/perf.sh` (43 scenarios). For the desktop estimate, `POOLSTAT=1 PAIR=0.25 bench/perf.sh > run.txt; python3 bench/tools/desktop_rt.py run.txt`.
 - **One timing run at a time.** The VM has 4 cores and 15 GB. Don't build while timing. Set `EDGE_THREADS=1` per job when running several jobs at once.
 - `cargo clippy --workspace --all-targets` should be clean. It enforces deterministic math: use `edge_core::math::det` (libm), never `f64::sin` and friends.
 

@@ -1,4 +1,4 @@
-# Handoff: state at 2026-12-09
+# Handoff: state at 2026-12-10
 
 Edge is a ski game built on real ski–snow physics ([README](../README.md): the vision and the rules). The physics core runs on test benches; there is no game yet. The next step is a dev-playable prototype: [decision 0013](decisions/0013-playable-prototype.md).
 
@@ -14,6 +14,7 @@ This file is the current state only. History lives in the decision records ([ind
 ## Archive points
 - Branch `claude/archive-2026-12-09-before-cleanup` (commit d07e816): the last state with the station contact (`core/src/ski/contact.rs` in full), the grid-edge memory (`core/src/snow/memory.rs`, decision 0009), its tests (`core/tests/contact.rs`) and the station-only examples (`machining`, `lateral_shear`, `contactcmp`, `jaccheck`, `touchdown`, `settle`). Results quoted in decisions 0002, 0003, 0007 and 0009 were run on that code.
 - `claude/funny-planck-msb690` and `claude/youthful-mayer-q9rsw9` are fully contained in `main`. `claude/confident-carson-fyu2wi` is an abandoned line: never merge it.
+- `claude/bold-faraday-88cxv9` and `claude/functional-game`: the playable prototype (0013), built in another session as an iPhone browser game. It departs from main on purpose (an upright assist, coarse fidelity, early Newton acceptance); its `docs/functional-branch.md` lists each departure. Don't merge it into main. Its snow and ski lessons moved to main in [0014](decisions/0014-curved-terrain-and-airtime.md).
 - Day-to-day work is on `claude/column-contact`, pushed to `main` as well.
 
 ## Repository map
@@ -25,7 +26,7 @@ core/      the physics library (deterministic Rust, no platform dependencies)
   src/ski/            ski design → profile → flexible rod model; columns.rs is the contact; contact.rs its shared pieces
   src/snow/mod.rs     Snowpack (the column law, presets, cell and step rules), Snow (terrain + pack + columns)
   src/snow/columns.rs the snow's columns (plastic depth per cell, tiles, swept patches)
-  src/snow/crust.rs   crust plate (0011); flow.rs flowing layer (0004); terrain.rs plane + sine waves
+  src/snow/crust.rs   crust plate (0011); flow.rs flowing layer (0004); terrain.rs plane + sine waves, or a height field (B-spline)
   src/pool.rs, stats.rs   worker pool (bit-identical at any thread count); per-phase timing
   tests/              columns (contact), integrator, ski_model, flow
 bench/     benches and checks (native)
@@ -38,10 +39,11 @@ docs/      this file, decisions, constants, provenance, references, validation
 ```
 
 ## What is built and verified
-- **Solver (0001).** Implicit BDF2 on rigid bodies, Newton to 10⁻⁷ with a line search on the incremental potential, Levenberg–Marquardt when the direction is not a descent, chord iterations gated on the contact's frozen lists, forward-mode AD Jacobians, block-sparse LU. `World::step_retry` halves failed steps; `World::max_stray` splits a step whose pose strays from its guess; `World::set_h` changes the step and restarts BDF2 at first order.
+- **Solver (0001).** Implicit BDF2 on rigid bodies, Newton to 10⁻⁷ with a line search on the incremental potential, Levenberg–Marquardt when the direction is not a descent, a trust region on each trial (5 cm, 0.3 rad: 0014), chord iterations gated on the contact's frozen lists, forward-mode AD Jacobians, block-sparse LU. `World::step_retry` halves failed steps; `World::max_stray` splits a step whose pose strays from its guess; `World::set_h` changes the step and restarts BDF2 at first order.
 - **Determinism.** libm math only (enforced by clippy), terms summed in a fixed order: native and WebAssembly are bit-identical (`wasm/identity.sh 1000`: 8a726eca6f0d4f83), and results do not depend on the thread count (`bench/golden.sh threads`).
 - **Ski.** Defined only by construction (outline, thickness, laminate, camber, mount, edge bevel and radius); a flexible rod that bends both ways and twists; Mössner's GS and carver skis for the benches.
-- **Contact (0010).** The ski's underside as rings of section vertices ruled into triangles; the snow as sub-mm columns, each with its own plastic depth; force and Jacobian exact derivatives of the column work. Step sweep along the silhouette; frozen per-element lists within a step. Crushing friction μ_c (Tada) and bristle friction (true static friction).
+- **Contact (0010).** The ski's underside as rings of section vertices ruled into triangles; the snow as sub-mm columns, each with its own plastic depth; force and Jacobian exact derivatives of the column work. Step sweep along the silhouette, over the snow between the step's start and end poses (0014); frozen per-element lists within a step. Crushing friction μ_c (Tada) and bristle friction (true static friction). On curved terrain the wetted region is bounded from the terrain's curvature (0014), so a ski in the air reads nothing.
+- **Terrain.** A plane with sine waves, or a height field (`Terrain::Field`, a C² bicubic B-spline with a curvature bound, 0014).
 - **Snow law (0002, 0006).** Crush front: elastic k_e to the onset σ_b, then σ_b plus hardening. Presets: Mössner linear snows by H_V (`soft_piste`, `groomed`, `hard_piste`, `glacier`; Stuben is `mossner(…, 0.67 N/mm³)`) and Federolf's soft, average and hard pistes (crush front). Per snow: `Snowpack::column_cell` (1/16 of the 1 MPa depth, 0.5–2 mm) and `Snowpack::step_limit` (1.25 ms·√(L/0.1 mm), at most 2 ms; L from the snow, edge radius and edge angle).
 - **Crust (0011).** A plate on the column law; holds then cracks across sourced ranges, gated with the real ski on the bench. Not coupled to the moving contact.
 - **Flowing snow (0004).** A depth-averaged flowing layer, verified (exact Coulomb acceleration, static rest, dam break). Not coupled.
@@ -66,18 +68,23 @@ docs/      this file, decisions, constants, provenance, references, validation
 
 ## Cost
 - **Budget (decided 2026-12-09):** the ski physics is openly the game's main CPU cost. Target machine: a ~$3k desktop, 16 cores, single-thread speed ≈ 1.7× this VM.
-- **Now, two skis, no skier** (`POOLSTAT=1 PAIR=0.25 bench/perf.sh`, then `bench/tools/desktop_rt.py`): over 41 scenarios (0–45 m/s, 15–65°, eight snows, slopes, headings, waves, skids, holds), the desktop estimate is 0.59–0.60 of real time on average, worst 1.14–1.19; 5–6 scenarios above real time: the 30 and 45 m/s parallel skids on Stuben, the wave landings, and ice near the margin.
+- **Now, two skis, no skier** (`POOLSTAT=1 PAIR=0.25 bench/perf.sh`, then `bench/tools/desktop_rt.py`), over 43 scenarios (0–45 m/s, 15–65°, eight snows, slopes, headings, waves, rollers, skids, holds), 2026-12-10:
+  - the desktop estimate is 0.57–0.67 of real time on average;
+  - the worst is 2.44–2.93, the 45 m/s parallel skid on Stuben (2.1 at 30 m/s);
+  - 4–7 scenarios are above real time: fast skids, the wave landings, ice.
+  - The worst rose from 1.14–1.19 (41 scenarios, 2026-12-09) when the sweep began recording a skid's whole trail (0014). The second ski in a skid runs through the first's trail.
 - What a step costs and where it goes: 0010 (the cost entries) and `POOLSTAT=1`.
 
 ## Open, ranked by what the game needs
 1. **Live control is untested.** Every result is steady state: a fixed edge angle, settled. Untested: edge changes through flat (the 0–15° blend), linked turns, unweighting, landings. Spin-outs at low edge angles under push have been seen. The step limit depends on the edge angle, so at play it must follow the current angle (0013).
 2. **No skier.** The carriage is rigid and holds the roll exactly; legs supply compliance, damping and the balance limit. The wave landings are the costliest frames partly because of it. The carriage's ≈ 25 Hz vertical mode on hard snow has no physical damping (Theile's delayed reload is not modelled).
 3. **One snow per world.** `Snow` holds one `Snowpack` and one column grid with one cell size. Snow that varies over the terrain needs a spatial snow state (0006) and grids of different cells meeting. Structural, not tuning.
-4. **Terrain.** A plane plus sine waves (`Terrain`). Real terrain needs a height field. Columns are vertical: on a slope of angle α the snow is 1/cos α stiffer normal to its surface than on the flat (+10 % at 25°, +41 % at 45°), untested against data.
+4. **Columns are vertical; real terrain is steep.** The height field exists (0014), and so do the prototype's 26–44° pitches. The snow's response should not depend on which way is down. Against columns along the surface normal, vertical columns overweight a face's work by 1/cos α when the face is parallel to the surface (+15 % at 30°), and by (1 + tan α tan θ)/cos α for a ski edged θ into the hill on a traverse (×1.82 at α 30°, θ 45°). Dividing the law by n_z fixes only the parallel face. The fix is rasterizing along the local normal (0014 Open 1). The benches tilt gravity on flat snow, which is exact.
 5. **The grip cap and the reload law** (0003 b, 0010): Theile's rate-dependent reload, the virgin curve indexed by plastic sinkage; k_e = 10·H_V on the Mössner presets is unsourced.
 6. **Powder and deep snow** (0005): the inertia of displaced snow, the plow pile, snow above the ski. Today powder is soft columns with no flotation dynamics.
 7. **The sledge gate (0007)** was run on the station contact. Its bench now runs the column contact (a smoke run settles and steps at 3.7 ms per 1 ms step, 100× faster than before); the gate has not been re-run.
-8. **Smaller items:** lateral-force aliasing at section creases (0010 Open); the γ effect on steep faces (0003 d); μ_c's dependence on snow state; elastic-branch damping (Mellor tan δ); the crust coupled to the moving contact (0011); unsourced constants (μ_s, z_ref, rig constants, ski torsion and loss factors); the rig's energy total omits the bristle's stored energy; `World::solve_static` has no friction.
+8. **Landings and fast skids at fine cells** (0014 Open 2–6): a flat landing touches the whole base (10⁵ columns or more at sub-mm cells). Fast skids pay for their swept trail (2–2.7× since 0014). The end pose can stray past the 2 mm sweep margin at a landing. Height-field lookups run per column.
+9. **Smaller items:** lateral-force aliasing at section creases (0010 Open); the γ effect on steep faces (0003 d); μ_c's dependence on snow state; elastic-branch damping (Mellor tan δ); the crust coupled to the moving contact (0011); unsourced constants (μ_s, z_ref, rig constants, ski torsion and loss factors); the rig's energy total omits the bristle's stored energy; `World::solve_static` has no friction.
 
 ## Next
 Decision [0013](decisions/0013-playable-prototype.md): a dev-playable prototype with a simple skier (balance and strength), body controls with a moderate rider assist, simple graphics, and a recorder for every stretch where the physics falls behind real time.
@@ -85,7 +92,7 @@ Decision [0013](decisions/0013-playable-prototype.md): a dev-playable prototype 
 ## Diagnostics (bench/examples)
 | Example | What it does |
 |---|---|
-| `perfsuite` (`bench/perf.sh`) | 41 cost and behaviour scenarios; env options in its header (`PAIR`, `POOLSTAT`, `STATIONLOG`, `PREDLOG`, `FREE`, `DEMAND`, `SNOW`, `HV`, `CELL`, `H`, …) |
+| `perfsuite` (`bench/perf.sh`) | 43 cost and behaviour scenarios, among them waves and two rollers (airs off a height-field ridge); env options in its header (`PAIR`, `POOLSTAT`, `STATIONLOG`, `PREDLOG`, `STEPTRACE`, `FREE`, `DEMAND`, `SNOW`, `HV`, `CELL`, `H`, …) |
 | `cornering gs\|ca` | the cornering carriage; carve, skid (`DRIVE=path SLIP=β`), hold (`V=0 F=…`); env in its header |
 | `golden` (`bench/golden.sh`) | the quick tier's digests |
 | `coljac` | each contact term's Jacobian against central differences |

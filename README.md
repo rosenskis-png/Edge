@@ -2,7 +2,7 @@
 
 A big-mountain freeride ski game built on real ski–snow physics: a body standing on two flexible skis, on snow that behaves like a layered material. It is not a vehicle driving down a road.
 
-**Status (2026-12-09):** Milestone 1 is mostly passed on the bench (below). The physics core (flexible ski, column snow contact with plastic memory, implicit solver) runs on test rigs with no skier; there is no game yet. Next is a dev-playable prototype with a simple skier ([decision 0013](docs/decisions/0013-playable-prototype.md)). For the current state, see [docs/HANDOFF.md](docs/HANDOFF.md). This document is the vision and the rules everything gets measured against.
+**Status (2026-12-10):** Milestone 1 is mostly passed on the bench (below). The physics core (flexible ski, column snow contact with plastic memory, implicit solver) runs on test rigs with no skier; there is no game yet. A playable prototype exists on a separate branch, with departures for speed ([decision 0013](docs/decisions/0013-playable-prototype.md)); its snow and ski lessons are on main ([0014](docs/decisions/0014-curved-terrain-and-airtime.md)). For the current state, see [docs/HANDOFF.md](docs/HANDOFF.md). This document is the vision and the rules everything gets measured against.
 
 ---
 
@@ -239,7 +239,7 @@ A carriage loads one ski through a binding. It is explicitly a test fixture, lik
 - **Open:**
   - sideways failure S_f: the prescribed-motion shear bench ran on the station contact, now removed;
   - groove riding (shown indirectly);
-  - layered, uneven snow (one snow per world; waves only);
+  - layered, uneven snow (one snow per world; terrain is waves or a height field, 0014);
   - the viewer on a phone.
 
 Details: [HANDOFF](docs/HANDOFF.md), decisions [0008](docs/decisions/0008-carving-gates.md) and [0010](docs/decisions/0010-column-contact.md).

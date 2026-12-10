@@ -2,7 +2,7 @@
 
 One file per decision: context, the choice, the evidence, what stays open. Records are history: when a later decision replaces part of one, the older record keeps its text and gains a **Standing** line under its status. Results quoted in a record were measured on the code of its date; bench names in older records may refer to examples since removed (the archive branch in [../HANDOFF.md](../HANDOFF.md) has them).
 
-| # | Decision | Standing (2026-12-09) |
+| # | Decision | Standing (2026-12-10) |
 |---|---|---|
 | [0001](0001-solver.md) | Implicit BDF2 on rigid bodies, converged Newton with line search, AD Jacobians, block-sparse LU | in force |
 | [0002](0002-snow-contact.md) | Snow contact: vertical columns with memory, energy-gradient forces, bristle friction | law in force via 0010; its station contact removed |
@@ -16,4 +16,5 @@ One file per decision: context, the choice, the evidence, what stays open. Recor
 | [0010](0010-column-contact.md) | Contact summed over the snow's own columns; cell and step per snow | in force: the contact |
 | [0011](0011-crust-plate.md) | Breakable crust as a plate on the snow below | built and gated on the bench; not coupled to the moving ski |
 | [0012](0012-floating-origin.md) | Floating origin | built; off by default, the game turns it on |
-| [0013](0013-playable-prototype.md) | The dev-playable prototype (vertical slice) | planned, next |
+| [0013](0013-playable-prototype.md) | The dev-playable prototype (vertical slice) | built in another session on `claude/functional-game`, with departures for speed; its snow and ski lessons moved to main in 0014 |
+| [0014](0014-curved-terrain-and-airtime.md) | Curved terrain and airtime: height field, wet points from the curvature bound, the sweep over start and end, Newton trust region | in force |

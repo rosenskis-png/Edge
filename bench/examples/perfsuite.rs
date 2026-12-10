@@ -12,7 +12,10 @@
 //! as it turns. Uneven snow: a 4 m wave of `wave` mm amplitude across the
 //! launch heading and a 2.3 m one of 0.3·`wave` at 40°. The carriage has no
 //! legs to absorb them, so at speed the ski leaves the snow and lands: a
-//! stress case for contact loss, not a skiing one.
+//! stress case for contact loss, not a skiing one. A roller: a smooth ridge
+//! of `roller` mm across the launch heading, 4 m ahead, a height field
+//! (`Terrain::Field`) whose crest is convex enough that the ski flies off
+//! it and lands on its far side: an air off curved terrain.
 //!
 //! Usage: perfsuite [filter…] (scenarios whose name contains any filter;
 //! `=name` matches the whole name).
@@ -31,7 +34,8 @@
 //! (`edge_core::stats`). STATIONLOG=1 prints per-station means (load,
 //! sideways and vertical force); PREDLOG=1 how far each accepted step lay
 //! from the solver's guess (`StepStats::guess_dev`). LOADTRACE=1 prints the summed load of every
-//! sampled step (second half) to stderr.
+//! sampled step (second half) to stderr; STEPTRACE=1 the carriage's x, y,
+//! z, v_z and ω_z after every step, to stderr (to find where two builds part).
 use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Vec3, det};
@@ -65,6 +69,7 @@ struct Sc {
     slope: f64,
     fall: f64,
     wave: f64,
+    roller: f64,
     load: f64,
 }
 
@@ -86,8 +91,28 @@ fn snowpack(k: &str) -> Snowpack {
     }
 }
 
+/// A ridge `a` (m) high across +x, its crest 4 m ahead of the origin:
+/// a(1 − u²)³ with u = (x − 4)/w, w = 2.5 m for a ≤ 0.2 m and 3 m above
+/// (crest curvature 6a/w²: 0.14/m at 0.15 m, 0.27/m at 0.4 m; the ski
+/// leaves the snow where v²κ > g). Control heights every 0.25 m over
+/// x −10…30 m, y −20…20 m.
+fn roller(a: f64) -> Terrain {
+    use edge_core::snow::HeightField;
+    let (d, x0, y0) = (0.25, -10.0, -20.0);
+    let (nx, ny) = (161, 161);
+    let w = if a <= 0.2 { 2.5 } else { 3.0 };
+    let z: Vec<f64> = (0..nx * ny)
+        .map(|k| {
+            let u = (x0 + (k % nx) as f64 * d - 4.0) / w;
+            let b = (1.0 - u * u).max(0.0);
+            a * b * b * b
+        })
+        .collect();
+    Terrain::field(Vec3::new(x0, y0, 0.0), std::sync::Arc::new(HeightField::new(nx, ny, d, z)))
+}
+
 fn scenarios() -> Vec<Sc> {
-    let base = Sc { name: String::new(), snow: "stuben", v: 15.0, edge: 35.0, mode: Mode::Carve(0.5), slope: 0.0, fall: 0.0, wave: 0.0, load: 43.0 };
+    let base = Sc { name: String::new(), snow: "stuben", v: 15.0, edge: 35.0, mode: Mode::Carve(0.5), slope: 0.0, fall: 0.0, wave: 0.0, roller: 0.0, load: 43.0 };
     let mut out = Vec::new();
     let mut add = |name: String, s: Sc| out.push(Sc { name, ..s });
     for v in [5.0, 10.0, 15.0, 20.0, 30.0, 45.0] {
@@ -108,6 +133,9 @@ fn scenarios() -> Vec<Sc> {
     }
     for (v, wave) in [(15.0, 5.0), (30.0, 5.0), (15.0, 15.0)] {
         add(format!("wave{wave} carve v{v} e35 stuben"), Sc { v, wave, ..base.clone() });
+    }
+    for (v, roller) in [(15.0, 150.0), (20.0, 400.0)] {
+        add(format!("roller{roller} carve v{v} e35 stuben"), Sc { v, roller, ..base.clone() });
     }
     for slip in [5.0, 20.0, 45.0, 80.0] {
         add(format!("skid v10 slip{slip} e35 stuben"), Sc { v: 10.0, mode: Mode::Skid(-slip), ..base.clone() });
@@ -195,6 +223,9 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             b.x.z += 1.5 * a;
         }
     }
+    if sc.roller > 0.0 {
+        c.world.snow.terrain = roller(sc.roller * 1e-3);
+    }
     // A lateral offset (µm) of the whole rig against the column grid: at
     // launch the ski lies along the grid's rows, so this probes how its
     // edge line meets the cells.
@@ -206,7 +237,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     // The whole rig moved (m) from the world origin, on flat terrain: the
     // results should not depend on where the skier is, nor the cost.
     if let Some(o) = env("ORIGIN") {
-        assert!(sc.wave == 0.0, "ORIGIN on flat terrain only");
+        assert!(sc.wave == 0.0 && sc.roller == 0.0, "ORIGIN on flat terrain only");
         for b in c.world.bodies.iter_mut() {
             b.x.x += o;
             b.x.y += o;
@@ -320,6 +351,10 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             }
         }
         let dt = t0.elapsed().as_secs_f64();
+        if std::env::var("STEPTRACE").is_ok() {
+            let b = &c.world.bodies[c.carriage];
+            eprintln!("{i} {:e} {:e} {:e} {:e} {:e}", b.x.x, b.x.y, b.x.z, b.v.z, b.w.z);
+        }
         out.wall += dt;
         frame_wall += dt;
         frame_n += 1;

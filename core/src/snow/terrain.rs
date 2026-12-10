@@ -1,7 +1,132 @@
 //! The undisturbed snow surface z₀(x, y). Static geometry: the only thing
 //! that changes it is the snow memory.
 
+use std::sync::Arc;
+
 use crate::math::{Real, Vec3, det};
+
+/// Heights on a regular grid, read as a uniform bicubic B-spline: the
+/// surface is C² (curvature continuous, so the contact sees no force jumps
+/// from the terrain's shape) and passes near, not through, the control
+/// heights. A generated mountain, not measured data (decision 0013).
+#[derive(Clone, PartialEq)]
+pub struct HeightField {
+    /// Control points along x and along y.
+    pub nx: usize,
+    pub ny: usize,
+    /// Grid spacing (m).
+    pub spacing: f64,
+    /// Control heights (m), row-major: `z[j * nx + i]` at
+    /// (i·spacing, j·spacing) from the field's origin.
+    pub z: Vec<f64>,
+    curvature: f64,
+}
+
+impl core::fmt::Debug for HeightField {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "HeightField {}×{} at {} m", self.nx, self.ny, self.spacing)
+    }
+}
+
+/// Uniform cubic B-spline basis at t ∈ [0, 1]: values, first and second
+/// derivatives.
+fn basis<T: Real>(t: T) -> [T; 4] {
+    let s = T::cst(1.0) - t;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let k = 1.0 / 6.0;
+    [s * s * s * k, (t3 * 3.0 - t2 * 6.0 + 4.0) * k, (t3 * -3.0 + t2 * 3.0 + t * 3.0 + 1.0) * k, t3 * k]
+}
+fn basis_d<T: Real>(t: T) -> [T; 4] {
+    let s = T::cst(1.0) - t;
+    let t2 = t * t;
+    [-(s * s) * 0.5, (t2 * 3.0 - t * 4.0) * 0.5, (t2 * -3.0 + t * 2.0 + 1.0) * 0.5, t2 * 0.5]
+}
+
+impl HeightField {
+    /// A field over `nx`×`ny` control heights `z` (row-major, x fastest)
+    /// at `spacing` (m). At least 4 points each way.
+    pub fn new(nx: usize, ny: usize, spacing: f64, z: Vec<f64>) -> Self {
+        assert!(nx >= 4 && ny >= 4 && z.len() == nx * ny && spacing > 0.0);
+        // |z_uu| along any direction ≤ max(|z_xx|, |z_yy|) + |z_xy|; each
+        // is a convex combination of the control points' second (mixed)
+        // differences over spacing².
+        let at = |i: usize, j: usize| z[j * nx + i];
+        let (mut a, mut b) = (0.0_f64, 0.0_f64);
+        for j in 0..ny {
+            for i in 0..nx {
+                if i > 0 && i + 1 < nx {
+                    a = a.max((at(i - 1, j) - 2.0 * at(i, j) + at(i + 1, j)).abs());
+                }
+                if j > 0 && j + 1 < ny {
+                    a = a.max((at(i, j - 1) - 2.0 * at(i, j) + at(i, j + 1)).abs());
+                }
+                if i + 1 < nx && j + 1 < ny {
+                    b = b.max((at(i + 1, j + 1) - at(i + 1, j) - at(i, j + 1) + at(i, j)).abs());
+                }
+            }
+        }
+        let curvature = (a + b) / (spacing * spacing);
+        Self { nx, ny, spacing, z, curvature }
+    }
+    /// The span (m) the surface covers along x and y from the field's
+    /// origin: the B-spline is defined one spacing in from each edge.
+    /// Outside it the surface continues flat from the nearest edge point.
+    pub fn extent(&self) -> ([f64; 2], [f64; 2]) {
+        let d = self.spacing;
+        ([d, (self.nx - 2) as f64 * d], [d, (self.ny - 2) as f64 * d])
+    }
+    /// Cell and local coordinate along one axis (u in control spacings),
+    /// and whether u lies inside the span.
+    fn cell<T: Real>(u: T, n: usize) -> (usize, T, bool) {
+        let hi = (n - 3) as f64;
+        let uv = u.val().clamp(1.0, hi + 1.0);
+        // uv ≥ 1: truncation is the floor, without libm's software floor.
+        let i = (uv as usize).min(n - 3);
+        if uv != u.val() {
+            // Outside: flat from the edge (the coordinate's derivative
+            // dropped, so the height stops depending on it).
+            return (i, T::cst(uv - i as f64), false);
+        }
+        (i, u - i as f64, true)
+    }
+    /// Height at (x, y) in the field's own coordinates.
+    pub fn height<T: Real>(&self, x: T, y: T) -> T {
+        let inv = 1.0 / self.spacing;
+        let (i, tx, _) = Self::cell(x * inv, self.nx);
+        let (j, ty, _) = Self::cell(y * inv, self.ny);
+        let (bx, by) = (basis(tx), basis(ty));
+        let mut z = T::zero();
+        for (b, wy) in by.iter().enumerate() {
+            let row = (j - 1 + b) * self.nx + i - 1;
+            let p = &self.z[row..row + 4];
+            let r = bx[0] * p[0] + bx[1] * p[1] + bx[2] * p[2] + bx[3] * p[3];
+            z += r * *wy;
+        }
+        z
+    }
+    /// Gradient (∂z/∂x, ∂z/∂y) at (x, y) in the field's own coordinates.
+    pub fn gradient<T: Real>(&self, x: T, y: T) -> (T, T) {
+        let inv = 1.0 / self.spacing;
+        let (i, tx, in_x) = Self::cell(x * inv, self.nx);
+        let (j, ty, in_y) = Self::cell(y * inv, self.ny);
+        let (bx, by, dx, dy) = (basis(tx), basis(ty), basis_d(tx), basis_d(ty));
+        let (mut gx, mut gy) = (T::zero(), T::zero());
+        for b in 0..4 {
+            let row = (j - 1 + b) * self.nx + i - 1;
+            let p = &self.z[row..row + 4];
+            let r = bx[0] * p[0] + bx[1] * p[1] + bx[2] * p[2] + bx[3] * p[3];
+            let rd = dx[0] * p[0] + dx[1] * p[1] + dx[2] * p[2] + dx[3] * p[3];
+            gx += rd * by[b];
+            gy += r * dy[b];
+        }
+        (if in_x { gx * inv } else { T::zero() }, if in_y { gy * inv } else { T::zero() })
+    }
+    /// Bound on |∂²z/∂u²| along any horizontal direction (1/m).
+    pub fn curvature_bound(&self) -> f64 {
+        self.curvature
+    }
+}
 
 /// One sinusoidal undulation added to a plane: amplitude · sin(k·(x,y) + phase).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,6 +147,9 @@ pub enum Terrain {
     /// is tan(slope), kept so the hot paths need not recompute it: build
     /// with [`Terrain::slope`].
     Slope { origin: Vec3, slope: f64, grade: f64, waves: Vec<Wave> },
+    /// A [`HeightField`] whose own origin lies at `origin` (its heights
+    /// raised by `origin.z`). Shared, so cloning the snow stays cheap.
+    Field { origin: Vec3, field: Arc<HeightField> },
 }
 
 impl Terrain {
@@ -31,15 +159,28 @@ impl Terrain {
     pub fn slope(origin: Vec3, slope: f64, waves: Vec<Wave>) -> Self {
         Terrain::Slope { origin, slope, grade: det::tan(slope), waves }
     }
+    /// A height field placed with its own origin at `origin`.
+    pub fn field(origin: Vec3, field: Arc<HeightField>) -> Self {
+        Terrain::Field { origin, field }
+    }
     /// The same surface in coordinates moved by −`d` (the world's origin
     /// moved to `d`).
     pub fn shift(&mut self, d: Vec3) {
-        if let Terrain::Slope { origin, waves, .. } = self {
-            *origin -= d;
-            for w in waves.iter_mut() {
-                w.phase = (w.phase + w.kx * d.x + w.ky * d.y).rem_euclid(core::f64::consts::TAU);
+        match self {
+            Terrain::Slope { origin, waves, .. } => {
+                *origin -= d;
+                for w in waves.iter_mut() {
+                    w.phase = (w.phase + w.kx * d.x + w.ky * d.y).rem_euclid(core::f64::consts::TAU);
+                }
             }
+            Terrain::Field { origin, .. } => *origin -= d,
+            Terrain::None => {}
         }
+    }
+    /// Whether the surface is a plane (the contact then finds the wetted
+    /// part of each face exactly).
+    pub fn is_affine(&self) -> bool {
+        matches!(self, Terrain::Slope { waves, .. } if waves.is_empty())
     }
     pub fn is_none(&self) -> bool {
         matches!(self, Terrain::None)
@@ -55,6 +196,7 @@ impl Terrain {
                 }
                 z
             }
+            Terrain::Field { origin, field } => field.height(x - origin.x, y - origin.y) + origin.z,
         }
     }
     /// Surface gradient (∂z₀/∂x, ∂z₀/∂y) at (x, y).
@@ -71,6 +213,7 @@ impl Terrain {
                 }
                 (gx, gy)
             }
+            Terrain::Field { origin, field } => field.gradient(x - origin.x, y - origin.y),
         }
     }
     /// Bound on |∂²z₀/∂u²| along any horizontal direction u: a straight
@@ -80,6 +223,7 @@ impl Terrain {
         match self {
             Terrain::None => 0.0,
             Terrain::Slope { waves, .. } => waves.iter().map(|w| w.amplitude.abs() * (w.kx * w.kx + w.ky * w.ky)).sum(),
+            Terrain::Field { field, .. } => field.curvature_bound(),
         }
     }
     /// Upward unit normal at (x, y).
@@ -96,6 +240,64 @@ impl Terrain {
                 }
                 Vec3::new(-gx, -gy, 1.0).normalized()
             }
+            Terrain::Field { .. } => {
+                let (gx, gy) = self.gradient(x, y);
+                Vec3::new(-gx, -gy, 1.0).normalized()
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Dual;
+
+    fn bumpy() -> HeightField {
+        let (nx, ny, d) = (12, 9, 1.5);
+        let z = (0..nx * ny).map(|k| {
+            let (i, j) = ((k % nx) as f64, (k / nx) as f64);
+            0.3 * i - 0.1 * j + 0.2 * det::sin(1.3 * i + 0.7 * j)
+        });
+        HeightField::new(nx, ny, d, z.collect())
+    }
+
+    /// A B-spline reproduces a plane exactly, inside its span.
+    #[test]
+    fn field_reproduces_a_plane() {
+        let (nx, ny, d) = (10, 8, 2.0);
+        let z = (0..nx * ny).map(|k| 1.0 + 0.25 * (k % nx) as f64 * d - 0.5 * (k / nx) as f64 * d).collect();
+        let t = Terrain::field(Vec3::new(3.0, -1.0, 0.5), Arc::new(HeightField::new(nx, ny, d, z)));
+        for &(x, y) in &[(6.0, 2.0), (9.3, 5.7), (17.9, 10.1)] {
+            let want = 1.5 + 0.25 * (x - 3.0) - 0.5 * (y + 1.0);
+            assert!((t.height(x, y) - want).abs() < 1e-12, "{x} {y}");
+            let (gx, gy) = t.gradient(x, y);
+            assert!((gx - 0.25).abs() < 1e-12 && (gy + 0.5).abs() < 1e-12);
+        }
+        assert!(t.curvature_bound() < 1e-12);
+    }
+
+    /// Gradient and dual derivatives against central differences; the
+    /// curvature bound holds at sampled points.
+    #[test]
+    fn field_derivatives() {
+        let t = Terrain::field(Vec3::ZERO, Arc::new(bumpy()));
+        let e = 1e-6;
+        for k in 0..40 {
+            let (x, y) = (2.0 + 0.3 * k as f64, 2.0 + 0.2 * k as f64);
+            let fx = (t.height(x + e, y) - t.height(x - e, y)) / (2.0 * e);
+            let fy = (t.height(x, y + e) - t.height(x, y - e)) / (2.0 * e);
+            let (gx, gy) = t.gradient(x, y);
+            assert!((fx - gx).abs() < 1e-6 && (fy - gy).abs() < 1e-6, "{k}: {fx} {gx} {fy} {gy}");
+            let h = t.height(Dual::<2>::var(x, 0), Dual::<2>::var(y, 1));
+            assert!((h.d[0] - gx).abs() < 1e-12 && (h.d[1] - gy).abs() < 1e-12);
+            let fxx = (t.height(x + 1e-3, y) - 2.0 * t.height(x, y) + t.height(x - 1e-3, y)) / 1e-6;
+            assert!(fxx.abs() <= t.curvature_bound());
+        }
+        // Outside the span the surface continues flat from the edge.
+        let (xs, _) = bumpy().extent();
+        let y = 5.0;
+        assert!((t.height(xs[1] + 3.0, y) - t.height(xs[1], y)).abs() < 1e-12);
+        assert_eq!(t.gradient(xs[1] + 3.0, y).0, 0.0);
     }
 }

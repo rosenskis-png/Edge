@@ -4,6 +4,8 @@
 
 **Standing (2026-12-09):** the only contact in the code; the station contact it replaced was removed on 2026-12-09.
 
+**Standing (2026-12-10):** the step sweep's candidate region is now the hull of the wet points at the start pose as well as at the guess. With the guess alone, fast skids lost the trail between steps, and touchdowns missed the start side. On curved terrain the wetted region comes from the terrain's curvature bound instead of every vertex. Results quoted below predate both. See [0014](0014-curved-terrain-and-airtime.md).
+
 ## Problem
 The station contact integrates the column work along the ski's faces against the plastic memory (0009). Three things kept it from the goal:
 - **Cost.** One ski at 35° on the cornering bench takes 60.6 ms per 2 ms step, about 30× slower than real time.

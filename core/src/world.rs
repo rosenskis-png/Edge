@@ -57,6 +57,9 @@ pub struct StepStats {
     /// Iterations where even that failed, so the line search fell back to
     /// backtracking on ‖G‖₂.
     pub non_descent: usize,
+    /// Iterations whose direction the trust region scaled down
+    /// (`NewtonSettings::max_move`).
+    pub clipped: usize,
     pub bdf2: bool,
     /// How far the accepted end-of-step pose lies from the solver's
     /// initial guess (m): the largest body displacement, rotations counted
@@ -97,6 +100,17 @@ pub struct NewtonSettings {
     /// identical iterations, retries and readings, so no stalled step ever
     /// recovered; the retry starts 30-odd iterations sooner.
     pub stall_iters: usize,
+    /// Trust region: the largest move (m) and turn (rad) of any body that
+    /// one Newton trial may make within the step; a longer direction is
+    /// scaled down whole before the line search. The converged step is the
+    /// same (the test is on the full correction); only a wild iterate is
+    /// tamed. Found on the functional branch (decision 0013, 2026-12-10):
+    /// at a landing one line-search trial posed a ski absurdly and swept
+    /// its elements across square metres of snow columns, over 1 GB in
+    /// one step. 5 cm is a 1 ms step's travel at 45 m/s, 0.3 rad (17°)
+    /// far more than a ski turns in a step.
+    pub max_move: f64,
+    pub max_turn: f64,
 }
 
 /// Ulps of position the velocity tolerance is floored at.
@@ -104,7 +118,7 @@ pub const ROUNDOFF_ULPS: f64 = 64.0;
 
 impl Default for NewtonSettings {
     fn default() -> Self {
-        Self { tol_velocity: 1e-12, tol_residual: 1e-12, max_iters: 40, chord: false, stall_iters: 3 }
+        Self { tol_velocity: 1e-12, tol_residual: 1e-12, max_iters: 40, chord: false, stall_iters: 3, max_move: 0.05, max_turn: 0.3 }
     }
 }
 
@@ -534,6 +548,22 @@ impl World {
                         stats.regularized += 1;
                         break;
                     }
+                }
+            }
+            // Trust region (`NewtonSettings::max_move`): the trial pose is
+            // the iterate's plus γh·d per body.
+            if settings.max_move.is_finite() || settings.max_turn.is_finite() {
+                let (mut lin, mut ang) = (0.0f64, 0.0f64);
+                for di in &d {
+                    lin = lin.max((di[0] * di[0] + di[1] * di[1] + di[2] * di[2]).sqrt());
+                    ang = ang.max((di[3] * di[3] + di[4] * di[4] + di[5] * di[5]).sqrt());
+                }
+                let k = (settings.max_move / (lin * gh)).min(settings.max_turn / (ang * gh));
+                if k < 1.0 {
+                    for x in d.iter_mut().flatten() {
+                        *x *= k;
+                    }
+                    stats.clipped += 1;
                 }
             }
             let tq = crate::stats::mark();

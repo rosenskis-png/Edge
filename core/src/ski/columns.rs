@@ -229,10 +229,20 @@ const RIBBON_EPS: f64 = 0.05;
 
 /// Plan points bounding where a pose's faces lie below the undisturbed
 /// surface, per element: the section vertices below it and the crossings
-/// of the mesh edges, around each ring and from ring to ring (on a curved
-/// terrain, every vertex). On a plane each face's wetted part is the hull
-/// of its own such points, so the faces' columns read in contact lie in
-/// the hull of these.
+/// of the mesh edges, around each ring and from ring to ring. On a plane
+/// each face's wetted part is the hull of its own such points, so the
+/// faces' columns read in contact lie in the hull of these.
+///
+/// On a curved terrain the depth g = z₀ − z_face over a face is not linear:
+/// with |∂²z₀/∂u²| ≤ κ (`Terrain::curvature_bound`) it exceeds its linear
+/// interpolation from the vertices by at most κR²/2, R the radius of the
+/// face's smallest enclosing circle in plan, and R ≤ L/√3 for the longest
+/// edge L (diagonals included). So the points are taken where the depth
+/// plus κL²/6 is ≥ 0: a face whose vertices all lie higher than that above
+/// the surface has no wet point, and a ski in the air has no region. (Until
+/// 2026-12-10 every vertex counted on a curved terrain, so a ski in the air
+/// read the columns under its whole footprint; found by the prototype on
+/// the functional branch, decision 0013.)
 fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f64; 2]> {
     let mut out = Vec::new();
     wet_points_into(vv, nv, terrain, &mut out);
@@ -242,13 +252,30 @@ fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f6
 /// [`wet_points`] into `out` (cleared first).
 fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: &mut Vec<[f64; 2]>) {
     out.clear();
-    let affine = matches!(terrain, crate::snow::Terrain::Slope { waves, .. } if waves.is_empty());
-    if !affine {
-        out.extend(vv.iter().map(|q| [q.x, q.y]));
-        return;
-    }
+    let slack = if terrain.is_affine() {
+        0.0
+    } else {
+        // Longest plan edge of any face: around a ring, ring to ring, and
+        // the quads' diagonals both ways.
+        let plan2 = |a: usize, b: usize| {
+            let (dx, dy) = (vv[b].x - vv[a].x, vv[b].y - vv[a].y);
+            dx * dx + dy * dy
+        };
+        let mut l2 = 0.0f64;
+        for r in 0..vv.len() / nv {
+            for k in 0..nv {
+                let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
+                l2 = l2.max(plan2(a, b));
+                if (r + 1) * nv < vv.len() {
+                    let (c, d) = ((r + 1) * nv + k, (r + 1) * nv + (k + 1) % nv);
+                    l2 = l2.max(plan2(a, c)).max(plan2(a, d)).max(plan2(b, c));
+                }
+            }
+        }
+        terrain.curvature_bound() * l2 / 6.0
+    };
     let mut dz = Buf::<f64>::take();
-    dz.extend(vv.iter().map(|q| terrain.height(q.x, q.y) - q.z));
+    dz.extend(vv.iter().map(|q| terrain.height(q.x, q.y) - q.z + slack));
     for r in 0..vv.len() / nv {
         for k in 0..nv {
             let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
@@ -939,11 +966,24 @@ impl ColumnContact {
             }
         }
         let vi = |r: usize, k: usize| r * nv + k;
-        // Where the element's faces lie below the surface at the guess:
-        // the columns its contact reads at the end of the step lie within
-        // `SWEEP_MARGIN` of it.
+        // Where the element's faces lie below the surface at the guess and
+        // at the start: the columns its faces sweep within the step lie
+        // within `SWEEP_MARGIN` of their hull. With the guess's alone, a
+        // skid lost the band its edge plowed between one step's end and the
+        // next (22 mm a step at 45 m/s, 30° slip: the golden skid's track
+        // was up to 1.4 mm too shallow over most of its columns), and a
+        // touchdown or lift-off missed the start's side. Found 2026-12-10
+        // on the wave scenarios, where the old every-vertex rule on curved
+        // terrain had covered it (0014).
         let (mut wet, mut shape) = (Buf::<[f64; 2]>::take(), Buf::<[f64; 2]>::take());
         wet_points_into(&vv, nv, &snow.terrain, &mut wet);
+        if el.rings.clone().all(|ri| self.start[ri].is_some()) {
+            let mut sv = Buf::<Vec3>::take();
+            sv.extend(el.rings.clone().flat_map(|ri| self.start[ri].as_deref().unwrap_or_default().iter().copied()));
+            let mut ws = Buf::<[f64; 2]>::take();
+            wet_points_into(&sv, nv, &snow.terrain, &mut ws);
+            wet.extend(ws.iter().copied());
+        }
         hull_into(&mut wet, &mut shape);
         let reach = SWEEP_MARGIN;
         let patches = &mut sw.patches;
@@ -1116,7 +1156,7 @@ impl ColumnContact {
         let nv = self.sections[first_ring].len();
         let vi = |r: usize, k: usize| r * nv + k;
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
-        let affine = matches!(&snow.terrain, crate::snow::Terrain::Slope { waves, .. } if waves.is_empty());
+        let affine = snow.terrain.is_affine();
         let slack = snow.terrain.curvature_bound();
         let half = 0.5 * self.settings.crease_filter * c;
         let mem = |x: f64, y: f64, z: f64| pack.plastic_after(z0(x, y) - z);
