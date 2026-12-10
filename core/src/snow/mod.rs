@@ -30,7 +30,7 @@ pub use column::{ColumnLaw, Layer};
 pub use columns::{COLUMN_CELL, Columns};
 pub use crust::{Beam, Crust, Plate, PlateSolve};
 pub use flow::{Edge, Edges, FlowLayer, StepReport};
-pub use terrain::{Terrain, Wave};
+pub use terrain::{HeightField, Terrain, Wave};
 
 use crate::math::{Real, det};
 

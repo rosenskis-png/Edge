@@ -1,0 +1,12 @@
+[package]
+name = "edge-rider"
+description = "The rider's nervous system: player commands and the body's senses in, leg targets out (decision 0013)."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+edge-core.workspace = true
+
+[lints]
+workspace = true

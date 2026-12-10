@@ -7,6 +7,7 @@
 
 pub use edge_bench::golden::identity_run;
 
+pub mod play;
 pub mod viewer;
 
 /// The Milestone 1 rig ([`identity_run`]): its digest. The same function
@@ -50,4 +51,68 @@ pub extern "C" fn edge_viewer_frame_len() -> u32 {
 
 thread_local! {
     static S_LEN: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+/// Prototype: new run (seed, snow index, ski 0 GS / 1 carver, launch
+/// speed m/s).
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_new(seed: u32, snow: u32, ski: u32, speed: f64) {
+    play::new_session(seed, snow, ski, speed);
+}
+
+/// Prototype: the player's commands (each −1…1), from the next step on.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_cmd(tip: f64, fore_aft: f64, flex: f64, rotary: f64) {
+    play::set_cmd(tip, fore_aft, flex, rotary);
+}
+
+/// Prototype: one step; 1 taken, 0 failed.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_step() -> i32 {
+    play::step()
+}
+
+/// Prototype: the last step's row (`play::ROW` f64s).
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_row() -> *const f64 {
+    play::row()
+}
+
+/// Prototype: fills the frame and returns its address (f64s); its length
+/// via `edge_play_len`.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_frame() -> *const f64 {
+    let (p, n) = play::frame();
+    S_LEN.with(|l| l.set(n as u32));
+    p
+}
+
+/// Prototype: the surface every `every` spacings (f32s); length via
+/// `edge_play_len`, dimensions via `edge_play_dims`.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_surface(every: u32) -> *const f32 {
+    let (p, n) = play::surface(every);
+    S_LEN.with(|l| l.set(n as u32));
+    p
+}
+
+/// Prototype: surface dimension `k` (0 nx, 1 ny, 2 spacing m) at `every`.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_dims(every: u32, k: u32) -> f64 {
+    play::surface_dims(every)[k.min(2) as usize]
+}
+
+/// Prototype: the trail's centre, widths and rollers (f64s); length via
+/// `edge_play_len`.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_lines() -> *const f64 {
+    let (p, n) = play::lines();
+    S_LEN.with(|l| l.set(n as u32));
+    p
+}
+
+/// Prototype: length of the array last returned.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_len() -> u32 {
+    S_LEN.with(|l| l.get())
 }

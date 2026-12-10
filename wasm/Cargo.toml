@@ -12,6 +12,9 @@ crate-type = ["cdylib", "rlib"]
 edge-core.workspace = true
 # The Milestone 1 rig (a test fixture the dev viewer also shows).
 edge-bench = { path = "../bench" }
+# The dev-playable prototype's session (decision 0013).
+edge-play = { path = "../play" }
+edge-rider = { path = "../rider" }
 
 [lints]
 workspace = true

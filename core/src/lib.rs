@@ -9,6 +9,7 @@ pub mod math;
 pub mod body;
 pub mod joint;
 pub mod ski;
+pub mod skier;
 pub mod snow;
 pub mod solver;
 pub mod system;

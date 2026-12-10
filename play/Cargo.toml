@@ -1,0 +1,15 @@
+[package]
+name = "edge-play"
+description = "The dev-playable prototype's session: terrain, skis, skier and rider stepped together, with per-step telemetry (decision 0013)."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+edge-core.workspace = true
+edge-rider = { path = "../rider" }
+# Ski designs, air drag and the binding's provisional constants.
+edge-bench = { path = "../bench" }
+
+[lints]
+workspace = true

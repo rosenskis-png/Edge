@@ -242,7 +242,7 @@ fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f6
 /// [`wet_points`] into `out` (cleared first).
 fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: &mut Vec<[f64; 2]>) {
     out.clear();
-    let affine = matches!(terrain, crate::snow::Terrain::Slope { waves, .. } if waves.is_empty());
+    let affine = terrain.is_affine();
     if !affine {
         out.extend(vv.iter().map(|q| [q.x, q.y]));
         return;
@@ -1116,7 +1116,7 @@ impl ColumnContact {
         let nv = self.sections[first_ring].len();
         let vi = |r: usize, k: usize| r * nv + k;
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
-        let affine = matches!(&snow.terrain, crate::snow::Terrain::Slope { waves, .. } if waves.is_empty());
+        let affine = snow.terrain.is_affine();
         let slack = snow.terrain.curvature_bound();
         let half = 0.5 * self.settings.crease_filter * c;
         let mem = |x: f64, y: f64, z: f64| pack.plastic_after(z0(x, y) - z);
