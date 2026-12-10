@@ -156,6 +156,10 @@ impl ForceSystem for RiderLegs {
     forward_terms!();
 }
 
+/// The longest leg the brain asks for (hip to ankle, m): short of the
+/// skeleton's stop.
+const LEG_MAX: f64 = 0.87;
+
 /// The rider's legs (game feel, 0018): stiff across and along the ski, a
 /// soft roll (the hips' place sets the edge), the femur's rotation in yaw.
 /// Along the leg the push F₀ is 20 N/kg of skier per leg, slightly beyond
@@ -164,14 +168,14 @@ impl ForceSystem for RiderLegs {
 /// bottoms out does not stall the solve.
 pub fn rider_leg_params(mass: f64) -> LegParams {
     LegParams {
-        k: [2.0e4, 1.5e4, 6.0e3, 400.0, 3.0e3, 1.5e3],
-        c: [1.0e3, 800.0, 1.0e3, 30.0, 60.0, 30.0],
+        k: [6.0e4, 6.0e4, 6.0e3, 2.0e3, 3.0e3, 1.5e3],
+        c: [2.5e3, 2.5e3, 1.0e3, 120.0, 150.0, 30.0],
         limit: [1500.0, 1500.0, 20.0 * mass, 300.0, 400.0, 150.0],
         v0: 3.5,
         ecc: 1.8,
         pull: 300.0,
         len_min: 0.36,
-        len_max: 0.89,
+        len_max: 0.90,
         k_stop: 2.0e5,
         c_stop: 2.0e3,
     }
@@ -330,21 +334,38 @@ pub struct Rider {
     /// The lean's closed-loop frequency (rad/s) and damping ratio.
     pub omega: f64,
     pub zeta: f64,
-    /// The balance hand (a cheat, off at 0): the largest roll torque on
-    /// the trunk (N·m) and its gains on the centre of mass's angle off the
-    /// snow force's line (N·m/rad, N·m·s/rad).
+    /// Skis first (a cheat for testing the skis, the user, 2026-12-10):
+    /// the edges are what the stick asks, within the angulation of the
+    /// turn's force lean, and the balance hand holds the body on the snow
+    /// force's line. Off: the body balances by steering alone.
+    pub skis_first: bool,
+    /// The balance hand: the largest roll torque on the trunk (N·m, 0:
+    /// none) and its gains on the centre of mass's angle off the snow
+    /// force's line (N·m/rad, N·m·s/rad). A pure torque: the snow's total
+    /// force stays m(a − g).
     pub hand_max: f64,
     pub hand_k: f64,
     pub hand_c: f64,
+    /// Skis first: the trunk's roll hold (N·m/rad, N·m·s/rad, N·m). A
+    /// pure torque: the snow's total force stays m(a − g). Past its limit
+    /// the skier falls.
+    pub roll_k: f64,
+    pub roll_c: f64,
+    pub roll_limit: f64,
     /// The lean reference's fastest change (rad/s) and acceleration
     /// (rad/s²): how fast the skier tips into and out of a turn.
     pub lean_rate_max: f64,
     pub lean_acc_max: f64,
+    /// How far ahead (s) the law reads the lean: the snow's force comes
+    /// some 0.1 s after the edge changes, so the law acts on the lean the
+    /// present force will bring.
+    pub predict: f64,
     // State.
     t: f64,
     edge_cmd: f64,
     lean_ref: f64,
     lean_ref_rate: f64,
+    lean_body: f64,
     lean_rate_lp: f64,
     f_lp: Vec3,
     kappa: f64,
@@ -356,6 +377,7 @@ pub struct Rider {
     unweight_from: f64,
     latch: [Latch; 2],
     rel_yaw: [f64; 2],
+    hips_prev: Option<[Vec3; 2]>,
     air_t: f64,
     fall_t: f64,
     started: bool,
@@ -374,6 +396,8 @@ pub struct Rider {
     pub kappa_read: f64,
     pub hand: Vec3,
     pub air: f64,
+    /// How much of the motion the pull model reads as a skid (0…1).
+    pub skid: f64,
     pub fallen: bool,
     pub height: f64,
 }
@@ -388,6 +412,14 @@ pub struct LegTargets {
     pub preload: [f64; 2],
     pub kz: f64,
     pub cz: f64,
+    /// Skis first: the trunk's roll (rad, + left) about its heading from
+    /// the snow's normal, held by a roll spring-damper (N·m/rad, N·m·s/rad)
+    /// limited to `roll_limit` (N·m); the gains 0 when not held.
+    pub trunk_roll: f64,
+    pub normal: Vec3,
+    pub roll_k: f64,
+    pub roll_c: f64,
+    pub roll_limit: f64,
 }
 
 impl Rider {
@@ -403,24 +435,31 @@ impl Rider {
             zeta: 1.0,
             lean_rate_max: 60f64.to_radians(),
             lean_acc_max: 300f64.to_radians(),
+            predict: 0.12,
+            skis_first: true,
             hand_max: 0.0,
-            hand_k: 3000.0,
-            hand_c: 400.0,
+            hand_k: 6000.0,
+            hand_c: 900.0,
+            roll_k: 2.0e4,
+            roll_c: 1500.0,
+            roll_limit: 1200.0,
             t: 0.0,
             edge_cmd: 0.0,
             lean_ref: 0.0,
             lean_ref_rate: 0.0,
+            lean_body: 0.0,
             lean_rate_lp: 0.0,
             f_lp: Vec3::ZERO,
             kappa: 1.0,
             mode: RiderMode::Absorb,
-            z_cmd: 0.78,
+            z_cmd: 0.79,
             tuck_at: f64::NEG_INFINITY,
             extend_until: f64::NEG_INFINITY,
             absorb_until: f64::NEG_INFINITY,
             unweight_from: f64::NEG_INFINITY,
             latch: [Latch::Off; 2],
             rel_yaw: [0.0; 2],
+            hips_prev: None,
             air_t: 0.0,
             fall_t: 0.0,
             started: false,
@@ -433,6 +472,7 @@ impl Rider {
             kappa_read: 1.0,
             hand: Vec3::ZERO,
             air: 0.0,
+            skid: 0.0,
             fallen: false,
             height: 0.0,
         }
@@ -442,15 +482,15 @@ impl Rider {
         self.mode
     }
 
-    /// The modes' leg (hip above the ankle along the boot, m), stiffness
+    /// The modes' leg (hip to ankle, m), stiffness
     /// and damping along it, the hip's place fore and aft of the ankle and
     /// the trunk's pitch forward (rad).
     fn mode_shape(m: RiderMode) -> (f64, f64, f64, f64) {
         match m {
-            RiderMode::Absorb => (0.78, 6.0e3, 1.0e3, 0.0),
-            RiderMode::Stiff => (0.84, 2.5e4, 2.0e3, -0.1),
-            RiderMode::Tuck => (0.48, 6.0e3, 1.0e3, 0.55),
-            RiderMode::Extend => (0.89, 3.0e4, 0.0, -0.15),
+            RiderMode::Absorb => (0.79, 6.0e3, 1.0e3, 0.0),
+            RiderMode::Stiff => (0.85, 2.5e4, 2.0e3, -0.1),
+            RiderMode::Tuck => (0.50, 6.0e3, 1.0e3, 0.55),
+            RiderMode::Extend => (0.87, 3.0e4, 0.0, -0.15),
         }
     }
 
@@ -502,34 +542,43 @@ impl Rider {
     }
 
     /// The hips for a configuration, each relative to its ankle in its
-    /// boot's frame: angulation `alpha`, the outside leg `z_o` along its
-    /// boot, the centre of mass `x_c` ahead of the support, the trunk's
-    /// frame in each boot's `rel`, the ankles' separation `d_b` (inside −
-    /// outside, in the outside boot's frame), the outside ski's share and
-    /// edge. The across-boot offset of the outside hip (the knees) is
-    /// solved for the angulation, its fore-aft for the centre of mass, and
-    /// the inside hip follows from the hip line.
+    /// boot's frame: angulation `alpha`, the outside leg's length `l_o`
+    /// (hip to ankle), the centre of mass `x_c` ahead of the support, the
+    /// trunk's frame in each boot's `rel`, the ankles' separation `d_b`
+    /// (inside − outside, in the outside boot's frame), the outside ski's
+    /// share and edge. The across-boot offset of the outside hip (the
+    /// knees) is solved for the angulation, its fore-aft for the centre of
+    /// mass, both within the leg's length: angulating, the hips sink. The
+    /// inside hip follows from the hip line, its leg no longer than the
+    /// skeleton allows.
     #[allow(clippy::too_many_arguments)]
-    pub fn solve_hips(&self, io: usize, alpha: f64, z_o: f64, x_c: f64, rel: &[Mat3; 2], d_b: Vec3, share_o: f64, edge_o: f64, m: f64) -> [Vec3; 2] {
+    pub fn solve_hips(&self, io: usize, alpha: f64, l_o: f64, x_c: f64, rel: &[Mat3; 2], d_b: Vec3, share_o: f64, edge_o: f64, m: f64) -> [Vec3; 2] {
         let g = &self.geom;
         let ii = 1 - io;
         let hip_line = rel[io].mul_vec(g.hip[ii] - g.hip[io]);
         let ank_to_sup = Vec3::new(0.0, g.half_width * (edge_o / 3f64.to_radians()).clamp(-1.0, 1.0), -g.ankle_height);
         let sup_b = ank_to_sup * share_o + (d_b + ank_to_sup) * (1.0 - share_o);
-        let mut t_out = Vec3::new(-0.11, 0.0, z_o);
-        for _ in 0..3 {
+        let l_o = l_o.min(LEG_MAX);
+        // The knees' reach across the boot at this bend.
+        let y_max = 0.12 + 0.40 * det::sin(self.knee_bend(l_o).min(std::f64::consts::FRAC_PI_2));
+        let along = |x: f64, y: f64| (l_o * l_o - x * x - y * y).max(0.09).sqrt();
+        let mut t_out = Vec3::new(-0.11, 0.0, along(-0.11, 0.0));
+        for _ in 0..4 {
             let c0 = self.com_in_boot(t_out, &rel[io], hip_line, sup_b, m);
             // In the boot's frame the angulation leans the centre of mass
             // from the boot's z toward −y by α (θ > 0).
             let want_y = -det::tan(alpha) * c0.z;
-            t_out.y += (want_y - c0.y) * m / g.trunk_mass;
-            t_out.x += (x_c - c0.x) * m / g.trunk_mass;
+            t_out.y = (t_out.y + (want_y - c0.y) * m / g.trunk_mass).clamp(-y_max, y_max);
+            t_out.x = (t_out.x + (x_c - c0.x) * m / g.trunk_mass).clamp(-0.35, 0.2);
+            t_out.z = along(t_out.x, t_out.y);
         }
-        let y_max = 0.12 + 0.40 * det::sin(self.knee_bend((t_out.z * t_out.z + t_out.x * t_out.x).sqrt()).min(std::f64::consts::FRAC_PI_2));
-        t_out.y = t_out.y.clamp(-y_max, y_max);
-        t_out.x = t_out.x.clamp(-0.35, 0.2);
         let mut t_in = t_out + hip_line - d_b;
-        t_in.z = t_in.z.max(0.42);
+        t_in.z = t_in.z.max(0.30);
+        let l_in = t_in.norm();
+        if l_in > LEG_MAX {
+            let (x, y) = (t_in.x, t_in.y);
+            t_in.z = (LEG_MAX * LEG_MAX - x * x - y * y).max(0.09).sqrt();
+        }
         let mut out = [Vec3::ZERO; 2];
         out[io] = t_out;
         out[ii] = rel[ii].mul(&rel[io].transpose()).mul_vec(t_in);
@@ -708,9 +757,21 @@ impl Rider {
         // edge is the one the pull model gives that force.
         let mut edge_cmd = if air {
             self.edge_cmd
+        } else if self.skis_first {
+            inp.turn.clamp(-1.0, 1.0) * self.edge_full
         } else {
-            let lc = lean.clamp(-1.4, 1.4);
-            let f_des = gn * det::tan(lc) + hc * (self.omega * self.omega * (lean - self.lean_ref) + 2.0 * self.zeta * self.omega * (lean_rate - self.lean_ref_rate)) / det::cos(lc);
+            // What holds the torso up is the snow's force across, the
+            // centripetal force of the turn: the lean accelerates as
+            // h·φ̈ = f_n sin φ − f_l cos φ with the measured force per unit
+            // mass. Read the lean `predict` ahead on it.
+            let (f_l, f_n) = (self.f_lp.dot(ls) / m, self.f_lp.dot(n) / m);
+            let acc = (f_n * det::sin(lean) - f_l * det::cos(lean)) / hc;
+            let tp = self.predict;
+            let lean_p = lean + lean_rate * tp + 0.5 * acc * tp * tp;
+            let rate_p = lean_rate + acc * tp;
+            let ref_p = self.lean_ref + self.lean_ref_rate * tp;
+            let lc = lean_p.clamp(-1.4, 1.4);
+            let f_des = gn * det::tan(lc) + hc * (self.omega * self.omega * (lean_p - ref_p) + 2.0 * self.zeta * self.omega * (rate_p - self.lean_ref_rate)) / det::cos(lc);
             let bal = self.edge_for(f_des, &mo);
             // Slow: the two skis' base carries the balance; the edge is
             // what the stick asks.
@@ -723,14 +784,20 @@ impl Rider {
         if self.fallen {
             edge_cmd = edge_act;
         }
-        let edge_cmd = edge_cmd.clamp(lean - self.alpha_max, lean + self.alpha_max).clamp(-75f64.to_radians(), 75f64.to_radians());
+        // The edge within the body's angulation of the lean it holds: the
+        // force's line when the hand holds it there.
+        if !air {
+            self.lean_body += (lean_f - self.lean_body) * (h / (0.1 + h));
+        }
+        let lean_hold = if self.skis_first && !air { self.lean_body } else { lean };
+        let edge_cmd = edge_cmd.clamp(lean_hold - self.alpha_max, lean_hold + self.alpha_max).clamp(-75f64.to_radians(), 75f64.to_radians());
         let er = self.edge_rate * h;
         self.edge_cmd += (edge_cmd - self.edge_cmd).clamp(-er, er);
         // The posture's lean: at speed the measured one, so the edge is the
         // actuator and steering balances; slow, the target, so the legs
         // hold the centre of mass over the two skis' base.
         let wl = if air { 1.0 } else { smoothstep(speed, 2.0, 5.0) };
-        let alpha = self.edge_cmd - (wl * lean + (1.0 - wl) * self.lean_ref);
+        let alpha = if self.skis_first && !air { self.edge_cmd - self.lean_body } else { self.edge_cmd - (wl * lean + (1.0 - wl) * self.lean_ref) };
         // The trunk in the outside boot's frame: rolled back toward upright
         // by half the angulation (the hips), turned against the skis by the
         // asked rotation, pitched by the mode.
@@ -747,17 +814,27 @@ impl Rider {
         let mut rel_rot = [Mat3::identity(); 2];
         let fore_air = if air { inp.fore.clamp(-1.0, 1.0) } else { 0.0 };
         let pitch = pitch + 0.25 * fore_air;
+        // With no trigger the legs hold the trunk's yaw on the boots (a
+        // little counter-rotation, facing out of the turn): body and skis
+        // turn together and the snow alone sets their heading. A trigger
+        // turns the skis against the travel.
+        let trig_on = smoothstep(trig[0].max(trig[1]), 0.0, 0.15);
+        let counter = 0.15 * self.edge_cmd;
         for k in 0..2 {
             let splay_k = if k == 0 { -splay } else { splay };
             let want = rot_common + splay_k;
-            let mut rel = want - trunk_yaw + 0.3 * (trunk_yaw - trunk_yaw_want);
-            if self.fallen {
-                rel = ski_yaw(&s.boots[k]) - trunk_yaw;
-            }
-            let rel = rel.clamp(-70f64.to_radians(), 70f64.to_radians());
-            let yr = 6.0 * h;
-            self.rel_yaw[k] += (rel - self.rel_yaw[k]).clamp(-yr, yr);
-            rel_rot[k] = Self::trunk_in_boot(alpha, self.rel_yaw[k], pitch);
+            let act = ski_yaw(&s.boots[k]) - trunk_yaw;
+            let rel = if self.fallen {
+                act
+            } else {
+                let steer = (want - trunk_yaw + 0.3 * (trunk_yaw - trunk_yaw_want)).clamp(-70f64.to_radians(), 70f64.to_radians());
+                let yr = 6.0 * h;
+                let slewed = self.rel_yaw[k] + (steer - self.rel_yaw[k]).clamp(-yr, yr);
+                let held = self.rel_yaw[k] + (counter - self.rel_yaw[k]).clamp(-yr, yr);
+                trig_on * slewed + (1.0 - trig_on) * held
+            };
+            self.rel_yaw[k] = rel;
+            rel_rot[k] = Self::trunk_in_boot(alpha, rel, pitch);
         }
         // The stance: the inside ski toward the turn's centre, wider with
         // the edge (shins parallel), leading a little; along the normal
@@ -776,14 +853,31 @@ impl Rider {
         let x_c = (0.03 + 0.07 * press + hc * (f_t / f_n).clamp(-0.4, 0.4) + 0.08 * fore_air).clamp(-0.25, 0.25);
         let unweight = t - self.unweight_from < 0.15;
         let z_o = self.z_cmd - if unweight { 0.07 } else { 0.0 };
-        let hips = self.solve_hips(io, alpha, z_o, x_c, &rel_rot, d_b, share_o, edges[io], m);
+        let mut hips = self.solve_hips(io, alpha, z_o, x_c, &rel_rot, d_b, share_o, edges[io], m);
+        // The hips move at most 1 m/s against their boots (a jump's
+        // extension aside): a target that drops faster pulls the trunk down
+        // and unloads the skis.
+        if let Some(prev) = self.hips_prev {
+            let v = if self.mode == RiderMode::Extend { 5.0 } else { 1.0 } * h;
+            for k in 0..2 {
+                let d = hips[k] - prev[k];
+                let dn = d.norm();
+                if dn > v {
+                    hips[k] = prev[k] + d * (v / dn);
+                }
+            }
+        }
+        self.hips_prev = Some(hips);
         // Preloads: each leg's share of the trunk's load along its boot, for
         // the turn the lean balances (g/cos φ), not the measured force: a
         // dip in load must not soften the legs, or they fold.
         let f_mag = g.trunk_mass * gn / det::cos(lean.clamp(-1.15, 1.15));
         let unload = if unweight && t - self.unweight_from < 0.09 { 0.25 } else { 1.0 };
         let pre = if air { 0.0 } else { f_mag * det::cos(alpha) * unload };
-        let mut out = LegTargets { hip: [Vec3::ZERO; 2], rot: [Mat3::identity(); 2], preload: [0.0; 2], kz, cz };
+        let hold = self.skis_first && !air && !self.fallen;
+        let (rk, rc, rl) = if hold { (self.roll_k, self.roll_c, self.roll_limit) } else { (0.0, 0.0, 0.0) };
+        let trunk_roll = self.edge_cmd - (0.5 * alpha).clamp(-0.45, 0.45);
+        let mut out = LegTargets { hip: [Vec3::ZERO; 2], rot: [Mat3::identity(); 2], preload: [0.0; 2], kz, cz, trunk_roll, normal: n, roll_k: rk, roll_c: rc, roll_limit: rl };
         out.hip = hips;
         out.rot = rel_rot;
         out.preload[io] = pre * share_o;
@@ -791,15 +885,16 @@ impl Rider {
         if self.fallen {
             out.preload = [0.3 * out.preload[0], 0.3 * out.preload[1]];
         }
-        // The balance hand (a cheat, off by default): a roll torque on the
-        // trunk about the travel, pushing the centre of mass toward the snow
-        // force's line.
+        // The balance hand: a roll torque on the trunk about the travel,
+        // pushing the centre of mass toward the snow force's line (a
+        // positive torque about the travel rolls the body to the right).
         self.hand = if self.hand_max > 0.0 && !air && !self.fallen {
-            let tq = -(self.hand_k * (lean - lean_f) + self.hand_c * lean_rate);
+            let tq = self.hand_k * (lean - lean_f) + self.hand_c * lean_rate;
             tv * tq.clamp(-self.hand_max, self.hand_max)
         } else {
             Vec3::ZERO
         };
+        self.skid = mo.skid;
         (self.lean, self.lean_target, self.lean_force, self.edge, self.edge_actual, self.angulation, self.kappa_read, self.air) = (lean, lean_target, lean_f, self.edge_cmd, edge_act, alpha, self.kappa, self.air_t);
         out
     }

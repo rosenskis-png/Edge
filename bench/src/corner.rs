@@ -59,6 +59,8 @@ pub struct Drive {
     pub yaw_c: f64,
     pub yaw_dir: Vec3,
     pub yaw_rate: f64,
+    /// The torque's largest magnitude (N·m), smoothly; 0: no limit.
+    pub roll_limit: f64,
 }
 
 impl Drive {
@@ -88,6 +90,10 @@ impl Drive {
         } else if self.yaw_k > 0.0 {
             let s = Vec3::cst(self.yaw_dir).cross(xh).dot(n);
             torque += n * (s * T::cst(-self.yaw_k) - (st.w.dot(n) - T::cst(self.yaw_rate)) * T::cst(self.yaw_c));
+        }
+        if self.roll_limit > 0.0 {
+            let q = torque.dot(torque) * (1.0 / (self.roll_limit * self.roll_limit));
+            torque = torque * (T::cst(1.0) / (q + T::cst(1.0)).sqrt());
         }
         let (xh, yh) = if self.path {
             let vh = st.v - n * st.v.dot(n);
@@ -161,8 +167,17 @@ pub struct Corner {
     /// carriage is then the skier's body.
     pub boots: Vec<BodyId>,
     pub legs: Option<SystemId>,
-    /// With a rider ([`Corner::build_rider`], 0018): its legs and its hand.
-    pub rider: Option<(SystemId, SystemId)>,
+    /// With a rider ([`Corner::build_rider`], 0018): its systems.
+    pub rider: Option<RiderIds>,
+}
+
+/// The rider's systems (0018): the legs and the balance hand on the
+/// trunk. The drive (on the trunk) holds its roll where the brain sets it
+/// (skis first).
+#[derive(Clone, Copy, Debug)]
+pub struct RiderIds {
+    pub legs: SystemId,
+    pub hand: SystemId,
 }
 
 /// A ski's toe and heel binding bodies and their world points.
@@ -306,7 +321,7 @@ impl Corner {
         let d_b = rot.tmul_vec(ankles[1 - io] - ankles[io]);
         let share = 0.5 + 0.15 * (edge.abs() / 40f64.to_radians()).min(1.0);
         let m_all: f64 = world.bodies.iter().map(|b| b.mass).sum::<f64>() + geom.trunk_mass;
-        let hips = rider.solve_hips(io, alpha, 0.78, 0.03, &[rel, rel], d_b, share, edge, m_all);
+        let hips = rider.solve_hips(io, alpha, 0.79, 0.03, &[rel, rel], d_b, share, edge, m_all);
         let r_t = rot.mul(&rel);
         let hip_o = ankles[io] + rot.mul_vec(hips[io]);
         let centre = hip_o - r_t.mul_vec(geom.hip[io]);
@@ -316,7 +331,7 @@ impl Corner {
         let legs = world.add_system(Box::new(RiderLegs { legs }));
         let hand = world.add_system(Box::new(Hand { body: trunk, torque: Vec3::ZERO }));
         let mut c = Self::finish(world, spec, skis, &bound, rot, trunk, 2.0, boots, None);
-        c.rider = Some((legs, hand));
+        c.rider = Some(RiderIds { legs, hand });
         // The drive's roll hold, while it holds, holds the trunk's roll.
         let z = r_t.col(2);
         c.drive_mut().edge = det::atan2(-z.y, z.z);
@@ -346,15 +361,19 @@ impl Corner {
     /// Set the rider's legs and hand for the next step (0018).
     pub fn rider_apply(&mut self, t: &edge_core::rider::LegTargets, hand: Vec3) {
         use edge_core::rider::{Hand, RiderLegs};
-        let (legs, hid) = self.rider.expect("a rider");
-        for (k, leg) in self.world.system_mut::<RiderLegs>(legs).legs.iter_mut().enumerate() {
+        let ids = self.rider.expect("a rider");
+        for (k, leg) in self.world.system_mut::<RiderLegs>(ids.legs).legs.iter_mut().enumerate() {
             leg.target_hip = t.hip[k];
             leg.target_rot = t.rot[k];
             leg.preload = t.preload[k];
             leg.p.k[2] = t.kz;
             leg.p.c[2] = t.cz;
         }
-        self.world.system_mut::<Hand>(hid).torque = hand;
+        self.world.system_mut::<Hand>(ids.hand).torque = hand;
+        // Skis first: the drive holds the trunk's roll (the rig's sign:
+        // negative rolls it left), about its heading only.
+        let d = self.drive_mut();
+        (d.edge, d.n, d.k_r, d.c_r, d.roll_limit, d.pitch_free) = (-t.trunk_roll, t.normal, t.roll_k, t.roll_c, t.roll_limit, true);
     }
 
     /// The world with the skis placed `offsets` (m) across, edged and
@@ -423,7 +442,7 @@ impl Corner {
         let (ski, contact) = skis.next().expect("a ski");
         let contact = world.add_system(Box::new(contact));
         let second = skis.next().map(|(s, c)| (s, world.add_system(Box::new(c))));
-        let drive = world.add_system(Box::new(Drive { body: driven, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, c_n: 0.0, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
+        let drive = world.add_system(Box::new(Drive { body: driven, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, c_n: 0.0, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0, roll_limit: 0.0 }));
         Self { world, ski, contact, carriage: driven, drive, second, boots, legs, rider: None }
     }
 

@@ -153,13 +153,36 @@ fn run(sc: &Sc) -> Out {
     let stray = 4.0 * pack.contact_width(ski.edge.radius, e_ref);
     let spec = CornerSpec { ski, pack, load: 43.0, edge_angle: 0.0, pitch_kr: 0.0, h, disc: Discretization::default(), columns: ColumnSettings { ring_spacing: 0.01, ..ColumnSettings::default() } };
     let (mut c, mut rider) = Corner::build_rider(&spec, 0.0);
-    rider.hand_max = env("HAND").unwrap_or(0.0);
+    rider.hand_max = env("HAND").unwrap_or(rider.hand_max);
+    // STEER=1: the body balances by steering alone (no skis-first cheat).
+    if std::env::var("STEER").is_ok() {
+        (rider.skis_first, rider.hand_max) = (false, env("HAND").unwrap_or(0.0));
+    }
     // Tuning overrides: OMEGA, ZETA, LRATE (deg/s), LACC (deg/s²), AMAX (deg).
     rider.omega = env("OMEGA").unwrap_or(rider.omega);
     rider.zeta = env("ZETA").unwrap_or(rider.zeta);
     rider.lean_rate_max = env("LRATE").map_or(rider.lean_rate_max, f64::to_radians);
     rider.lean_acc_max = env("LACC").map_or(rider.lean_acc_max, f64::to_radians);
     rider.alpha_max = env("AMAX").map_or(rider.alpha_max, f64::to_radians);
+    rider.predict = env("PRED").unwrap_or(rider.predict);
+    // Leg overrides: KXY, CXY (N/m, N·s/m: fore-aft and across the boot),
+    // KR, CR (N·m/rad, N·m·s/rad: roll and pitch).
+    if let Some(legs) = c.rider.map(|r| r.legs) {
+        for leg in &mut c.world.system_mut::<RiderLegs>(legs).legs {
+            if let Some(k) = env("KXY") {
+                (leg.p.k[0], leg.p.k[1]) = (k, k);
+            }
+            if let Some(cc) = env("CXY") {
+                (leg.p.c[0], leg.p.c[1]) = (cc, cc);
+            }
+            if let Some(k) = env("KR") {
+                (leg.p.k[3], leg.p.k[4]) = (k, k);
+            }
+            if let Some(cc) = env("CR") {
+                (leg.p.c[3], leg.p.c[4]) = (cc, cc);
+            }
+        }
+    }
     if !matches!(sc.ground, Ground::Flat) {
         c.world.snow.terrain = terrain(sc.ground);
     }
@@ -191,7 +214,7 @@ fn run(sc: &Sc) -> Out {
     let mut rec: Vec<f32> = Vec::new();
     let per_frame = ((1.0 / 60.0) / h).round() as usize;
     let n = (sc.t / h).round() as usize;
-    let mut next_trace = 0.0;
+    let mut next_trace = env("TFROM").unwrap_or(0.0);
     let mut wall = 0.0;
     let mut steps = 0;
     let (mut n_sum, mut w_sum) = (0.0, 0.0);
@@ -218,8 +241,21 @@ fn run(sc: &Sc) -> Out {
         {
             next_trace += dt;
             let v = s.com_v.norm();
+            // TLEGS=1: per leg [left, right] the hip–ankle length, its
+            // target, and the hip's target across the boot.
+            if std::env::var("TLEGS").is_ok()
+                && let Some(id) = c.rider.map(|r| r.legs)
+            {
+                let st = c.world.states();
+                let mut line = String::from("      legs");
+                for leg in &c.world.system::<RiderLegs>(id).legs {
+                    let (hp, an) = leg.ends(&st[leg.boot], &st[leg.trunk]);
+                    line += &format!("  len {:.3} tgt {:.3} y {:+.3} pre {:4.0}", (hp - an).norm(), leg.target_hip.norm(), leg.target_hip.y, leg.preload);
+                }
+                println!("{line}");
+            }
             println!(
-                "    t {t:5.2} v {v:5.2} edge {:+5.1}/{:+5.1} lean {:+5.1} tgt {:+5.1} f {:+5.1} ang {:+5.1} hc {:.2} κ {:.2} load {:.2}/{:.2} g mode {:?} hand {:5.0}{}",
+                "    t {t:5.2} v {v:5.2} edge {:+5.1}/{:+5.1} lean {:+5.1} tgt {:+5.1} f {:+5.1} ang {:+5.1} hc {:.2} κ {:.2} load {:.2}/{:.2} g skid {:.2} mode {:?} hand {:5.0}{}",
                 rider.edge.to_degrees(),
                 rider.edge_actual.to_degrees(),
                 rider.lean.to_degrees(),
@@ -230,6 +266,7 @@ fn run(sc: &Sc) -> Out {
                 rider.kappa_read,
                 s.load[0] / (s.mass * 9.81),
                 s.load[1] / (s.mass * 9.81),
+                rider.skid,
                 rider.mode(),
                 hand.norm(),
                 if rider.fallen { " FALLEN" } else { "" }
@@ -264,7 +301,7 @@ fn record(c: &Corner, out: &mut Vec<f32>) {
     let q = Quat::from_mat(&b.rot());
     out.extend([c.world.t, b.x.x, b.x.y, b.x.z, q.w, q.x, q.y, q.z].map(|v| v as f32));
     let st = c.world.states();
-    if let Some((id, _)) = c.rider {
+    if let Some(id) = c.rider.map(|r| r.legs) {
         for leg in &c.world.system::<RiderLegs>(id).legs {
             let (hp, an) = leg.ends(&st[leg.boot], &st[leg.trunk]);
             out.extend([hp.x, hp.y, hp.z, an.x, an.y, an.z].map(|v| v as f32));
@@ -276,7 +313,7 @@ fn record(c: &Corner, out: &mut Vec<f32>) {
 fn main() {
     let filters: Vec<String> = std::env::args().skip(1).collect();
     let list: Vec<Sc> = scenarios().into_iter().filter(|s| filters.is_empty() || filters.iter().any(|f| s.name.contains(f.as_str()))).collect();
-    println!("ride: {} scenarios, hand limit {} N·m, threads {}", list.len(), env("HAND").unwrap_or(0.0), std::env::var("EDGE_THREADS").unwrap_or("auto".into()));
+    println!("ride: {} scenarios, {}, threads {}", list.len(), if std::env::var("STEER").is_ok() { "balance by steering" } else { "skis first" }, std::env::var("EDGE_THREADS").unwrap_or("auto".into()));
     let (mut ok, mut bad) = (0, 0);
     for sc in &list {
         println!("{}", sc.name);
