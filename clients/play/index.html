@@ -3,6 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Edge">
 <title>Edge prototype</title>
 <meta name="claude:search" content="A dev-playable ski prototype: a skier on two flexible skis carves down a generated big-mountain face, driven by a real ski-snow physics core running in the browser. Two floating thumb-sticks tip, flex, rotate and shift the skier; a meter shows how far the physics is from real time and a recorder logs every stretch that would run over budget on the target desktop.">
 <style>
@@ -837,6 +843,9 @@ function hashStart() {
   worker.postMessage({ type: 'init', bytes: bytes.buffer }, [bytes.buffer]);
 })();
 document.addEventListener('visibilitychange', () => worker.postMessage({ type: document.hidden ? 'pause' : 'resume' }));
+// Served on its own (not framed, as the artifact is): keep the game on the
+// device, so a Home Screen copy plays offline (sw.js).
+if (window.top === window && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 // ---------------- lag spikes ----------------
 let spikes = [];

@@ -213,6 +213,7 @@ Not done:
   - Granite colour in linear values. Before, sRGB values made it read pale grey.
   - A wind-ripple and sastrugi normal map at two scales, damped on rock and on groomed snow. Before, its slopes were about 1°.
   - Bluish sky light in the shadows.
+- **Home Screen app, offline (iPhone).** iOS does not run a saved page from Files, so `edge-offline.html` does not help there. Instead, `sw.js` (a service worker, cache first, its stamp a hash of the build), a web manifest and icons make the page installable. Opened once online over HTTPS and added to the Home Screen, it plays with no network. The page registers the worker only when it is not framed, so the artifact is unaffected. Checked in headless Chromium at a phone viewport: 11 files cached after one visit, then offline the page reloads and runs at 1.00×.
 - **Offline.** `clients/play/offline.py` packs `dist` into one file, `edge-offline.html` (3.0 MB). The modules go in an import map as `data:` URLs, the worker in a blob, the WebAssembly in base64, and the web font is dropped. Checked from `file://` in headless Chromium with the network off: no requests, no errors, the GS clock runs at 1.00×.
 
 Measured headless runs (`play/examples/run.rs`, seed 1, one thread):
