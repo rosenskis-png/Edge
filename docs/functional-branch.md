@@ -94,3 +94,33 @@ Browser (headless Chromium, this VM): no console errors, and the phone meter rea
 
   The torque limit hardly matters on a flat ski: a sliding flat ski resists pivoting very little, so at full stick it still reaches 90° in about 0.4 s (12 m/s, tip 0). On edge, the snow holds it: a 0.6 tip with stick 0.3 settles at a 25° skid and carves down to 4 m/s. Because the body line now follows the whole felt force, a skid at tip 0 brakes and leans the body back, and the edge then builds to about 28°. At full stick it stops from 12 m/s in about 2 s.
 - **Camera.** It follows the direction of travel above 2 m/s, so a skid doesn't swing it round.
+
+### Flight build, third pass (2026-12-10)
+
+- **Levels.** `terrain::generate(seed, level)` builds one of six levels. The open peak is level 0. Levels 1–5 are runs down +x, 300–420 m wide and 800–900 m long, between rising sides. They are a quarter of the peak's size or less, so they are cheap to draw.
+
+  | Level | Character | Steepest | Curvature bound | Trees |
+  |---|---|---|---|---|
+  | Rocky summit | Narrow summit, 35–40° through rock knobs 1.5–4 m high, then an open bowl | 65° | 0.52 | 549 |
+  | Tree run | 29–36° glades; tree density follows a slow wave, so gaps open and close | 63° | 0.51 | 5202 |
+  | Cliff bands | 31–37° with nine rock bands of 5–14 m | 68° | 0.65 | 460 |
+  | The chute | A 44–47° couloir, 9–22 m half-width, between 14 m rock walls for 375 m, then the apron | 68° | 0.61 | 614 |
+  | Ridge line | A crest rounded at κ 0.28 /m, 50° faces to 35 m either side, gendarmes on the crest | 74° | 0.71 | 352 |
+
+  The figures are for seed 3; the steepest values include rock. Trees come from the physics side. Running into a trunk counts as a fall: the trunk within 0.45 m of a tree's axis. The client draws the trees as instanced meshes, with a trunk and three snowy tiers.
+- **Soft landing** (a cheat, as asked). After 0.15 s in the air, in the step before a ski node comes within 8 cm plus 2.5 steps of closing speed of the snow, every body's velocity into the snow is cut to 15% and its spin to 30%. Speed along the snow is kept, and the integrator's history is reset.
+  - Measured on Cliff bands, seed 1, no input, 20 s, airs at 30–40 m/s. Before: worst 0.25 s window 3.35× real time, 62 steps over 4×, the slowest 28×, with 20–40 Newton iterations and split solves at every touchdown. After: 1.72×, 20 steps, the slowest 9×. Mean 0.65 to 0.48.
+- **The turn.** Leaning now also steers the skis into the turn: `rotary` += 0.2 × `tip`, a carve with some skid.
+  - Holding the left thumb against the lean takes that skid away, and fully against it gives a pure carve. The left thumb toward the lean adds skid, with a squared response.
+  - Measured (Cliff bands, 12 m/s, tip 0.7 held): a pure carve accelerates from 12 to 18.8 m/s in 3.5 s. With 0.15 added it skids 10–14° and holds about 14 m/s. With 0.25 it skids 28° and slows to 9 m/s.
+- **Graphics.**
+  - The terrain is drawn in 48×48-cell chunks, so what is off camera is culled. Its shading is baked per vertex: blue in hollows (curvature over ±6 m), brighter on crests, by sun facing, and grey rock with height strata above 39–47°, dusted on ledges.
+  - The trees are new, and the far ranges are two rings with snow tops. The fog is closer and the sky fill is brighter.
+  - Snow spray comes off loaded skis, by sideways slide, load and speed: 900 points.
+  - The chase camera is lower and closer, at 5.2 m behind and 2.1 m up.
+- **First person.** The View button (△ on the pad, V on the keys) puts the camera at the eyes, 0.62 m up the trunk, smoothed at 40 ms. It looks along the direction of travel to a point 14 m ahead near the snow, with a quarter of the body's lean in the horizon.
+- **Lag spikes.** These are kept on the device, up to 30, with Copy and Clear in the menu. Two kinds are recorded:
+  - A *physics* spike is a step over 25 ms and over 6× its game time. It keeps 0.5 s of steps on either side and a guessed cause: landing, split or retried solve, many Newton iterations, many contact columns, or slow step.
+  - A *render* spike is a drawn frame over 150 ms, with its draw calls and triangles.
+
+Headless Chromium, with no GPU, ran every level without errors. The game speed there is set by software rendering competing with the physics on 4 cores. The physics itself measured 0.07–0.25× of the target desktop's real-time budget. It has not been measured on a phone.

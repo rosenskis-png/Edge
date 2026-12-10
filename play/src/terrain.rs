@@ -77,6 +77,11 @@ pub struct Run {
     pub centre: Vec<f64>,
     /// Half-width (m) of the open face at each control column.
     pub half_width: Vec<f64>,
+    /// Where the run starts (field x, y; m), heading down +x.
+    pub start: (f64, f64),
+    /// Trees (field x, y, height m): the renderer draws them and the
+    /// session counts hitting a trunk as a fall.
+    pub trees: Vec<[f64; 3]>,
     /// Where the rock bands are (x, m), for the camera to look over.
     pub rollers: Vec<f64>,
 }
@@ -85,7 +90,7 @@ pub struct Run {
 /// falling away on every side, so a run can start at the summit and go in
 /// any direction. Field coordinates: x and y from 0 to the field's size;
 /// polar (r, θ) about the summit.
-pub fn generate(seed: u64) -> Run {
+fn peak(seed: u64) -> Run {
     let mut rng = Rng::new(seed);
     let nx = (LENGTH / SPACING) as usize + 1;
     let ny = (WIDTH / SPACING) as usize + 1;
@@ -234,7 +239,239 @@ pub fn generate(seed: u64) -> Run {
         }
     }
     let field = HeightField::new(nx, ny, SPACING, zs);
-    Run { field, centre: vec![0.0; nx], half_width: vec![r_max; nx], rollers: arcs.iter().map(|a| a.r).collect() }
+    // Trees on the lower slopes, below 130 m under the summit, on ≤ 34°.
+    let mut trees = Vec::new();
+    let mut tr = Rng::new(seed ^ 0x7aee);
+    for _ in 0..9000 {
+        let (x, y) = (tr.range(5.0, LENGTH - 5.0), tr.range(5.0, WIDTH - 5.0));
+        let (gx, gy) = field.gradient(x, y);
+        if field.height(x, y) < -130.0 - 25.0 * tr.range(0.0, 1.0) && gx * gx + gy * gy < 0.45 {
+            trees.push([x, y, tr.range(6.0, 15.0)]);
+        }
+    }
+    Run { field, centre: vec![0.0; nx], half_width: vec![r_max; nx], start: START, trees, rollers: arcs.iter().map(|a| a.r).collect() }
+}
+
+
+/// The levels: (name, one line on its vibe).
+pub const LEVELS: [(&str, &str); 6] = [
+    ("Open peak", "a big peak, open on every side: go where you like"),
+    ("Rocky summit", "a narrow summit through rock knobs, onto an open bowl"),
+    ("Tree run", "steep glades: trees close in, gaps open"),
+    ("Cliff bands", "rock bands across the face, one after the other: air"),
+    ("The chute", "a 45° couloir between rock walls, then the apron"),
+    ("Ridge line", "a knife ridge with 50° faces either side"),
+];
+
+/// The mountain for `seed` and level `level` (index into [`LEVELS`]).
+pub fn generate(seed: u64, level: u32) -> Run {
+    match level {
+        1..=5 => themed(seed, level),
+        _ => peak(seed),
+    }
+}
+
+/// Pitch profile from knots (x, pitch rad), blended over up to 30 m, and
+/// its drop ∫ tan(pitch) dx on a 0.25 m grid out to `len`.
+fn profile(knots: &[(f64, f64)], len: f64) -> impl Fn(f64) -> f64 {
+    let pitch = |x: f64| {
+        let n = knots.len();
+        if x >= knots[n - 1].0 {
+            return knots[n - 1].1;
+        }
+        let k = knots.iter().rposition(|kn| kn.0 <= x).unwrap_or(0);
+        let ((x0, p0), (x1, p1)) = (knots[k], knots[k + 1]);
+        let blend = 30f64.min(0.5 * (x1 - x0));
+        if x >= x1 - blend { p0 + (p1 - p0) * smoothstep((x - (x1 - blend)) / blend) } else { p0 }
+    };
+    let dr = 0.25;
+    let nr = (len / dr) as usize + 2;
+    let mut drop = vec![0.0; nr];
+    for k in 1..nr {
+        let a = (k - 1) as f64 * dr;
+        drop[k] = drop[k - 1] + 0.5 * dr * (det::tan(pitch(a)) + det::tan(pitch(a + dr)));
+    }
+    move |x: f64| {
+        let u = (x / dr).max(0.0);
+        let k = (u as usize).min(nr - 2);
+        let f = u - k as f64;
+        drop[k] * (1.0 - f) + drop[k + 1] * f
+    }
+}
+
+fn deg(d: f64) -> f64 {
+    d.to_radians()
+}
+
+/// A themed level down +x: a run of `L` by `W` m between rising sides.
+fn themed(seed: u64, level: u32) -> Run {
+    let mut rng = Rng::new(seed.wrapping_mul(31).wrapping_add(level as u64));
+    let tau = core::f64::consts::TAU;
+    let (len, wid) = match level {
+        2 => (900.0, 360.0),
+        4 => (800.0, 300.0),
+        5 => (900.0, 420.0),
+        _ => (850.0, 380.0),
+    };
+    let nx = (len / SPACING) as usize + 1;
+    let ny = (wid / SPACING) as usize + 1;
+    let yc0 = 0.5 * wid;
+    let mut j = |a: f64, b: f64| rng.range(a, b);
+    // Pitch knots along the run.
+    let knots: Vec<(f64, f64)> = match level {
+        1 => vec![(0.0, deg(3.0)), (22.0, deg(18.0)), (55.0, deg(j(35.0, 39.0))), (230.0, deg(j(36.0, 40.0))), (330.0, deg(30.0)), (560.0, deg(j(24.0, 28.0))), (720.0, deg(10.0)), (800.0, deg(2.0))],
+        2 => vec![(0.0, deg(5.0)), (30.0, deg(22.0)), (110.0, deg(j(29.0, 32.0))), (300.0, deg(j(33.0, 36.0))), (480.0, deg(j(26.0, 30.0))), (640.0, deg(j(31.0, 35.0))), (800.0, deg(10.0)), (860.0, deg(2.0))],
+        3 => vec![(0.0, deg(5.0)), (30.0, deg(24.0)), (100.0, deg(j(31.0, 34.0))), (400.0, deg(j(34.0, 37.0))), (650.0, deg(j(30.0, 33.0))), (760.0, deg(10.0)), (820.0, deg(2.0))],
+        4 => vec![(0.0, deg(4.0)), (25.0, deg(22.0)), (80.0, deg(32.0)), (130.0, deg(j(44.0, 47.0))), (430.0, deg(j(40.0, 44.0))), (500.0, deg(30.0)), (640.0, deg(20.0)), (740.0, deg(4.0))],
+        _ => vec![(0.0, deg(4.0)), (25.0, deg(20.0)), (90.0, deg(j(26.0, 29.0))), (400.0, deg(j(28.0, 31.0))), (650.0, deg(j(22.0, 26.0))), (800.0, deg(8.0)), (870.0, deg(2.0))],
+    };
+    let drop = profile(&knots, len + 10.0);
+    // The run's line wanders a little across the field.
+    let wander: Vec<(f64, f64, f64)> = (0..2).map(|_| (tau / j(250.0, 500.0), j(0.0, tau), j(8.0, 22.0))).collect();
+    let yc = |x: f64| yc0 + smoothstep((x - 60.0) / 150.0) * wander.iter().map(|&(k, p, a)| a * det::sin(k * x + p)).sum::<f64>();
+    let mut sines = |n: usize, lmin: f64, lmax: f64, amp: f64| -> Vec<(f64, f64, f64, f64)> { (0..n).map(|_| (tau / j(lmin, lmax), j(0.0, tau), amp * j(0.5, 1.0), j(-1.4, 1.4))).collect() };
+    let (sp_amp, roll_amp) = match level {
+        1 => (1.4, 2.5),
+        2 => (0.9, 3.0),
+        3 => (1.2, 2.0),
+        4 => (0.6, 1.0),
+        _ => (0.8, 2.0),
+    };
+    let spines = sines(4, 30.0, 70.0, sp_amp);
+    let rolls = sines(3, 110.0, 280.0, roll_amp);
+    let wobble = sines(5, 8.0, 24.0, 0.03);
+    let wave = |s: &[(f64, f64, f64, f64)], x: f64, y: f64| s.iter().map(|&(k, p, a, d)| a * det::sin(k * (x * det::cos(d) + y * det::sin(d)) + p)).sum::<f64>();
+    let fade = |x: f64| smoothstep((x - 30.0) / 120.0);
+    // Rock bands across the run: (x, drop, len, y, half-span, wiggle).
+    let n_bands = match level {
+        3 => 9,
+        1 => 3,
+        5 => 0,
+        4 => 0,
+        _ => 2,
+    };
+    let mut bands = Vec::new();
+    let mut bx = 120.0 + j(0.0, 60.0);
+    for _ in 0..n_bands {
+        let d = if level == 3 { j(5.0, 14.0) } else { j(3.0, 7.0) };
+        let span = if level == 3 && j(0.0, 1.0) < 0.4 { 1e3 } else { j(40.0, 130.0) };
+        bands.push((bx, d, (5.8 * d / 0.38).sqrt(), j(-100.0, 100.0), span, (tau / j(80.0, 200.0), j(0.0, tau), j(2.0, 6.0))));
+        bx += if level == 3 { j(55.0, 90.0) } else { j(120.0, 220.0) };
+        if bx > len - 150.0 {
+            break;
+        }
+    }
+    // Mounds: pillows, or rock knobs on the rocky summit, or gendarmes on
+    // the ridge's crest: (x, y, radius, height).
+    let mut mounds = Vec::new();
+    let (n_m, hmin, hmax, x0m, x1m) = match level {
+        1 => (90, 1.5, 4.0, 35.0, 340.0),
+        5 => (14, 1.5, 3.5, 60.0, 700.0),
+        4 => (40, 0.4, 1.2, 480.0, 700.0),
+        _ => (160, 0.4, 1.6, 80.0, len - 120.0),
+    };
+    for _ in 0..n_m {
+        let h = j(hmin, hmax);
+        let x = j(x0m, x1m);
+        let y = if level == 5 { yc(x) + j(-3.0, 3.0) } else { yc(x) + j(-0.5, 0.5) * (wid - 80.0) };
+        mounds.push((x, y, (6.0 * h).max(j(4.0, 9.0)), h));
+    }
+    // The ridge's cross profile: slope against distance s from the crest,
+    // a rounded crest (κ 0.28 /m), 50° faces to 35 m, easing below.
+    let ridge = {
+        let ds = 0.25;
+        let n = (wid / ds) as usize + 2;
+        let face = det::tan(deg(50.0));
+        let slope = |s: f64| {
+            if s < face / 0.28 {
+                0.28 * s
+            } else if s < 35.0 {
+                face
+            } else if s < 70.0 {
+                face + (0.62 - face) * smoothstep((s - 35.0) / 35.0)
+            } else {
+                0.62 + (0.2 - 0.62) * smoothstep((s - 70.0) / 70.0)
+            }
+        };
+        let mut g = vec![0.0; n];
+        for k in 1..n {
+            let a = (k - 1) as f64 * ds;
+            g[k] = g[k - 1] + 0.5 * ds * (slope(a) + slope(a + ds));
+        }
+        move |s: f64| {
+            let u = (s / ds).max(0.0);
+            let k = (u as usize).min(n - 2);
+            let f = u - k as f64;
+            g[k] * (1.0 - f) + g[k + 1] * f
+        }
+    };
+    // The chute: half-width along x (narrows), walls 14 m high over 15 m.
+    let chute_half = |x: f64| 14.0 + 5.0 * det::sin(x / 37.0) + 3.0 * det::sin(x / 13.0 + 1.0);
+    let (c0, c1) = (95.0, 470.0);
+    let mut zs = vec![0.0; nx * ny];
+    for jj in 0..ny {
+        let y = jj as f64 * SPACING;
+        for i in 0..nx {
+            let x = i as f64 * SPACING;
+            let f = fade(x);
+            let dy = y - yc(x);
+            let mut z = -drop(x);
+            // Sides rise at the field's edges, holding the skier in.
+            let edge = (y.min(wid - y) - 40.0).max(-40.0);
+            z += 25.0 * smoothstep(-edge / 40.0);
+            if level == 5 {
+                z -= smoothstep((x - 15.0) / 60.0) * ridge(dy.abs());
+            }
+            if level == 4 {
+                let along = smoothstep((x - c0 + 30.0) / 60.0) * smoothstep((c1 + 30.0 - x) / 60.0);
+                let h = chute_half(x);
+                z += along * 14.0 * smoothstep((dy.abs() - h) / 15.0);
+                    }
+            z += f * wave(&rolls, x, y);
+            z += f * wave(&spines, x, y);
+            for &(xb0, d, l, yb, span, w) in &bands {
+                let xb = xb0 + w.2 * det::sin(w.0 * y + w.1);
+                let u = (x - xb) / l + 0.5;
+                if u > 0.0 {
+                    let lat = if span > 500.0 { 1.0 } else { smoothstep((span - (dy - yb).abs()) / 40.0 + 0.5) };
+                    z -= d * smoothstep(u) * lat;
+                }
+            }
+            for &(mx, my, r, h) in &mounds {
+                let (u, v) = ((x - mx) / r, (y - my) / r);
+                let q = u * u + v * v;
+                if q < 1.0 {
+                    z += h * bump(q.sqrt());
+                }
+            }
+            z += f * wave(&wobble, x, y);
+            zs[jj * nx + i] = z;
+        }
+    }
+    let field = HeightField::new(nx, ny, SPACING, zs);
+    // Trees: dense glades on the tree run (gaps where a slow wave is low),
+    // a scatter low down elsewhere; never on ≥ 38°, the start, or a chute.
+    let mut trees = Vec::new();
+    let mut tr = Rng::new(seed ^ 0x7ee5 ^ level as u64);
+    let glade: Vec<(f64, f64, f64, f64)> = (0..3).map(|_| (tau / tr.range(60.0, 160.0), tr.range(0.0, tau), 1.0, tr.range(-1.4, 1.4))).collect();
+    let tries = if level == 2 { 14000 } else { 3500 };
+    for _ in 0..tries {
+        let (x, y) = (tr.range(60.0, len - 20.0), tr.range(10.0, wid - 10.0));
+        let (gx, gy) = field.gradient(x, y);
+        if gx * gx + gy * gy > det::tan(deg(38.0)).powi(2) {
+            continue;
+        }
+        let ok = match level {
+            2 => x > 70.0 && wave(&glade, x, y) > -0.6 + 0.9 * tr.range(0.0, 1.0),
+            4 => x > c1 + 60.0 && tr.range(0.0, 1.0) < 0.6,
+            _ => x > 0.62 * len && tr.range(0.0, 1.0) < 0.5,
+        };
+        if ok {
+            trees.push([x, y, tr.range(6.0, 16.0)]);
+        }
+    }
+    let centre: Vec<f64> = (0..nx).map(|i| yc(i as f64 * SPACING) - yc0).collect();
+    Run { field, centre, half_width: vec![0.5 * wid - 40.0; nx], start: (12.0, yc(12.0)), trees, rollers: bands.iter().map(|b| b.0).collect() }
 }
 
 #[cfg(test)]
@@ -243,8 +480,8 @@ mod tests {
 
     #[test]
     fn mountains_are_steep_and_repeatable() {
-        let a = generate(7);
-        let b = generate(7);
+        let a = generate(7, 0);
+        let b = generate(7, 0);
         assert!(a.field.z == b.field.z);
         let f = &a.field;
         let (mut steep, mut n) = (0usize, 0usize);
@@ -267,5 +504,22 @@ mod tests {
         assert!(share > 0.25, "share {share}");
         assert!(f.curvature_bound() < 0.75, "curvature {}", f.curvature_bound());
         assert!(!a.rollers.is_empty());
+    }
+
+    #[test]
+    fn levels_build_within_the_curvature_bound() {
+        for l in 1..LEVELS.len() as u32 {
+            let r = generate(3, l);
+            let f = &r.field;
+            let mut steepest = 0.0f64;
+            for i in (5..f.nx - 5).step_by(3) {
+                for j in (25..f.ny - 25).step_by(3) {
+                    let (gx, gy) = f.gradient(i as f64 * SPACING, j as f64 * SPACING);
+                    steepest = steepest.max((gx * gx + gy * gy).sqrt());
+                }
+            }
+            eprintln!("{}: {}x{} m, steepest {:.1}°, curvature bound {:.3}, trees {}", LEVELS[l as usize].0, f.nx * 2, f.ny * 2, det::atan(steepest).to_degrees(), f.curvature_bound(), r.trees.len());
+            assert!(f.curvature_bound() < 0.8, "{} curvature {}", l, f.curvature_bound());
+        }
     }
 }

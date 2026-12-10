@@ -66,6 +66,9 @@ td{padding:4px 0;border-bottom:1px solid rgba(255,255,255,.08)}td:last-child{tex
 .stick{position:fixed;width:120px;height:120px;margin:-60px 0 0 -60px;border-radius:50%;border:2px solid rgba(255,255,255,.55);background:rgba(255,255,255,.08);pointer-events:none;display:none}
 .stick i{position:absolute;left:50%;top:50%;width:54px;height:54px;margin:-27px 0 0 -27px;border-radius:50%;background:rgba(255,255,255,.75);box-shadow:0 2px 10px rgba(0,0,0,.25)}
 .stick b{position:absolute;left:50%;top:-24px;transform:translateX(-50%);font-size:11px;font-weight:500;color:#fff;white-space:nowrap;text-shadow:0 1px 3px rgba(0,0,0,.5)}
+#view{position:fixed;top:calc(env(safe-area-inset-top) + 64px);right:calc(env(safe-area-inset-right) + 12px);min-height:40px;padding:0 14px}
+#lvl{position:fixed;top:calc(env(safe-area-inset-top) + 10px);left:50%;transform:translateX(-50%);font-size:13px;font-weight:700;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.6);pointer-events:none;text-align:center}
+#lvl small{display:block;font-weight:500;opacity:.85}
 #hint{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 12px);left:0;right:0;text-align:center;font-size:12px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.5);pointer-events:none}
 @media (max-width:600px){#hud .big{font-size:28px}#cost{width:44vw}.grid{font-size:12px}}
 </style>
@@ -91,13 +94,17 @@ td{padding:4px 0;border-bottom:1px solid rgba(255,255,255,.08)}td:last-child{tex
   <div class="row"><span>Episodes</span><span id="eps">0</span></div>
 </div>
 <button id="menu" aria-label="Menu"><i></i><i></i><i></i></button>
+<button id="view" class="b ghost" aria-label="Camera view">View</button>
+<div id="lvl"></div>
 <div id="banner"><h1 id="btitle">Edge</h1><p id="btext">Loading the physics…</p><div class="bar"><i id="bprog"></i></div><button class="b" id="bbtn" hidden>Restart</button></div>
 <div class="stick" id="stickL"><b>skid · tuck / stand</b><i></i></div>
 <div class="stick" id="stickR"><b>lean · weight fore / aft</b><i></i></div>
-<div id="hint">Right thumb: lean left / right to turn, push up for weight forward, pull back for weight aft. Left thumb: skid the skis left / right (up to 90° across your motion; skid and lean the same way to stop), down to tuck, up to stand (flick to pop). Tap left and right thumbs in turn to skate (gamepad L1 / R1, keys Q / E). Gamepad: same sticks; Options restarts. Keys: arrows lean / weight, A D skid, W S stand / tuck, R restart.</div>
+<div id="hint">Right thumb: lean left / right to turn (a carve with some skid; hold the left thumb the other way for a pure carve), push up for weight forward, pull back for weight aft. Left thumb: skid the skis left / right (up to 90° across your motion; skid and lean the same way to stop), down to tuck, up to stand (flick to pop). Tap left and right thumbs in turn to skate (gamepad L1 / R1, keys Q / E). Gamepad: same sticks; Options restarts, △ view, □ next level. Keys: V view, L next level. Keys: arrows lean / weight, A D skid, W S stand / tuck, R restart.</div>
 <aside id="sheet" aria-label="Settings and recorder">
   <button class="b ghost" id="close">Close</button>
   <h2>Run</h2>
+  <label for="level">Level</label>
+  <select id="level"></select>
   <label for="seed">Mountain (seed)</label>
   <div class="seg"><input type="number" id="seed" min="1" max="99999" inputmode="numeric"><button class="b ghost" id="dice" style="flex:0 0 auto">New</button></div>
   <label for="snow">Snow</label>
@@ -112,6 +119,10 @@ td{padding:4px 0;border-bottom:1px solid rgba(255,255,255,.08)}td:last-child{tex
   <div class="acts"><button class="b ghost" id="savesess">Save session</button><button class="b ghost" id="copysess">Copy summary</button></div>
   <div class="note" id="savenote"></div>
   <div class="note" id="calnote"></div>
+  <h2>Lag spikes</h2>
+  <div class="note">A spike is a physics step that takes more than 6× its game time (and 25 ms), or a drawn frame over 150 ms. Each keeps 0.5 s of steps either side. They are kept on this device across runs (up to 30).</div>
+  <div class="acts"><button class="b ghost" id="spkcopy">Copy all spikes</button><button class="b ghost" id="spkclear">Clear</button></div>
+  <div id="spklist"></div>
   <h2>Episodes</h2>
   <div id="eplist"><div class="note">None yet. An episode starts when a 1/60 s frame of game time would take the target desktop more than 1/60 s, and keeps 2 s before and 1 s after.</div></div>
 </aside>
@@ -125,6 +136,7 @@ const SNOWS = ['Groomed (Mössner H_V 1)', 'Stuben piste (Mössner)', 'Soft pist
 // skis, from the perf suite's desktop estimate.
 const CAL = { steps: 100, vm_ms: 573.4, vm_to_target: 10.5 };
 const HEADER = 32, PER_STATION = 11;
+const LEVELS = [['Open peak', 'a big peak, open on every side'], ['Rocky summit', 'a narrow summit through rock knobs'], ['Tree run', 'steep glades: trees close in'], ['Cliff bands', 'rock bands, one after another: air'], ['The chute', 'a 45° couloir between rock walls'], ['Ridge line', 'a knife ridge, 50° either side']];
 const $ = id => document.getElementById(id);
 let cfg = loadCfg();
 let world = null, frame = null, prevTrunk = null, stats = null;
@@ -136,7 +148,7 @@ let db = null, downloads = null;
 function loadCfg() {
   let c = null;
   try { c = JSON.parse(localStorage.getItem('edge-proto-cfg-2') || 'null'); } catch (e) {}
-  return Object.assign({ seed: 1 + Math.floor(Math.random() * 9999), snow: 3, ski: 1, speed: 3 }, c || {});
+  return Object.assign({ seed: 1 + Math.floor(Math.random() * 9999), snow: 3, ski: 1, speed: 3, level: 1 }, c || {});
 }
 function saveCfg() { try { localStorage.setItem('edge-proto-cfg-2', JSON.stringify(cfg)); } catch (e) {} }
 function newSessionId() { return Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e6).toString(36); }
@@ -151,7 +163,7 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 const scene = new THREE.Scene();
 const SKY_HORIZON = new THREE.Color(0xcfe3f5), SKY_TOP = new THREE.Color(0x3d7fc4);
-scene.fog = new THREE.Fog(SKY_HORIZON, 250, 3200);
+scene.fog = new THREE.Fog(SKY_HORIZON, 180, 1900);
 const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 9000);
 camera.up.set(0, 0, 1);
 function resize() {
@@ -171,7 +183,7 @@ const sky = new THREE.Mesh(new THREE.SphereGeometry(8000, 32, 16), new THREE.Sha
 sky.renderOrder = -1;
 scene.add(sky);
 
-const hemi = new THREE.HemisphereLight(0xa9c8ff, 0x3e5272, 0.5);
+const hemi = new THREE.HemisphereLight(0xb4d0ff, 0x7890b0, 1.05);
 hemi.position.set(0, 0, 1);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff1dc, 2.5);
@@ -209,13 +221,17 @@ function snowTexture() {
 const SNOW_TEX = snowTexture();
 
 let terrainGroup = null;
+const sstep = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 function buildWorld(w) {
   if (terrainGroup) { scene.remove(terrainGroup); terrainGroup.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
   terrainGroup = new THREE.Group();
   const [nx, ny, d] = w.dims;
-  const zs = w.surface;
-  const n = w.lines[0];
-  const centre = w.lines.subarray(1, 1 + n), half = w.lines.subarray(1 + n, 1 + 2 * n);
+  const zs = w.surface, ln = w.lines;
+  const n = ln[0];
+  const centre = ln.subarray(1, 1 + n), half = ln.subarray(1 + n, 1 + 2 * n);
+  let o = 1 + 2 * n; o += 1 + ln[o];
+  const nt = ln[o], treeArr = ln.subarray(o + 1, o + 1 + 3 * nt);
+  const Z = (i, j) => zs[Math.max(0, Math.min(ny - 1, j)) * nx + Math.max(0, Math.min(nx - 1, i))];
   const hAt = (x, y) => {
     const i = Math.max(0, Math.min(nx - 2, Math.floor(x / d))), j = Math.max(0, Math.min(ny - 2, Math.floor(y / d)));
     const u = Math.min(1, Math.max(0, x / d - i)), v = Math.min(1, Math.max(0, y / d - j));
@@ -225,101 +241,156 @@ function buildWorld(w) {
   w.hAt = hAt;
   w.centreAt = x => centre[Math.max(0, Math.min(n - 1, Math.round(x / d)))];
   w.halfAt = x => half[Math.max(0, Math.min(n - 1, Math.round(x / d)))];
-  // Slope (tan) at a control point, by central differences.
-  const slopeAt = (i, j) => {
-    const a = zs[j * nx + Math.min(nx - 1, i + 1)] - zs[j * nx + Math.max(0, i - 1)];
-    const b = zs[Math.min(ny - 1, j + 1) * nx + i] - zs[Math.max(0, j - 1) * nx + i];
-    return Math.hypot(a, b) / (2 * d);
-  };
+  const slopeAt = (i, j) => Math.hypot(Z(i + 1, j) - Z(i - 1, j), Z(i, j + 1) - Z(i, j - 1)) / (2 * d);
   w.slopeAt = slopeAt;
-  // Terrain mesh, in chunks along x so the far ones can be culled.
-  const chunk = 64;
+  // Baked shading, once per vertex: snow blue in hollows and bright on
+  // crests (curvature over ±6 m), warm where it faces the sun; rock where
+  // too steep to hold snow, banded by height.
+  const col = new Float32Array(nx * ny * 3);
+  const SD = SUN_DIR;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const z = Z(i, j), k = j * nx + i;
+    const gx = (Z(i + 1, j) - Z(i - 1, j)) / (2 * d), gy = (Z(i, j + 1) - Z(i, j - 1)) / (2 * d);
+    const sl = Math.atan(Math.hypot(gx, gy)) * 180 / Math.PI;
+    const lap = (Z(i + 3, j) + Z(i - 3, j) + Z(i, j + 3) + Z(i, j - 3) - 4 * z) / (9 * d * d);
+    const hollow = Math.max(-1, Math.min(1, lap * 6));
+    const nl = Math.hypot(gx, gy, 1), face = (-gx * SD.x - gy * SD.y + SD.z) / nl;
+    const rock = sstep(39, 47, sl);
+    const x = i * d, y = j * d;
+    const nz = Math.sin(x * 0.23 + y * 0.31) * Math.sin(x * 0.07 - y * 0.13);
+    const strata = 0.5 + 0.5 * Math.sin(z * 1.7 + nz * 2.0);
+    let sr = 0.97, sg = 0.985, sb = 1.0;
+    const blue = Math.max(0, hollow) * 0.55 + (1 - Math.max(0, face)) * 0.18;
+    sr -= 0.20 * blue; sg -= 0.12 * blue; sb -= 0.02 * blue;
+    const crest = Math.max(0, -hollow) * 0.04; sr += crest; sg += crest;
+    const warm = Math.max(0, face - 0.6) * 0.06; sb -= warm;
+    const rr = 0.24 + 0.09 * strata + 0.04 * nz, rg = 0.25 + 0.085 * strata + 0.04 * nz, rb = 0.27 + 0.08 * strata + 0.04 * nz;
+    // A dusting of snow on rock ledges (flatter bits of the rock).
+    const dust = rock * Math.max(0, 1 - (sl - 39) / 20) * 0.5 * (0.5 + 0.5 * nz);
+    col[k * 3] = sr + (rr - sr) * rock + dust * (sr - rr); col[k * 3 + 1] = sg + (rg - sg) * rock + dust * (sg - rg); col[k * 3 + 2] = sb + (rb - sb) * rock + dust * (sb - rb);
+  }
+  // Terrain mesh in square chunks, so what is off camera is culled.
+  const C = 48;
   const mat = new THREE.MeshLambertMaterial({ map: SNOW_TEX, vertexColors: true });
-  for (let i0 = 0; i0 < nx - 1; i0 += chunk) {
-    const i1 = Math.min(nx - 1, i0 + chunk), cx = i1 - i0 + 1;
-    const pos = new Float32Array(cx * ny * 3), col = new Float32Array(cx * ny * 3), uv = new Float32Array(cx * ny * 2);
-    for (let j = 0; j < ny; j++) for (let i = i0; i <= i1; i++) {
-      const k = j * cx + (i - i0), x = i * d, y = j * d, z = zs[j * nx + i];
-      pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = z;
+  for (let j0 = 0; j0 < ny - 1; j0 += C) for (let i0 = 0; i0 < nx - 1; i0 += C) {
+    const i1 = Math.min(nx - 1, i0 + C), j1 = Math.min(ny - 1, j0 + C), cx = i1 - i0 + 1, cy = j1 - j0 + 1;
+    const pos = new Float32Array(cx * cy * 3), cc = new Float32Array(cx * cy * 3), uv = new Float32Array(cx * cy * 2);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const k = (j - j0) * cx + (i - i0), g = j * nx + i, x = i * d, y = j * d;
+      pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = zs[g];
       uv[k * 2] = x / 24; uv[k * 2 + 1] = y / 24;
-      // Snow, shaded a touch by steepness; rock where it is too steep to
-      // hold snow (≈ 45° and up), wind-scoured grey-blue on the way there.
-      const sl = Math.atan(slopeAt(i, j)) * 180 / Math.PI;
-      const r = Math.max(0, Math.min(1, (sl - 42) / 8)), sc = Math.max(0, Math.min(1, (sl - 20) / 22));
-      const n1 = Math.sin(x * 0.37 + y * 0.21) * Math.sin(x * 0.11 - y * 0.29);
-      const sr = 1 - 0.16 * sc, sg = 1 - 0.1 * sc, sb = 1 - 0.02 * sc;
-      const rr = 0.30 + 0.06 * n1, rg = 0.28 + 0.05 * n1, rb = 0.27 + 0.05 * n1;
-      col[k * 3] = sr + (rr - sr) * r; col[k * 3 + 1] = sg + (rg - sg) * r; col[k * 3 + 2] = sb + (rb - sb) * r;
+      cc[k * 3] = col[g * 3]; cc[k * 3 + 1] = col[g * 3 + 1]; cc[k * 3 + 2] = col[g * 3 + 2];
     }
-    const idx = [];
-    for (let j = 0; j < ny - 1; j++) for (let i = 0; i < cx - 1; i++) {
+    const idx = new Uint32Array((cx - 1) * (cy - 1) * 6); let q = 0;
+    for (let j = 0; j < cy - 1; j++) for (let i = 0; i < cx - 1; i++) {
       const a = j * cx + i, b = a + 1, c = a + cx, e = c + 1;
-      idx.push(a, b, e, a, e, c);
+      idx[q++] = a; idx[q++] = b; idx[q++] = e; idx[q++] = a; idx[q++] = e; idx[q++] = c;
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(cc, 3));
     g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere();
+    g.setIndex(new THREE.BufferAttribute(idx, 1)); g.computeVertexNormals(); g.computeBoundingSphere();
     const m = new THREE.Mesh(g, mat);
     m.receiveShadow = true;
     terrainGroup.add(m);
   }
-  // Trees below the tree line, on slopes gentle enough to hold them, in
-  // clumps; none near the start line.
+  // Trees (from the physics: hitting a trunk is a fall): a trunk, three
+  // tiers of boughs, each with snow on it.
   let s = 777; const rnd = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-  const trees = [];
-  const L = (nx - 1) * d, Wd = (ny - 1) * d;
-  // Tree line: 130 m below the summit (the field's centre).
-  const treeZ = hAt(L / 2, Wd / 2) - 130;
-  for (let q = 0; q < 16000; q++) {
-    const x = 5 + rnd() * (L - 10), y = 5 + rnd() * (Wd - 10);
-    const i = Math.round(x / d), j = Math.round(y / d);
-    if (hAt(x, y) > treeZ - 25 * rnd() || Math.atan(slopeAt(i, j)) > 0.6) continue;
-    const k = 1 + Math.floor(rnd() * 5);
-    for (let c = 0; c < k; c++) {
-      const xx = x + (rnd() - 0.5) * 12, yy = y + (rnd() - 0.5) * 12;
-      if (yy < 3 || yy > Wd - 3 || xx > L - 3) continue;
-      trees.push([xx, yy, hAt(xx, yy), 5 + rnd() * 10, rnd()]);
-    }
+  const cone = new THREE.ConeGeometry(1, 1, 8); cone.rotateX(Math.PI / 2); cone.translate(0, 0, 0.5);
+  const cyl = new THREE.CylinderGeometry(0.12, 0.2, 1, 6); cyl.rotateX(Math.PI / 2); cyl.translate(0, 0, 0.5);
+  const tiers = [[0.18, 0.62, 0.42], [0.42, 0.48, 0.34], [0.64, 0.36, 0.30]];
+  const mats = { trunk: new THREE.MeshLambertMaterial({ color: 0x4a3426 }), bough: new THREE.MeshLambertMaterial({ color: 0x1c3f2e }), snow: new THREE.MeshLambertMaterial({ color: 0xf2f6fb }) };
+  const trunkI = new THREE.InstancedMesh(cyl, mats.trunk, nt);
+  const boughI = new THREE.InstancedMesh(cone, mats.bough, nt * 3), snowI = new THREE.InstancedMesh(cone, mats.snow, nt * 3);
+  const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), v3 = new THREE.Vector3(), sc3 = new THREE.Vector3(), Zax = new THREE.Vector3(0, 0, 1);
+  for (let t = 0; t < nt; t++) {
+    const x = treeArr[t * 3], y = treeArr[t * 3 + 1], h = treeArr[t * 3 + 2], z = hAt(x, y) - 0.3;
+    q4.setFromAxisAngle(Zax, rnd() * 6.28);
+    const wR = h * (0.28 + 0.06 * rnd());
+    m4.compose(v3.set(x, y, z), q4, sc3.set(1, 1, h * 0.35)); trunkI.setMatrixAt(t, m4);
+    tiers.forEach(([at, rr, hh], k) => {
+      m4.compose(v3.set(x, y, z + h * at), q4, sc3.set(wR * rr / 0.62 * 1.0, wR * rr / 0.62, h * hh)); boughI.setMatrixAt(t * 3 + k, m4);
+      m4.compose(v3.set(x, y, z + h * (at + hh * 0.42)), q4, sc3.set(wR * rr / 0.62 * 0.62, wR * rr / 0.62 * 0.62, h * hh * 0.6)); snowI.setMatrixAt(t * 3 + k, m4);
+    });
   }
-  const coneA = new THREE.ConeGeometry(1, 1, 7); coneA.rotateX(Math.PI / 2); coneA.translate(0, 0, 0.5);
-  const treeMat = new THREE.MeshLambertMaterial({ color: 0x1f4a36 });
-  const snowCap = new THREE.MeshLambertMaterial({ color: 0xeef4fa });
-  const inst = new THREE.InstancedMesh(coneA, treeMat, trees.length);
-  const cap = new THREE.InstancedMesh(coneA, snowCap, trees.length);
-  const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), v3 = new THREE.Vector3();
-  trees.forEach((t, i) => {
-    const h = t[3], r = h * (0.26 + 0.06 * t[4]);
-    m4.compose(v3.set(t[0], t[1], t[2] - 0.5), q4.identity(), new THREE.Vector3(r, r, h)); inst.setMatrixAt(i, m4);
-    m4.compose(v3.set(t[0], t[1], t[2] - 0.5 + h * 0.62), q4.identity(), new THREE.Vector3(r * 0.42, r * 0.42, h * 0.4)); cap.setMatrixAt(i, m4);
-  });
-  inst.castShadow = false;
-  terrainGroup.add(inst, cap);
-  // The valley far below, and the ground beyond the field's sides: a wide
-  // plane under the fog, so the face hangs over open air.
-  let zmin = Infinity; for (let k = 0; k < zs.length; k += 7) zmin = Math.min(zmin, zs[k]);
-  const valley = new THREE.Mesh(new THREE.PlaneGeometry(20000, 20000), new THREE.MeshLambertMaterial({ color: 0x9fb4c8 }));
+  terrainGroup.add(trunkI, boughI, snowI);
+  // The valley far below.
+  let zmin = Infinity, zmax = -Infinity; for (let k = 0; k < zs.length; k += 7) { zmin = Math.min(zmin, zs[k]); zmax = Math.max(zmax, zs[k]); }
+  const L = (nx - 1) * d, Wd = (ny - 1) * d;
+  const valley = new THREE.Mesh(new THREE.PlaneGeometry(20000, 20000), new THREE.MeshLambertMaterial({ color: 0xa9bed2 }));
   valley.position.set(L / 2, Wd / 2, zmin - 250);
   terrainGroup.add(valley);
-  // Far mountains on the horizon (follow the camera, under the fog).
+  // Far ranges: two rings of peaks, snow above a line, blue-grey rock and
+  // forest below; they follow the camera, beyond the fog.
   const ring = new THREE.BufferGeometry();
-  const rp = [], segs = 90;
-  for (let i = 0; i <= segs; i++) {
-    const a = i / segs * Math.PI * 2, r = 4200;
-    const hgt = 350 + 380 * Math.abs(Math.sin(a * 3.1)) + 220 * Math.abs(Math.sin(a * 7.3 + 1)) + 90 * Math.sin(a * 13.7);
-    rp.push(Math.cos(a) * r, Math.sin(a) * r, -2500, Math.cos(a) * r, Math.sin(a) * r, hgt - 900);
+  const rp = [], rc = [], ri = [];
+  const ranges = [[3600, 1.0, 0xb7cbe0], [4600, 1.35, 0x9fb6cf]];
+  let base = 0;
+  for (const [r, amp] of ranges) {
+    const segs = 160;
+    for (let i = 0; i <= segs; i++) {
+      const a = i / segs * Math.PI * 2;
+      const hgt = amp * (260 + 340 * Math.pow(Math.abs(Math.sin(a * 3.1 + r)), 1.5) + 230 * Math.abs(Math.sin(a * 7.3 + 1)) + 110 * Math.abs(Math.sin(a * 17.9)) + 40 * Math.sin(a * 41));
+      rp.push(Math.cos(a) * r, Math.sin(a) * r, -1800, Math.cos(a) * r, Math.sin(a) * r, hgt - 700);
+      const far = r > 4000 ? 0.88 : 1.0;
+      rc.push(0.55 * far, 0.63 * far, 0.74 * far, 0.97 * far, 0.98 * far, 1.0 * far);
+    }
+    for (let i = 0; i < segs; i++) { const a = base + i * 2; ri.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+    base += (segs + 1) * 2;
   }
-  const ri = [];
-  for (let i = 0; i < segs; i++) { const a = i * 2; ri.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
-  ring.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); ring.setIndex(ri); ring.computeVertexNormals();
-  const mtn = new THREE.Mesh(ring, new THREE.MeshBasicMaterial({ color: 0x9db5cf, side: THREE.DoubleSide, fog: false }));
-  mtn.name = 'mountains';
+  ring.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); ring.setAttribute('color', new THREE.Float32BufferAttribute(rc, 3)); ring.setIndex(ri);
+  const mtn = new THREE.Mesh(ring, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, fog: false }));
+  mtn.renderOrder = -0.5;
   terrainGroup.add(mtn);
   scene.add(terrainGroup);
   w.mountains = mtn;
   tracks.forEach(t => t.reset());
+  spray.reset();
 }
+
+// ---------------- snow spray ----------------
+const spray = (() => {
+  const N = 900, pos = new Float32Array(N * 3), vel = new Float32Array(N * 3), life = new Float32Array(N), g = new THREE.BufferGeometry();
+  const alpha = new Float32Array(N);
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('a', new THREE.BufferAttribute(alpha, 1));
+  const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d');
+  const gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.5)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = gr; x.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  const mat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { map: { value: tex }, scale: { value: 400 } },
+    vertexShader: 'attribute float a; varying float va; uniform float scale; void main(){ va = a; vec4 mv = modelViewMatrix * vec4(position,1.0); gl_PointSize = min(36.0, scale * (0.18 + 0.5 * (1.0 - a)) / -mv.z); gl_Position = projectionMatrix * mv; }',
+    fragmentShader: 'uniform sampler2D map; varying float va; void main(){ vec4 t = texture2D(map, gl_PointCoord); gl_FragColor = vec4(vec3(0.97,0.98,1.0), t.a * va * 0.85); }' });
+  const pts = new THREE.Points(g, mat); pts.frustumCulled = false; scene.add(pts);
+  let head = 0, acc = [0, 0];
+  return {
+    mat,
+    reset() { life.fill(0); alpha.fill(0); g.attributes.a.needsUpdate = true; },
+    emit(k, p, v, side, rate, dt) {
+      acc[k] += rate * dt;
+      while (acc[k] >= 1) {
+        acc[k] -= 1;
+        const i = head; head = (head + 1) % N;
+        const sg = Math.random() < 0.5 ? 1 : -1, sp = 1 + Math.random() * 3;
+        pos[i * 3] = p.x + (Math.random() - 0.5) * 0.4; pos[i * 3 + 1] = p.y + (Math.random() - 0.5) * 0.4; pos[i * 3 + 2] = p.z + 0.05;
+        vel[i * 3] = v.x * 0.55 + side.x * sg * sp + (Math.random() - 0.5); vel[i * 3 + 1] = v.y * 0.55 + side.y * sg * sp + (Math.random() - 0.5); vel[i * 3 + 2] = v.z * 0.55 + 1.2 + Math.random() * 2.2;
+        life[i] = 0.6 + Math.random() * 0.6;
+      }
+    },
+    update(dt) {
+      for (let i = 0; i < N; i++) {
+        if (life[i] <= 0) { alpha[i] = 0; continue; }
+        life[i] -= dt;
+        const drag = Math.exp(-dt * 2.2);
+        vel[i * 3] *= drag; vel[i * 3 + 1] *= drag; vel[i * 3 + 2] = vel[i * 3 + 2] * drag - 9.81 * dt * 0.6;
+        pos[i * 3] += vel[i * 3] * dt; pos[i * 3 + 1] += vel[i * 3 + 1] * dt; pos[i * 3 + 2] += vel[i * 3 + 2] * dt;
+        alpha[i] = Math.max(0, Math.min(1, life[i] * 1.6));
+      }
+      g.attributes.position.needsUpdate = true; g.attributes.a.needsUpdate = true;
+    },
+  };
+})();
 
 // ---------------- skier ----------------
 const jacket = new THREE.MeshLambertMaterial({ color: 0xd8322c });
@@ -424,6 +495,10 @@ let effortLevel = 0;
 const camPos = new THREE.Vector3();
 let camReady = false;
 let camPrev = null, camVel = null, camAcc = 0;
+const camLook = new THREE.Vector3(); let camLookReady = false;
+let fpv = false;
+try { fpv = localStorage.getItem('edge-fpv') === '1'; } catch (e) {}
+function toggleView() { fpv = !fpv; camReady = false; try { localStorage.setItem('edge-fpv', fpv ? '1' : '0'); } catch (e) {} }
 function updateCamera(f, dt) {
   const tp = new THREE.Vector3(f[HEADER], f[HEADER + 1], f[HEADER + 2]);
   // Heading: the skis' direction, pitched with the slope (so on a steep
@@ -442,11 +517,33 @@ function updateCamera(f, dt) {
     const a = 1 - Math.exp(-dt / 0.35);
     camDir.lerp(bx, camReady ? a : 1).normalize();
   }
-  const want = tp.clone().addScaledVector(camDir, -6.5); want.z += 3.0;
+  trunkG.visible = !fpv;
+  if (fpv) {
+    // First person: the eyes, 0.62 m up the trunk, smoothed a little;
+    // looking along the direction of travel and down the slope ahead.
+    const up = new THREE.Vector3(f[HEADER + 9], f[HEADER + 10], f[HEADER + 11]);
+    const eye = tp.clone().addScaledVector(up, 0.62).addScaledVector(camDir, 0.12);
+    if (!camReady) { camPos.copy(eye); camReady = true; } else camPos.lerp(eye, 1 - Math.exp(-dt / 0.04));
+    const flat = new THREE.Vector3(camDir.x, camDir.y, 0); if (flat.lengthSq() < 1e-6) flat.set(1, 0, 0); flat.normalize();
+    const ahead = camPos.clone().addScaledVector(flat, 14);
+    if (world && world.hAt) ahead.z = Math.min(camPos.z - 0.5, world.hAt(ahead.x, ahead.y) + 1.0);
+    camLook.lerp(ahead, camLookReady ? 1 - Math.exp(-dt / 0.12) : 1); camLookReady = true;
+    camera.position.copy(camPos);
+    // A little of the body's lean in the horizon.
+    const roll = new THREE.Vector3(0, 0, 1).lerp(up, 0.25).normalize();
+    camera.up.copy(roll);
+    camera.lookAt(camLook);
+    sky.position.copy(camPos);
+    if (world && world.mountains) world.mountains.position.set(camPos.x, camPos.y, camPos.z - 500);
+    sun.target.position.copy(tp); sun.position.copy(tp).addScaledVector(SUN_DIR, 30);
+    return;
+  }
+  camera.up.set(0, 0, 1); camLookReady = false;
+  const want = tp.clone().addScaledVector(camDir, -5.2); want.z += 2.1;
   if (world && world.hAt) { const g = world.hAt(want.x, want.y) + 0.8; if (want.z < g) want.z = g; }
   if (!camReady) { camPos.copy(want); camReady = true; } else camPos.lerp(want, 1 - Math.exp(-dt / 0.08));
   camera.position.copy(camPos);
-  camera.lookAt(tp.clone().addScaledVector(camDir, 6.0).add(new THREE.Vector3(0, 0, -2.0)));
+  camera.lookAt(tp.clone().addScaledVector(camDir, 6.0).add(new THREE.Vector3(0, 0, -1.4)));
   sky.position.copy(camPos);
   if (world && world.mountains) world.mountains.position.set(camPos.x, camPos.y, camPos.z - 500);
   sun.target.position.copy(tp); sun.position.copy(tp).addScaledVector(SUN_DIR, 30);
@@ -487,10 +584,18 @@ function applyFrame(f) {
     const bo = B + 12 + 12 * k;
     const side = new THREE.Vector3(f[bo + 6], f[bo + 7], f[bo + 8]);
     if (isFinite(p.x)) tracks[k].add(p, side, f[base + 3] > 40);
+    // Spray: from a loaded ski, by how much it slides sideways (grip used)
+    // and how hard it is loaded, faster with speed.
+    if (isFinite(p.x) && f[base + 3] > 40 && camVel) {
+      const sideways = Math.min(1, Math.abs(camVel.clone().normalize().dot(side)) * 2.5 + f[25] * 0.6);
+      const rate = sideways * Math.min(1.6, f[base + 3] / 600) * Math.min(1, f[2] / 6) * 260;
+      sprayQ.push([k, p.clone(), side.clone(), rate]);
+    }
     base += 4;
   }
 }
 
+const sprayQ = [];
 // ---------------- HUD ----------------
 const fmt = (x, d = 0) => isFinite(x) ? x.toFixed(d) : '–';
 function hud(f) {
@@ -502,7 +607,7 @@ function hud(f) {
   $('howe').textContent = e > 0.05 ? fmt(f[17] * Math.cos(e), 1) + ' m' : 'straight';
   $('grip').textContent = fmt(f[25], 2) + ' of load';
   $('stp').textContent = fmt(f[1] * 1e3, 2) + ' ms · ' + fmt(f[12]) + ' · ' + effortLevel;
-  $('slow').textContent = isFinite(livePhone) ? (livePhone > 1 ? fmt(1 / livePhone, 2) + '× (lagging)' : '1.00×') : '–';
+  $('slow').textContent = isFinite(livePhone) ? (livePhone > 1.05 ? fmt(1 / livePhone, 2) + '× (lagging)' : '1.00×') : '–';
   $('tgt').textContent = isFinite(liveTarget) ? fmt(liveTarget, 2) + '× real time' : 'calibrating';
   const bar = $('tbar');
   const w = isFinite(liveTarget) ? Math.min(100, liveTarget * 50) : 0;
@@ -543,7 +648,7 @@ function setStick(which, v) {
   sendCmd();
 }
 function onDown(e) {
-  if (e.target.closest('#sheet,#menu,#banner button')) return;
+  if (e.target.closest('#sheet,#menu,#view,#banner button')) return;
   for (const t of e.changedTouches || [e]) {
     const which = t.clientX < window.innerWidth / 2 ? 'L' : 'R';
     const s = sticks[which]; if (s.id !== null) continue;
@@ -578,12 +683,23 @@ function keyCmd() {
   cmd.flex = k('KeyW') - k('KeyS'); cmd.rot = k('KeyD') - k('KeyA');
   sendCmd();
 }
-window.addEventListener('keydown', e => { if (e.target.closest && e.target.closest('#sheet')) return; if (e.code === 'KeyR') start(); if (!e.repeat && e.code === 'KeyQ') skate(-1); if (!e.repeat && e.code === 'KeyE') skate(1); keys.add(e.code); keyCmd(); $('hint').style.display = 'none'; });
+window.addEventListener('keydown', e => { if (e.target.closest && e.target.closest('#sheet')) return; if (e.code === 'KeyR') start(); if (!e.repeat && e.code === 'KeyV') toggleView(); if (!e.repeat && e.code === 'KeyL') nextLevel(); if (!e.repeat && e.code === 'KeyQ') skate(-1); if (!e.repeat && e.code === 'KeyE') skate(1); keys.add(e.code); keyCmd(); $('hint').style.display = 'none'; });
 window.addEventListener('keyup', e => { keys.delete(e.code); keyCmd(); });
 let cmdDirty = false;
 function sendCmd() { cmdDirty = true; }
+// The turn: leaning steers the skis a little into the turn too (a carve
+// with some skid: 0.2 of the lean). The left thumb adds skid the same way
+// (squared response), or, held against the lean, takes the skid away:
+// thumbs opposite and full is a pure carve.
+const AUTO_SKID = 0.2;
+function turnRot() {
+  const auto = AUTO_SKID * cmd.tip, r = cmd.rot;
+  if (cmd.tip !== 0 && r !== 0 && Math.sign(r) === -Math.sign(cmd.tip)) return auto * (1 - Math.min(1, Math.abs(r)));
+  return Math.max(-1, Math.min(1, auto + r * Math.abs(r)));
+}
 // Skating: a quick tap of a thumb (or L1 / R1, Q / E) pushes off that
 // foot; alternate them to skate.
+function nextLevel() { cfg.level = ((cfg.level | 0) + 1) % LEVELS.length; start(); }
 function skate(side) { if (worker) worker.postMessage({ type: 'skate', side }); }
 
 // ---------------- worker ----------------
@@ -600,6 +716,7 @@ worker.onmessage = ev => {
     else if (m.down) banner('Down', 'The skier fell. Tap to go again from the top.', null, 'Restart');
   }
   else if (m.type === 'episode') { onEpisode(m.episode); }
+  else if (m.type === 'spike') { addSpike(Object.assign({ kind: 'physics', at: new Date().toISOString(), level: cfg.level, seed: cfg.seed, fpv }, m.spike)); }
   else if (m.type === 'session') { onSession(m); }
 };
 let calInfo = null;
@@ -611,7 +728,8 @@ function start() {
   episodesUI(); camReady = false;
   banner('Edge', 'Building the run…', null);
   saveCfg();
-  worker.postMessage({ type: 'new', cfg: { seed: cfg.seed | 0, snow: cfg.snow | 0, ski: cfg.ski | 0, speed: +cfg.speed, snowName: SNOWS[cfg.snow], skiName: cfg.ski ? 'carver' : 'GS' } });
+  const L = LEVELS[cfg.level | 0] || LEVELS[0]; $('lvl').innerHTML = ''; $('lvl').append(L[0]); { const sm = document.createElement('small'); sm.textContent = L[1]; $('lvl').append(sm); }
+  worker.postMessage({ type: 'new', cfg: { seed: cfg.seed | 0, snow: cfg.snow | 0, ski: cfg.ski | 0, speed: +cfg.speed, level: cfg.level | 0, snowName: SNOWS[cfg.snow], skiName: cfg.ski ? 'carver' : 'GS' } });
 }
 (async () => {
   banner('Edge', 'Loading the physics…', 0);
@@ -623,6 +741,34 @@ function start() {
   worker.postMessage({ type: 'init', bytes: bytes.buffer }, [bytes.buffer]);
 })();
 document.addEventListener('visibilitychange', () => worker.postMessage({ type: document.hidden ? 'pause' : 'resume' }));
+
+// ---------------- lag spikes ----------------
+let spikes = [];
+try { spikes = JSON.parse(localStorage.getItem('edge-spikes') || '[]'); } catch (e) { spikes = []; }
+function addSpike(sp) {
+  spikes.push(sp); while (spikes.length > 30) spikes.shift();
+  try { localStorage.setItem('edge-spikes', JSON.stringify(spikes)); } catch (e) { spikes.splice(0, Math.ceil(spikes.length / 2)); }
+  spikesUI();
+}
+function spikeText(sp) {
+  const head = Object.entries(sp).filter(([k]) => k !== 'csv').map(([k, v]) => `${k}=${v}`).join(' ');
+  return head + (sp.csv ? '\n' + sp.csv : '');
+}
+function spikesUI() {
+  const el = $('spklist'); if (!el) return;
+  el.textContent = '';
+  if (!spikes.length) { const d = document.createElement('div'); d.className = 'note'; d.textContent = 'None yet.'; el.appendChild(d); return; }
+  for (const sp of spikes.slice().reverse().slice(0, 12)) {
+    const d = document.createElement('div'); d.className = 'ep';
+    d.textContent = sp.kind === 'render' ? `render · ${sp.frame_ms} ms frame · ${sp.draw_calls} draws · ${sp.triangles} tris · ${LEVELS[sp.level] ? LEVELS[sp.level][0] : ''}` : `physics · worst step ${sp.worst_ms} ms (${sp.worst_rt}× its time) at t ${sp.t} s · ${sp.cause} · ${LEVELS[sp.level] ? LEVELS[sp.level][0] : ''}`;
+    el.appendChild(d);
+  }
+}
+$('spkcopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(spikes.map(spikeText).join('\n\n')); $('spkcopy').textContent = 'Copied ' + spikes.length; } catch (e) { $('spkcopy').textContent = 'Copy failed'; } });
+$('spkclear').addEventListener('click', () => { spikes = []; try { localStorage.removeItem('edge-spikes'); } catch (e) {} spikesUI(); });
+spikesUI();
+$('view').addEventListener('click', e => { e.stopPropagation(); toggleView(); });
+$('view').addEventListener('touchstart', e => e.stopPropagation(), { passive: true });
 
 // ---------------- recorder: saving ----------------
 (async () => {
@@ -685,6 +831,8 @@ $('menu').addEventListener('click', () => { sheet.classList.add('open'); statsUI
 $('close').addEventListener('click', () => sheet.classList.remove('open'));
 SNOWS.forEach((s, i) => { const o = document.createElement('option'); o.value = i; o.textContent = s; $('snow').appendChild(o); });
 function cfgUI() {
+  if (!$('level').options.length) LEVELS.forEach(([n], i) => { const o = document.createElement('option'); o.value = i; o.textContent = n; $('level').appendChild(o); });
+  $('level').value = cfg.level | 0;
   $('seed').value = cfg.seed; $('snow').value = cfg.snow; $('speed').value = cfg.speed; $('speedv').textContent = cfg.speed;
   for (const b of $('skis').children) b.setAttribute('aria-pressed', String(+b.dataset.v === cfg.ski));
 }
@@ -692,6 +840,7 @@ cfgUI();
 $('seed').addEventListener('change', () => { cfg.seed = Math.max(1, Math.min(99999, +$('seed').value | 0)); cfgUI(); });
 $('dice').addEventListener('click', () => { cfg.seed = 1 + Math.floor(Math.random() * 99999); cfgUI(); });
 $('snow').addEventListener('change', () => { cfg.snow = +$('snow').value; });
+$('level').addEventListener('change', () => { cfg.level = +$('level').value; });
 $('speed').addEventListener('input', () => { cfg.speed = +$('speed').value; $('speedv').textContent = cfg.speed; });
 for (const b of $('skis').children) b.addEventListener('click', () => { cfg.ski = +b.dataset.v; cfgUI(); });
 $('go').addEventListener('click', () => { sheet.classList.remove('open'); start(); });
@@ -723,7 +872,7 @@ function episodesUI() {
 // ---------------- gamepad (PS5 / any standard mapping) ----------------
 // Left stick: skid (x), stand / tuck (y up / down). Right stick: lean (x),
 // weight fore / aft (y up / down). Options (9) or touchpad (17) restarts.
-let padOn = false, padRestart = false, padSk = [false, false];
+let padOn = false, padRestart = false, padSk = [false, false], padV = false, padL = false;
 const padDead = (x, y) => { const m = Math.hypot(x, y); if (m < 0.12) return [0, 0]; const k = Math.min(1, (m - 0.12) / 0.83) / m; return [x * k, y * k]; };
 function pollPad() {
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -738,6 +887,8 @@ function pollPad() {
     if (c.tip !== cmd.tip || c.fa !== cmd.fa || c.flex !== cmd.flex || c.rot !== cmd.rot) { Object.assign(cmd, c); sendCmd(); }
   }
   [[4, 10], [5, 11]].forEach((bs, k) => { const d = bs.some(b => p.buttons[b] && p.buttons[b].pressed); if (d && !padSk[k]) skate(k ? 1 : -1); padSk[k] = d; });
+  const bv = !!(p.buttons[3] && p.buttons[3].pressed); if (bv && !padV) toggleView(); padV = bv;
+  const bl = !!(p.buttons[8] && p.buttons[8].pressed) || !!(p.buttons[2] && p.buttons[2].pressed); if (bl && !padL) nextLevel(); padL = bl;
   const r = (p.buttons[9] && p.buttons[9].pressed) || (p.buttons[17] && p.buttons[17].pressed);
   if (r && !padRestart) start();
   padRestart = r;
@@ -748,13 +899,20 @@ let lastT = performance.now(), uiT = 0;
 function loop(now) {
   const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
   pollPad();
-  if (cmdDirty) { cmdDirty = false; worker.postMessage({ type: 'cmd', c: [cmd.tip, cmd.fa, cmd.flex, cmd.rot * Math.abs(cmd.rot)] }); }
+  if (cmdDirty) { cmdDirty = false; worker.postMessage({ type: 'cmd', c: [cmd.tip, cmd.fa, cmd.flex, turnRot()] }); }
   if (frame) {
     if (fresh) { applyFrame(frame); fresh = false; }
     updateCamera(frame, dt);
+    for (const [k, p, side, rate] of sprayQ) spray.emit(k, p, camVel || p, side, rate, Math.min(dt, 0.05));
+    sprayQ.length = 0;
     uiT += dt; if (uiT > 0.1) { uiT = 0; hud(frame); if (sheet.classList.contains('open')) statsUI(); }
   }
+  spray.update(dt);
+  spray.mat.uniforms.scale.value = window.innerHeight * renderer.getPixelRatio() * 0.9;
   renderer.render(scene, camera);
+  // A drawn frame over 150 ms (not a hidden tab): kept as a render spike.
+  const realDt = now - (loop.prev || now); loop.prev = now;
+  if (realDt > 150 && !document.hidden && frame) addSpike({ kind: 'render', at: new Date().toISOString(), frame_ms: +realDt.toFixed(1), game_t: frame[0], draw_calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, level: cfg.level, fpv });
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);

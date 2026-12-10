@@ -186,6 +186,30 @@ chan.port1.onmessage = tick;
 function schedule() { chan.port2.postMessage(0); }
 
 let lastPost = 0, rtfWindow = [];
+// Lag spikes (flight build): a step taking over 6× its game time and over
+// 25 ms keeps 0.5 s of steps before and after, and says what was going on.
+let spk = { ring: [], open: null, last: -1e9 };
+const SPK_COLS = ['t_s', 'h_ms', 'wall_ms', 'newton_its', 'line_evals', 'solves', 'cols_L', 'cols_R', 'speed_ms', 'edge_L_deg', 'edge_R_deg', 'load_L_N', 'load_R_N', 'g', 'airborne', 'effort'];
+function spikeRow(row, wall) { return [row[R.t].toFixed(4), (row[R.h] * 1e3).toFixed(2), wall.toFixed(2), row[R.iters], row[R.line], row[R.solves], row[R.colL], row[R.colR], row[R.speed].toFixed(2), row[R.edgeL].toFixed(1), row[R.edgeR].toFixed(1), row[R.loadL].toFixed(0), row[R.loadR].toFixed(0), row[R.g].toFixed(2), row[R.air], effort].join(','); }
+function spikeStep(row, wall) {
+  const t = row[R.t], h = row[R.h];
+  spk.ring.push([t, row, wall]);
+  while (spk.ring.length && spk.ring[0][0] < t - 0.5) spk.ring.shift();
+  if (spk.open) {
+    spk.open.rows.push([t, row, wall]);
+    if (wall > spk.open.worst) spk.open.worst = wall, spk.open.worstRow = row;
+    if (t > spk.open.t + 0.5) {
+      const o = spk.open, rows = o.rows, w = o.worstRow;
+      const before = rows.filter(r => r[0] < o.t);
+      const wasAir = before.slice(-60).some(r => r[1][R.air] > 0);
+      const cause = w[R.solves] > 1 ? 'split / retried solve' : (wasAir && w[R.air] === 0 ? 'landing' : (w[R.iters] >= 15 ? 'many Newton iterations' : (w[R.colL] + w[R.colR] > 1500 ? 'many contact columns' : 'slow step')));
+      postMessage({ type: 'spike', spike: { t: o.t.toFixed(2), worst_ms: o.worst.toFixed(1), worst_rt: (o.worst / (w[R.h] * 1000)).toFixed(1), cause, iters: w[R.iters], solves: w[R.solves], cols: w[R.colL] + w[R.colR], speed: w[R.speed].toFixed(1), csv: SPK_COLS.join(',') + '\n' + rows.map(r => spikeRow(r[1], r[2])).join('\n') } });
+      spk.last = t; spk.open = null;
+    }
+  } else if (wall > 25 && wall > 6 * h * 1000 && t - spk.last > 1.0) {
+    spk.open = { t, worst: wall, worstRow: row, rows: spk.ring.slice() };
+  }
+}
 // Real-time pacing: game time never runs ahead of the wall clock; when the
 // physics falls behind, the anchor moves (slow motion, no catching up).
 let anchor = null; // { wall: ms, game: s }
@@ -227,6 +251,7 @@ function tick() {
     const row = Float64Array.from(f64(ex.edge_play_row(), ROW));
     gameT = row[R.t];
     record(row, wall);
+    spikeStep(row, wall);
     rtfWindow.push([row[R.h], wall / 1000]);
     govern(row[R.h], wall / 1000);
     stepped++;
@@ -261,7 +286,8 @@ onmessage = async (ev) => {
     if (rec && rec.episode) closeEpisode();
     if (rec && cfg && rec.game > 0) postMessage({ type: 'session', stats: stats(), inputs: rec.inputs, calib: calibInfo });
     cfg = m.cfg;
-    ex.edge_play_new(cfg.seed, cfg.snow, cfg.ski, cfg.speed);
+    ex.edge_play_new(cfg.seed, cfg.snow, cfg.ski, cfg.speed, cfg.level | 0);
+    spk = { ring: [], open: null, last: -1e9 };
     const every = 1;
     const sp = ex.edge_play_surface(every);
     const sn = ex.edge_play_len();

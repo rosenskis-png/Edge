@@ -56,8 +56,8 @@ thread_local! {
 /// Prototype: new run (seed, snow index, ski 0 GS / 1 carver, launch
 /// speed m/s).
 #[unsafe(no_mangle)]
-pub extern "C" fn edge_play_new(seed: u32, snow: u32, ski: u32, speed: f64) {
-    play::new_session(seed, snow, ski, speed);
+pub extern "C" fn edge_play_new(seed: u32, snow: u32, ski: u32, speed: f64, level: u32) {
+    play::new_session(seed, snow, ski, speed, level);
 }
 
 /// Prototype: the player's commands (each −1…1), from the next step on.

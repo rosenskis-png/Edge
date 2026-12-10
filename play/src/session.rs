@@ -99,11 +99,13 @@ pub struct Config {
     pub ski: &'static str,
     /// Speed (m/s) at the launch, straight down the run.
     pub speed: f64,
+    /// Flight build: the level (index into `terrain::LEVELS`).
+    pub level: u32,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { fid: Fidelity::default(), seed: 1, snow: 3, ski: "ca", speed: 3.0 }
+        Self { fid: Fidelity::default(), seed: 1, snow: 3, ski: "ca", speed: 3.0, level: 0 }
     }
 }
 
@@ -242,6 +244,9 @@ pub struct Session {
     pub upright: SystemId,
     pub drag: SystemId,
     pub push: SystemId,
+    /// When the skis last left the snow (NaN on it), and soft landings taken.
+    pub air_since: f64,
+    pub landings: u32,
     /// The last skating push: its foot (−1 left, +1 right) and start time.
     pub skate: (f64, f64),
     pub world: World,
@@ -281,11 +286,11 @@ pub fn edge_angle(r: &Mat3, n: Vec3) -> f64 {
 
 impl Session {
     pub fn new(cfg: Config) -> Self {
-        let run = terrain::generate(cfg.seed);
+        let run = terrain::generate(cfg.seed, cfg.level);
         let field = Arc::new(run.field.clone());
         let pack = snowpack(cfg.snow);
         // World origin at the start point, on the snow.
-        let (x0, y0) = terrain::START;
+        let (x0, y0) = run.start;
         let z0 = field.height(x0, y0);
         let terrain = Terrain::field(Vec3::new(-x0, -y0, -z0), field.clone());
         let fid = cfg.fid;
@@ -355,7 +360,7 @@ impl Session {
         let carried = skier.mass(&world) + skis.iter().map(|s| s.mass(&world)).sum::<f64>();
         let skis: [SkiModel; 2] = skis.try_into().unwrap_or_else(|_| unreachable!());
         let settle_steps = (SETTLE / fid.h).round() as u64;
-        let mut s = Self { upright, drag, push, skate: (0.0, f64::NEG_INFINITY), world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, down_since: f64::NAN, settle_steps, launched: false, failed: None, last: StepRow::default() };
+        let mut s = Self { upright, drag, push, skate: (0.0, f64::NEG_INFINITY), air_since: f64::NAN, landings: 0, world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, down_since: f64::NAN, settle_steps, launched: false, failed: None, last: StepRow::default() };
         s.adjust_step();
         s
     }
@@ -454,6 +459,7 @@ impl Session {
         u.up = up;
         u.fwd = fwd;
         let h = self.world.h();
+        self.soft_landing(h);
         match self.world.step_retry(RETRY_DEPTH) {
             Ok((st, solves)) => {
                 self.steps += 1;
@@ -490,6 +496,55 @@ impl Session {
                 Err(msg)
             }
         }
+    }
+
+    /// Flight build, a landing cheat: after 0.15 s in the air, in the step
+    /// before a ski reaches the snow, every body's velocity into the snow
+    /// is cut to 15% and its spin to 30%. Speed along the snow is kept. One
+    /// soft touch then takes the place of the bounces of a real landing,
+    /// which cost the solver 20–40 iterations and split steps each.
+    fn soft_landing(&mut self, h: f64) {
+        let on = self.contacts.iter().enumerate().any(|(k, _)| self.contact(k).last_columns > 0);
+        let t = self.world.t;
+        if on {
+            self.air_since = f64::NAN;
+            return;
+        }
+        if self.air_since.is_nan() {
+            self.air_since = t;
+        }
+        if !self.launched || t - self.air_since < 0.15 {
+            return;
+        }
+        let terrain = &self.world.snow.terrain;
+        // Closest approach of any ski node, and the closing speed there.
+        let mut close = false;
+        for ski in &self.skis {
+            for &b in &ski.bodies {
+                let bd = &self.world.bodies[b];
+                let n = terrain.normal(bd.x.x, bd.x.y);
+                let gap = (bd.x.z - terrain.height(bd.x.x, bd.x.y)) * n.z;
+                let vn = bd.v.dot(n);
+                if gap < 0.08 + (-vn).max(0.0) * 2.5 * h {
+                    close = true;
+                }
+            }
+        }
+        if !close {
+            return;
+        }
+        let p = self.world.bodies[self.skier.trunk].x;
+        let n = terrain.normal(p.x, p.y);
+        for b in self.world.bodies.iter_mut().filter(|b| b.is_dynamic()) {
+            let vn = b.v.dot(n);
+            if vn < 0.0 {
+                b.v = b.v - n * (0.85 * vn);
+            }
+            b.w = b.w * 0.3;
+            b.reset_history();
+        }
+        self.air_since = f64::NAN;
+        self.landings += 1;
     }
 
     /// A skating push off foot `side` (−1 left, +1 right): taken only
@@ -549,6 +604,11 @@ impl Session {
     /// The trunk on the snow, or tipped past 80° from its normal.
     pub fn down(&self) -> bool {
         let b = &self.world.bodies[self.skier.trunk];
+        // Flight build: into a tree trunk (0.25 m, plus the body's 0.2 m).
+        let p = self.to_field(b.x);
+        if self.run.trees.iter().any(|t| (t[0] - p.x).powi(2) + (t[1] - p.y).powi(2) < 0.45 * 0.45) {
+            return true;
+        }
         let n = self.world.snow.terrain.normal(b.x.x, b.x.y);
         self.trunk_height() < 0.25 || b.rot().col(2).dot(n) < det::cos(80f64.to_radians())
     }

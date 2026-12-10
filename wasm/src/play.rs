@@ -30,8 +30,8 @@ thread_local! {
 
 /// New run: seed, snow index (`session::SNOWS`), ski (0 GS, 1 carver),
 /// launch speed (m/s).
-pub fn new_session(seed: u32, snow: u32, ski: u32, speed: f64) {
-    let cfg = Config { fid: Default::default(), seed: u64::from(seed), snow, ski: if ski == 0 { "gs" } else { "ca" }, speed };
+pub fn new_session(seed: u32, snow: u32, ski: u32, speed: f64, level: u32) {
+    let cfg = Config { fid: Default::default(), seed: u64::from(seed), snow, ski: if ski == 0 { "gs" } else { "ca" }, speed, level };
     let s = Session::new(cfg);
     S.with(|st| *st.borrow_mut() = Some(State { s, row: [0.0; ROW], frame: Vec::new(), surface: Vec::new(), lines: Vec::new() }));
 }
@@ -246,18 +246,20 @@ pub fn surface_dims(every: u32) -> [f64; 3] {
 
 /// The trail: its centre (field y) and half-width at every control
 /// column along x, then the rollers' x. Layout: n, centres…, widths…,
-/// m, rollers….
+/// m, rollers…, k, trees (x, y, height)….
 pub fn lines() -> (*const f64, usize) {
     S.with(|st| {
         let mut b = st.borrow_mut();
         let Some(x) = b.as_mut() else { return (core::ptr::null(), 0) };
         let run = &x.s.run;
-        let half = 0.5 * edge_play::terrain::WIDTH;
+        let half = 0.5 * (run.field.ny - 1) as f64 * run.field.spacing;
         let mut v = vec![run.centre.len() as f64];
         v.extend(run.centre.iter().map(|c| c + half));
         v.extend_from_slice(&run.half_width);
         v.push(run.rollers.len() as f64);
         v.extend_from_slice(&run.rollers);
+        v.push(run.trees.len() as f64);
+        v.extend(run.trees.iter().flatten());
         x.lines = v;
         (x.lines.as_ptr(), x.lines.len())
     })
@@ -267,7 +269,7 @@ pub fn lines() -> (*const f64, usize) {
 mod tests {
     #[test]
     fn play_session_runs() {
-        super::new_session(1, 2, 1, 8.0);
+        super::new_session(1, 2, 1, 8.0, 3);
         for _ in 0..30 {
             assert_eq!(super::step(), 1);
         }
