@@ -236,3 +236,69 @@ Not done:
 - No steered GS run against the gates headlessly.
 - The ragdoll is not physics.
 - The frame rate on real hardware is not measured here.
+
+### Flight build: what the prototype found (2026-12-10)
+
+This build was an exercise to find problems that the coding before it had missed. The final game is meant to drop the simplifications. Below are the ski and snow findings that were not expected, then what an iPhone session showed.
+
+**Findings on ski, snow and rider physics**
+
+1. **Balance was the missing physics, not the snow.**
+   - The ski–snow contact behaved like skiing from the first run: carves, skids, chatter and airs.
+   - The rider could not stay up without help. This branch needed an upright torque on the trunk, plus a soft hold on its heading. Without the heading hold, the trunk's yaw drifted against the skis, the leg targets twisted the boots, and the skier pitched over within 2–3 s of the first turn.
+   - The final game needs a balance controller that works through the legs (decision 0017). The largest gap is there.
+2. **The felt foot force is the wrong thing to balance on, both on the snow and in the air.**
+   - *On the snow:* following it, 50 ms late and filtered over 30 ms, fed the snow's chatter back into the lean. The edges swung 0–54° at about a 1 s period under a constant command: a delayed loop closed through the contact.
+   - *In the air:* the felt force is drag alone, about 0.1 g. Leaning into it stood the body plumb over a 33° landing, so every table was unlandable.
+   - Real skiers set the body line from the terrain they see ahead and from the vestibular sense, and they anticipate. The final rider's balance target needs that feed-forward from the terrain, not only proprioception.
+3. **A discrete mode switch in the rider is a hazard of its own.** The iPhone spikes showed this; see below.
+   - The rider's "airborne" flag comes from the delayed, filtered felt force, so it lags the real contact by about 0.1 s.
+   - On the Hanging face it missed short hops. The rider used its on-snow rule in the air and its air rule at the touchdown. The two rules' targets were 20–30° apart, the on-snow one at its 60° clamp, standing the body plumb on a 53° face.
+   - The upright torque then yanked the body toward each target in turn, at up to ~450°/s. Each change of target split steps even with nothing touching.
+   - Lesson: blend the targets continuously, by the contact's own state, never by a lagged threshold.
+4. **A flat ski hardly resists pivoting or sliding.**
+   - A 90° skid on a flat base glides and keeps speeding up. Braking comes only from the edge.
+   - At full stick the leg's 60 N·m limit still turns a flat ski 90° in about 0.4 s.
+   - This is correct physics, but it surprised the game design: "skid to slow" has to mean "skid on edge". A hard hockey stop chatters, with the skis leaving the snow between hits, as real ones do.
+5. **Landings, not turns, set the cost, and set it at the moment of touchdown.**
+   - A flat ski at touchdown meets 1,300–3,000 columns, against 150–200 in a carve. The bounces of a real touchdown took 20–40 Newton iterations and split steps each.
+   - This branch hides that with the soft-landing cheat. The final game cannot. It needs a touchdown the integrator can follow: locating the contact event, or a smaller step only there.
+   - It also needs the snow's real compliance under impact. Snow compacts over centimetres, which spreads the load over tens of milliseconds. A 4 ms step resolves a column that goes from 0 to 10 kN only coarsely.
+6. **Newton against non-smooth snow.**
+   - In turns Newton spends about 10 iterations in a rough phase before it converges.
+   - Fewer iterations per step were not cheaper: early-accepted steps make the next ones harder.
+   - A single iteration (linearly implicit) let the skis sink through the snow within 0.15 s.
+   - A wild line-search trial could pose an element over square metres, which rasterised millions of columns and ran out of memory. The fix was a trust region of 5 cm and 0.3 rad per trial.
+7. **Terrain geometry that a height field cannot hold.**
+   - Cornices and overhangs are drawn only; the physics has just the drop.
+   - Vertical rock is a very steep height field.
+   - One global curvature bound forced the snow to be round wherever there were walls and lips, so the bound is now taken per level, over snow only.
+   - The predicted contact region went stale after an air: the stored motion was from before take-off.
+   - The final game needs real 3-D obstacle geometry, at least for rock and cornices, apart from the snow surface.
+8. **Rock is not a material in the physics.**
+   - In this build rock is snow-contact geometry carrying a code. Losing control on it, the scrape (0.4 of the weight) and the knock-down are game rules.
+   - In the final game, rock should be a contact material: rigid, an edge cannot bite, with a friction of its own. The user's "zero control on rock" should then come out of the physics.
+9. **Falls and landings are judged by thresholds** (impact speed, tilt, pitch, being down for 0.4 s, a cost-based fall). In the final game a fall should be the balance failing, not a rule.
+10. **Determinism holds on the device.**
+    - Three restarts of the Hanging face on an iPhone logged identical physics rows for t 0.59–1.59 s, before the inputs diverged.
+    - The same touchdown cost the same each time: 11–13 ms at t 0.98 and 25–30 ms at t 1.09.
+
+**An iPhone session, Hanging face (level 7), 17 physics spikes**
+
+- **Normal running is within budget.** Steady steps take 1–4 ms of wall time for 4 ms of game time, about 0.25–1.0×.
+- **Every spike was a split or retried solve.** There were two triggers:
+  - **Touchdown.**
+    - The column count goes from 0 to 100–400 in one step, and the loads reach 5–20 kN per ski within one or two steps.
+    - The solve splits 5–10 times, costing 100–384 ms. The worst was 384 ms, 96× its step, landing at 34 m/s.
+    - Many of these touchdowns follow flights of 0.15–0.25 s, so the soft-landing cheat should have fired, and the 10–20 g loads say it did not.
+    - Not checked: the cheat measures the gap at the ski *nodes*, with the vertical gap times n_z. A ski rolled 40–60° on a 53° face touches with its edge first. This is the likely miss.
+  - **A change of rider target in the air.**
+    - These steps have no contact columns and need 2–4 solves, at 6–30 ms. They begin exactly where the lagged airborne flag flips (finding 3).
+    - Lesser but frequent: 0.25 s at 2 solves each, during every hop.
+- **A hop cycle.** On the face at 33–40 m/s the skier bounced at about 3 Hz for more than 10 s: about 0.1 s on the snow at 10–20 g, then 0.2–0.3 s in the air, with the edges going between 35° and 65°. The causes are findings 3 and 5 together. It is not skiing, and it is where most of the cost went.
+- **Render spikes.**
+  - Frames of 0.65–2.3 s came at the fall-and-restart transitions (game time 11–19 s). This is likely the level and ragdoll setup counted as a frame, not the drawing.
+  - One "frame" of 617 s is the phone asleep or the app in the background. The recorder should skip hidden time.
+  - The open peak draws 1.06–1.14 M triangles; that should be measured on the phone before it is trusted.
+
+Not done: none of these is fixed on this branch. The soft-landing miss is an inference from the logs, not reproduced headlessly.
