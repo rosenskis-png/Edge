@@ -44,6 +44,15 @@ pub fn set_cmd(tip: f64, fore_aft: f64, flex: f64, rotary: f64) {
     });
 }
 
+/// Flight build: a skating push off foot `side` (−1 left, +1 right).
+pub fn skate(side: f64) {
+    S.with(|st| {
+        if let Some(x) = st.borrow_mut().as_mut() {
+            x.s.skate(side);
+        }
+    });
+}
+
 /// Solver effort level (see `Session::set_effort`).
 pub fn set_effort(level: u32) {
     S.with(|st| {

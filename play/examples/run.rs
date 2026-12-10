@@ -29,6 +29,7 @@ fn script(name: &str, t: f64) -> Commands {
             c.rotary = 1.0;
             c.tip = 0.2;
         }
+        // Flight branch: "skate" pushes are taken in main().
         // Flight branch: CMD="tip,fore_aft,flex,rotary" held from 0.6 s;
         // "stop" skids the skis 90° across the motion from 1.5 s.
         "stop" if t > 1.5 => c.rotary = 1.0,
@@ -74,6 +75,10 @@ fn main() {
             break;
         }
         s.cmd = script(&name, t - launch_t);
+        if name == "skate" && t - launch_t > 0.6 {
+            let k = ((t - launch_t - 0.6) / env("TAP").unwrap_or(0.5)).floor() as i64;
+            s.skate(if k % 2 == 0 { -1.0 } else { 1.0 });
+        }
         let trace = std::env::var("TRACE").is_ok() && t > 2.0 && t < 2.2;
         if trace {
             s.world.newton_trace = Some(Vec::new());

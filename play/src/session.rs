@@ -126,9 +126,9 @@ pub fn body_spec(rider: &RiderParams) -> BodySpec {
         hip_below: rider.hip_below,
         hip_half: rider.hip_half,
         muscle: LegMuscle {
-            k: [2.5e4, 2.5e4, 2.5e4, 8.0e3, 8.0e3, 3.0e3],
+            k: [2.5e4, 2.5e4, 2.5e4, 8.0e3, 8.0e3, 1.5e3],
             c: [3.5e3, 3.5e3, 3.5e3, 9.0e2, 9.0e2, 120.0],
-            cap: [1.5 * w, 1.5 * w, 4.0 * w, 400.0, 400.0, 300.0],
+            cap: [1.5 * w, 1.5 * w, 4.0 * w, 400.0, 400.0, 60.0],
         },
         binding: BindingSpec { k: BINDING_K, k_heel_long: HEEL_K_LONG, kr: BINDING_KR, beta: BINDING_BETA, sole: BOOT_SOLE },
     }
@@ -176,6 +176,41 @@ impl edge_core::system::ForceSystem for Upright {
     edge_core::forward_terms!();
 }
 
+/// Flight build: a skating push (an assist, like the upright one): a set
+/// force on the trunk, the client's alternate taps' stand-in for the
+/// legs' push-off, which this rider cannot yet do.
+#[derive(Clone, Debug)]
+pub struct Push {
+    pub body: BodyId,
+    pub f: Vec3,
+}
+
+impl Push {
+    fn term<T: edge_core::math::Real>(&self, _i: usize, _ctx: &edge_core::system::EvalCtx, _s: &[edge_core::body::BodyState<T>], out: &mut [edge_core::body::Wrench<T>]) {
+        out[0] = edge_core::body::Wrench { f: Vec3::cst(self.f), t: Vec3::<T>::zero() };
+    }
+}
+
+impl edge_core::system::ForceSystem for Push {
+    fn name(&self) -> &str {
+        "skating push"
+    }
+    fn term_count(&self) -> usize {
+        1
+    }
+    fn term_bodies(&self, _i: usize) -> edge_core::system::TermBodies {
+        edge_core::system::TermBodies::one(self.body)
+    }
+    edge_core::forward_terms!();
+}
+
+/// Skating push: peak force (N), duration (s), the speed (m/s) it fades
+/// to nothing at, and its sideways share (away from the pushing foot).
+pub const SKATE_F: f64 = 420.0;
+pub const SKATE_T: f64 = 0.35;
+pub const SKATE_V: f64 = 9.0;
+pub const SKATE_SIDE: f64 = 0.25;
+
 /// One step's record (the recorder's row; the client adds wall time).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StepRow {
@@ -206,6 +241,9 @@ pub struct StepRow {
 pub struct Session {
     pub upright: SystemId,
     pub drag: SystemId,
+    pub push: SystemId,
+    /// The last skating push: its foot (−1 left, +1 right) and start time.
+    pub skate: (f64, f64),
     pub world: World,
     pub skis: [SkiModel; 2],
     pub contacts: [SystemId; 2],
@@ -247,7 +285,7 @@ impl Session {
         let field = Arc::new(run.field.clone());
         let pack = snowpack(cfg.snow);
         // World origin at the start point, on the snow.
-        let (x0, y0) = (terrain::START_X, run.centre[(terrain::START_X / terrain::SPACING) as usize] + 0.5 * terrain::WIDTH);
+        let (x0, y0) = terrain::START;
         let z0 = field.height(x0, y0);
         let terrain = Terrain::field(Vec3::new(-x0, -y0, -z0), field.clone());
         let fid = cfg.fid;
@@ -309,6 +347,7 @@ impl Session {
         let spec = body_spec(&rp);
         let skier = Skier::build(&mut world, [&skis[0], &skis[1]], &spec, rp.leg, &rot);
         let drag = world.add_system(Box::new(AirDrag { body: skier.trunk, k: AIR_K }));
+        let push = world.add_system(Box::new(Push { body: skier.trunk, f: Vec3::ZERO }));
         let upright = world.add_system(Box::new(Upright { body: skier.trunk, up: n, fwd: Vec3::X, k: UPRIGHT_K, k_yaw: UPRIGHT_K_YAW, c: UPRIGHT_C }));
         let contacts: Vec<SystemId> = contacts.into_iter().map(|c| world.add_system(Box::new(c))).collect();
         world.snow = Snow::new(terrain, pack.clone());
@@ -316,7 +355,7 @@ impl Session {
         let carried = skier.mass(&world) + skis.iter().map(|s| s.mass(&world)).sum::<f64>();
         let skis: [SkiModel; 2] = skis.try_into().unwrap_or_else(|_| unreachable!());
         let settle_steps = (SETTLE / fid.h).round() as u64;
-        let mut s = Self { upright, drag, world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, down_since: f64::NAN, settle_steps, launched: false, failed: None, last: StepRow::default() };
+        let mut s = Self { upright, drag, push, skate: (0.0, f64::NEG_INFINITY), world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, down_since: f64::NAN, settle_steps, launched: false, failed: None, last: StepRow::default() };
         s.adjust_step();
         s
     }
@@ -397,6 +436,20 @@ impl Session {
         // Tuck halves the frontal drag (C_dA ≈ 0.25 m² tucked, 0.5 upright).
         let flex = self.rider.moving().flex;
         self.world.system_mut::<AirDrag>(self.drag).k = AIR_K * (1.0 + 0.5 * flex.min(0.0));
+        // Skating: forward along the skis, a little away from the pushing
+        // foot, sin² over the push, fading with speed; only on the snow.
+        let u = (self.world.t - self.skate.1) / SKATE_T;
+        let f = if (0.0..1.0).contains(&u) && !self.rider.state.airborne {
+            let fx = skis_fwd - up * skis_fwd.dot(up);
+            let fx = fx * (1.0 / fx.norm().max(1e-9));
+            let left = up.cross(fx);
+            let s = det::sin(core::f64::consts::PI * u);
+            let fade = (1.0 - v.norm() / SKATE_V).max(0.0);
+            (fx + left * (self.skate.0 * SKATE_SIDE)) * (SKATE_F * s * s * fade)
+        } else {
+            Vec3::ZERO
+        };
+        self.world.system_mut::<Push>(self.push).f = f;
         let u = self.world.system_mut::<Upright>(self.upright);
         u.up = up;
         u.fwd = fwd;
@@ -436,6 +489,16 @@ impl Session {
                 self.failed = Some(msg.clone());
                 Err(msg)
             }
+        }
+    }
+
+    /// A skating push off foot `side` (−1 left, +1 right): taken only
+    /// alternating with the last one, once that one is done.
+    pub fn skate(&mut self, side: f64) {
+        let t = self.world.t;
+        let side = if side < 0.0 { -1.0 } else { 1.0 };
+        if self.launched && (side != self.skate.0 || t - self.skate.1 > 1.0) && t - self.skate.1 > 0.6 * SKATE_T {
+            self.skate = (side, t);
         }
     }
 

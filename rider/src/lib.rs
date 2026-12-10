@@ -156,7 +156,9 @@ impl Rider {
         c.tip += (cmd.tip.clamp(-1.0, 1.0) - c.tip) * a;
         c.fore_aft += (cmd.fore_aft.clamp(-1.0, 1.0) - c.fore_aft) * a;
         c.flex += (cmd.flex.clamp(-1.0, 1.0) - c.flex) * a;
-        c.rotary += (cmd.rotary.clamp(-1.0, 1.0) - c.rotary) * a;
+        // Flight build: the feet turn slower than the body tips (0.35 s).
+        let ar = if dt > 0.0 { dt / (0.35 + dt) } else { 1.0 };
+        c.rotary += (cmd.rotary.clamp(-1.0, 1.0) - c.rotary) * ar;
         // The senses as they arrive, a reflex delay late.
         self.hist.push_back(*s);
         while self.hist.len() > 1 && self.hist[1].t <= s.t - p.delay {

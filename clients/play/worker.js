@@ -217,7 +217,9 @@ function tick() {
     const now = performance.now();
     const target = anchor.game + (now - anchor.wall) / 1000;
     if (gameT >= target) { ahead = true; break; }
-    if (target - gameT > 0.1) anchor = { wall: now, game: gameT };
+    // Flight build: never faster than real time, not even to catch up:
+    // behind by more than a step or two, the clock lets go of the lag.
+    if (target - gameT > 0.02) anchor = { wall: now, game: gameT };
     const t0 = performance.now();
     const ok = ex.edge_play_step();
     const wall = performance.now() - t0;
@@ -277,6 +279,8 @@ onmessage = async (ev) => {
     running = true; schedule();
   } else if (m.type === 'cmd') {
     if (ex) ex.edge_play_cmd(m.c[0], m.c[1], m.c[2], m.c[3]);
+  } else if (m.type === 'skate') {
+    if (ex) ex.edge_play_skate(m.side);
   } else if (m.type === 'pause') {
     running = false; anchor = null;
   } else if (m.type === 'resume') {

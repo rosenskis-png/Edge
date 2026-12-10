@@ -72,3 +72,25 @@ Measured headless (seed 1, launch at 12 m/s; `CMD=tip,fore_aft,flex,rotary run c
 | Linked turns | Clean, with edges up to 62°. |
 
 Browser (headless Chromium, this VM): no console errors, and the phone meter reads 0.78× real time.
+
+### Flight build, second pass (2026-12-10)
+
+- **Real time is a ceiling.** The worker used to catch up a lag of up to 0.1 s by running fast. It now lets go of any lag over 0.02 s, so game time never runs faster than the wall clock, though it can fall behind. Headless Chromium measured 0.95–0.97 game seconds per wall second. The HUD shows the game speed: 1.00×, or the lagging rate.
+- **The mountain is a peak.** `terrain::generate` now builds a 1300 m square field with the summit at its centre, and the run starts on the summit. Its features:
+  - A radial pitch profile: a rounded top (0–7°), a blue shoulder, a red pitch, then random pitches of 18–42° with benches, a runout, and a lip at the edge that turns the skier back.
+  - Aspect: some sides are up to ±20% steeper than others.
+  - Big ridges and bowls from θ harmonics 3–7, whose height grows with r.
+  - Spines, rolls and undulation, as plane waves in random directions.
+  - Ten arcs of rock band, seven radial couloirs, and pillows.
+
+  For seed 7, the steepest point is 66.6°, 59% of the ring at 150–520 m is over 30°, and the curvature bound is 0.69 /m. The trees grow below a line 130 m under the summit.
+- **Skating** (an assist, like the upright one). Alternate quick taps of the two thumbs push off alternate feet (gamepad L1/R1 or the stick clicks; keys Q/E). Each push is a force on the trunk along the skis, angled 25% away from the pushing foot. It rises and falls as sin² over 0.35 s, peaks at 420 N, fades linearly to nothing at 9 m/s, and acts only on the snow. A push off the same foot twice is taken only after 1 s.
+  - From the summit at 0.5 m/s with no input, the skier stays put.
+  - Pushing every 0.5 s takes it to 1.35 m/s in 1 s and 3 m/s in 3.6 s, and then the slope takes over.
+- **Skid, softer.**
+  - The left stick is squared, so half stick asks for 22°, not 45°.
+  - The feet turn with a 0.35 s time constant, against 0.15 s for the lean.
+  - The leg's yaw stiffness and torque limit are back to the prototype's (1.5e3 N·m/rad, 60 N·m).
+
+  The torque limit hardly matters on a flat ski: a sliding flat ski resists pivoting very little, so at full stick it still reaches 90° in about 0.4 s (12 m/s, tip 0). On edge, the snow holds it: a 0.6 tip with stick 0.3 settles at a 25° skid and carves down to 4 m/s. Because the body line now follows the whole felt force, a skid at tip 0 brakes and leans the body back, and the edge then builds to about 28°. At full stick it stops from 12 m/s in about 2 s.
+- **Camera.** It follows the direction of travel above 2 m/s, so a skid doesn't swing it round.

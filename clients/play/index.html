@@ -84,7 +84,7 @@ td{padding:4px 0;border-bottom:1px solid rgba(255,255,255,.08)}td:last-child{tex
   </div>
 </div>
 <div id="cost" class="panel">
-  <div class="row"><span>Phone</span><b id="slow">–</b></div>
+  <div class="row"><span>Game speed</span><b id="slow">–</b></div>
   <div class="row"><span>Target desktop</span><b id="tgt">–</b></div>
   <div class="meter"><i id="tbar"></i><em></em></div>
   <div class="row"><span><span id="recdot"></span>Over budget</span><span id="over">–</span></div>
@@ -94,7 +94,7 @@ td{padding:4px 0;border-bottom:1px solid rgba(255,255,255,.08)}td:last-child{tex
 <div id="banner"><h1 id="btitle">Edge</h1><p id="btext">Loading the physics…</p><div class="bar"><i id="bprog"></i></div><button class="b" id="bbtn" hidden>Restart</button></div>
 <div class="stick" id="stickL"><b>skid · tuck / stand</b><i></i></div>
 <div class="stick" id="stickR"><b>lean · weight fore / aft</b><i></i></div>
-<div id="hint">Right thumb: lean left / right to turn, push up for weight forward, pull back for weight aft. Left thumb: skid the skis left / right (up to 90° across your motion; skid and lean the same way to stop), down to tuck, up to stand (flick to pop). Gamepad: same sticks; Options restarts. Keys: arrows lean / weight, A D skid, W S stand / tuck, R restart.</div>
+<div id="hint">Right thumb: lean left / right to turn, push up for weight forward, pull back for weight aft. Left thumb: skid the skis left / right (up to 90° across your motion; skid and lean the same way to stop), down to tuck, up to stand (flick to pop). Tap left and right thumbs in turn to skate (gamepad L1 / R1, keys Q / E). Gamepad: same sticks; Options restarts. Keys: arrows lean / weight, A D skid, W S stand / tuck, R restart.</div>
 <aside id="sheet" aria-label="Settings and recorder">
   <button class="b ghost" id="close">Close</button>
   <h2>Run</h2>
@@ -270,11 +270,12 @@ function buildWorld(w) {
   let s = 777; const rnd = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
   const trees = [];
   const L = (nx - 1) * d, Wd = (ny - 1) * d;
-  const treeLine = 0.45 * L;
-  for (let q = 0; q < 9000; q++) {
-    const x = treeLine + Math.pow(rnd(), 0.7) * (L - treeLine - 10), y = 5 + rnd() * (Wd - 10);
+  // Tree line: 130 m below the summit (the field's centre).
+  const treeZ = hAt(L / 2, Wd / 2) - 130;
+  for (let q = 0; q < 16000; q++) {
+    const x = 5 + rnd() * (L - 10), y = 5 + rnd() * (Wd - 10);
     const i = Math.round(x / d), j = Math.round(y / d);
-    if (Math.atan(slopeAt(i, j)) > 0.6) continue;
+    if (hAt(x, y) > treeZ - 25 * rnd() || Math.atan(slopeAt(i, j)) > 0.6) continue;
     const k = 1 + Math.floor(rnd() * 5);
     for (let c = 0; c < k; c++) {
       const xx = x + (rnd() - 0.5) * 12, yy = y + (rnd() - 0.5) * 12;
@@ -422,12 +423,19 @@ const camDir = new THREE.Vector3(1, 0, 0);
 let effortLevel = 0;
 const camPos = new THREE.Vector3();
 let camReady = false;
+let camPrev = null, camVel = null, camAcc = 0;
 function updateCamera(f, dt) {
   const tp = new THREE.Vector3(f[HEADER], f[HEADER + 1], f[HEADER + 2]);
   // Heading: the skis' direction, pitched with the slope (so on a steep
   // face the camera sits up the hill and looks down it), but never more
   // than 40° down.
-  const bx = new THREE.Vector3(f[HEADER + 15] + f[HEADER + 27], f[HEADER + 16] + f[HEADER + 28], f[HEADER + 17] + f[HEADER + 29]);
+  // Flight build: the direction of travel when moving (so a skid does not
+  // swing the camera round), else the skis'.
+  let bx = new THREE.Vector3(f[HEADER + 15] + f[HEADER + 27], f[HEADER + 16] + f[HEADER + 28], f[HEADER + 17] + f[HEADER + 29]);
+  camAcc += dt;
+  if (!camPrev) camPrev = tp.clone();
+  else if (camAcc > 0.05 && tp.distanceToSquared(camPrev) > 0) { camVel = tp.clone().sub(camPrev).multiplyScalar(1 / camAcc); camPrev = tp.clone(); camAcc = 0; }
+  if (camVel && camVel.length() > 2 && camVel.length() < 80) bx = camVel.clone();
   { const hz = Math.hypot(bx.x, bx.y); bx.z = Math.max(bx.z, -0.84 * hz); }
   if (bx.lengthSq() > 1e-6) {
     bx.normalize();
@@ -494,7 +502,7 @@ function hud(f) {
   $('howe').textContent = e > 0.05 ? fmt(f[17] * Math.cos(e), 1) + ' m' : 'straight';
   $('grip').textContent = fmt(f[25], 2) + ' of load';
   $('stp').textContent = fmt(f[1] * 1e3, 2) + ' ms · ' + fmt(f[12]) + ' · ' + effortLevel;
-  $('slow').textContent = isFinite(livePhone) ? (livePhone >= 1 ? fmt(livePhone, 1) + '× slow' : fmt(livePhone, 2) + '×') : '–';
+  $('slow').textContent = isFinite(livePhone) ? (livePhone > 1 ? fmt(1 / livePhone, 2) + '× (lagging)' : '1.00×') : '–';
   $('tgt').textContent = isFinite(liveTarget) ? fmt(liveTarget, 2) + '× real time' : 'calibrating';
   const bar = $('tbar');
   const w = isFinite(liveTarget) ? Math.min(100, liveTarget * 50) : 0;
@@ -539,7 +547,7 @@ function onDown(e) {
   for (const t of e.changedTouches || [e]) {
     const which = t.clientX < window.innerWidth / 2 ? 'L' : 'R';
     const s = sticks[which]; if (s.id !== null) continue;
-    s.id = t.identifier ?? 'mouse'; s.x0 = t.clientX; s.y0 = t.clientY;
+    s.id = t.identifier ?? 'mouse'; s.x0 = t.clientX; s.y0 = t.clientY; s.t0 = performance.now(); s.far = 0;
     s.el.style.left = s.x0 + 'px'; s.el.style.top = s.y0 + 'px'; s.el.style.display = 'block';
     setStick(which, stickVec(s, t.clientX, t.clientY));
   }
@@ -549,14 +557,14 @@ function onDown(e) {
 function onMove(e) {
   for (const t of e.changedTouches || [e]) {
     const id = t.identifier ?? 'mouse';
-    for (const w of ['L', 'R']) if (sticks[w].id === id) setStick(w, stickVec(sticks[w], t.clientX, t.clientY));
+    for (const w of ['L', 'R']) if (sticks[w].id === id) { const s = sticks[w]; s.far = Math.max(s.far, Math.hypot(t.clientX - s.x0, t.clientY - s.y0) / RAD); setStick(w, stickVec(s, t.clientX, t.clientY)); }
   }
   if (e.cancelable) e.preventDefault();
 }
 function onUp(e) {
   for (const t of e.changedTouches || [e]) {
     const id = t.identifier ?? 'mouse';
-    for (const w of ['L', 'R']) if (sticks[w].id === id) { const s = sticks[w]; s.id = null; s.el.style.display = 'none'; s.el.querySelector('i').style.transform = ''; setStick(w, [0, 0]); }
+    for (const w of ['L', 'R']) if (sticks[w].id === id) { const s = sticks[w]; if (performance.now() - s.t0 < 220 && s.far < 0.35) skate(w === 'L' ? -1 : 1); s.id = null; s.el.style.display = 'none'; s.el.querySelector('i').style.transform = ''; setStick(w, [0, 0]); }
   }
 }
 canvas.addEventListener('touchstart', onDown, { passive: false });
@@ -570,10 +578,13 @@ function keyCmd() {
   cmd.flex = k('KeyW') - k('KeyS'); cmd.rot = k('KeyD') - k('KeyA');
   sendCmd();
 }
-window.addEventListener('keydown', e => { if (e.target.closest && e.target.closest('#sheet')) return; if (e.code === 'KeyR') start(); keys.add(e.code); keyCmd(); $('hint').style.display = 'none'; });
+window.addEventListener('keydown', e => { if (e.target.closest && e.target.closest('#sheet')) return; if (e.code === 'KeyR') start(); if (!e.repeat && e.code === 'KeyQ') skate(-1); if (!e.repeat && e.code === 'KeyE') skate(1); keys.add(e.code); keyCmd(); $('hint').style.display = 'none'; });
 window.addEventListener('keyup', e => { keys.delete(e.code); keyCmd(); });
 let cmdDirty = false;
 function sendCmd() { cmdDirty = true; }
+// Skating: a quick tap of a thumb (or L1 / R1, Q / E) pushes off that
+// foot; alternate them to skate.
+function skate(side) { if (worker) worker.postMessage({ type: 'skate', side }); }
 
 // ---------------- worker ----------------
 const worker = new Worker('worker.js');
@@ -582,7 +593,7 @@ worker.onmessage = ev => {
   const m = ev.data;
   if (m.type === 'ready') { banner('Edge', 'Measuring this phone against the target desktop…', 1); worker.postMessage({ type: 'calibrate', ref: CAL }); }
   else if (m.type === 'calibrated') { calInfo = m.info; showCal(); start(); }
-  else if (m.type === 'world') { world = { surface: m.surface, dims: m.dims, lines: m.lines }; buildWorld(world); camReady = false; banner(null); }
+  else if (m.type === 'world') { world = { surface: m.surface, dims: m.dims, lines: m.lines }; buildWorld(world); camReady = false; camPrev = null; camVel = null; banner(null); }
   else if (m.type === 'frame') {
     frame = m.frame; fresh = true; stats = m.stats; effortLevel = m.effort; livePhone = m.live_phone; liveTarget = m.live_target;
     if (m.failed) banner('Solve failed', 'The physics could not converge a step. Its record is saved below.', null, 'Restart');
@@ -712,7 +723,7 @@ function episodesUI() {
 // ---------------- gamepad (PS5 / any standard mapping) ----------------
 // Left stick: skid (x), stand / tuck (y up / down). Right stick: lean (x),
 // weight fore / aft (y up / down). Options (9) or touchpad (17) restarts.
-let padOn = false, padRestart = false;
+let padOn = false, padRestart = false, padSk = [false, false];
 const padDead = (x, y) => { const m = Math.hypot(x, y); if (m < 0.12) return [0, 0]; const k = Math.min(1, (m - 0.12) / 0.83) / m; return [x * k, y * k]; };
 function pollPad() {
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -726,6 +737,7 @@ function pollPad() {
     const c = { tip: rx, fa: ry, flex: -ly, rot: lx };
     if (c.tip !== cmd.tip || c.fa !== cmd.fa || c.flex !== cmd.flex || c.rot !== cmd.rot) { Object.assign(cmd, c); sendCmd(); }
   }
+  [[4, 10], [5, 11]].forEach((bs, k) => { const d = bs.some(b => p.buttons[b] && p.buttons[b].pressed); if (d && !padSk[k]) skate(k ? 1 : -1); padSk[k] = d; });
   const r = (p.buttons[9] && p.buttons[9].pressed) || (p.buttons[17] && p.buttons[17].pressed);
   if (r && !padRestart) start();
   padRestart = r;
@@ -736,7 +748,7 @@ let lastT = performance.now(), uiT = 0;
 function loop(now) {
   const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
   pollPad();
-  if (cmdDirty) { cmdDirty = false; worker.postMessage({ type: 'cmd', c: [cmd.tip, cmd.fa, cmd.flex, cmd.rot] }); }
+  if (cmdDirty) { cmdDirty = false; worker.postMessage({ type: 'cmd', c: [cmd.tip, cmd.fa, cmd.flex, cmd.rot * Math.abs(cmd.rot)] }); }
   if (frame) {
     if (fresh) { applyFrame(frame); fresh = false; }
     updateCamera(frame, dt);

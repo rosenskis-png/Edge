@@ -66,6 +66,12 @@ pub extern "C" fn edge_play_cmd(tip: f64, fore_aft: f64, flex: f64, rotary: f64)
     play::set_cmd(tip, fore_aft, flex, rotary);
 }
 
+/// Flight build: a skating push off foot `side` (−1 left, +1 right).
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_skate(side: f64) {
+    play::skate(side);
+}
+
 /// Prototype: solver effort level, 0 (converge fully) to 3 (fewest
 /// iterations); the client lowers it when the physics falls behind.
 #[unsafe(no_mangle)]
