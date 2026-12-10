@@ -205,10 +205,13 @@ const SKY_HORIZON = new THREE.Color(0xcfe3f5), SKY_TOP = new THREE.Color(0x3d7fc
 scene.fog = new THREE.FogExp2(0xb4c9e2, 0.00021);
 const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 9000);
 camera.up.set(0, 0, 1);
+let fpv = false;
+const fpvDir = new THREE.Vector3(1, 0, 0);
+try { fpv = localStorage.getItem('edge-fpv') === '1'; } catch (e) {}
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
-  camera.aspect = w / h; camera.fov = w < h ? 72 : 58; camera.updateProjectionMatrix();
+  camera.aspect = w / h; camera.fov = fpv ? (w < h ? 95 : 80) : (w < h ? 72 : 58); camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize); resize();
 
@@ -560,9 +563,7 @@ const camPos = new THREE.Vector3();
 let camReady = false;
 let camPrev = null, camVel = null, camAcc = 0;
 const camLook = new THREE.Vector3(); let camLookReady = false;
-let fpv = false;
-try { fpv = localStorage.getItem('edge-fpv') === '1'; } catch (e) {}
-function toggleView() { fpv = !fpv; camReady = false; try { localStorage.setItem('edge-fpv', fpv ? '1' : '0'); } catch (e) {} }
+function toggleView() { fpv = !fpv; camReady = false; resize(); try { localStorage.setItem('edge-fpv', fpv ? '1' : '0'); } catch (e) {} }
 function ragCamera(dt) {
   // The fall: third person whatever the view, heavily smoothed; behind
   // the body's motion, looking at it.
@@ -600,15 +601,22 @@ function updateCamera(f, dt) {
   }
   trunkG.visible = !fpv;
   if (fpv) {
-    // First person: the eyes, 0.62 m up the trunk, smoothed a little;
-    // looking along the direction of travel and down the slope ahead.
+    // First person (play notes: too smoothed, too narrow): the eyes, 0.62 m
+    // up the trunk, looking where the body faces (the trunk's forward axis,
+    // 60 ms of smoothing), pitched down by 31° plus 0.6 of the slope along
+    // that heading, so the ski tips are in view and the slope below too.
     const up = new THREE.Vector3(f[HEADER + 9], f[HEADER + 10], f[HEADER + 11]);
-    const eye = tp.clone().addScaledVector(up, 0.62).addScaledVector(camDir, 0.12);
-    if (!camReady) { camPos.copy(eye); camReady = true; } else camPos.lerp(eye, 1 - Math.exp(-dt / 0.04));
-    const flat = new THREE.Vector3(camDir.x, camDir.y, 0); if (flat.lengthSq() < 1e-6) flat.set(1, 0, 0); flat.normalize();
-    const ahead = camPos.clone().addScaledVector(flat, 14);
-    if (world && world.hAt) ahead.z = Math.min(camPos.z - 0.5, world.hAt(ahead.x, ahead.y) + 1.0);
-    camLook.lerp(ahead, camLookReady ? 1 - Math.exp(-dt / 0.12) : 1); camLookReady = true;
+    const tf = new THREE.Vector3(f[HEADER + 3], f[HEADER + 4], f[HEADER + 5]); tf.z = 0;
+    if (tf.lengthSq() < 1e-6) tf.set(camDir.x, camDir.y, 0);
+    tf.normalize();
+    if (!camReady) fpvDir.copy(tf); else fpvDir.lerp(tf, 1 - Math.exp(-dt / 0.06)).normalize();
+    const eye = tp.clone().addScaledVector(up, 0.62).addScaledVector(fpvDir, 0.12);
+    if (!camReady) { camPos.copy(eye); camReady = true; } else camPos.lerp(eye, 1 - Math.exp(-dt / 0.03));
+    let slope = 0;
+    if (world && world.hAt) { const a = world.hAt(tp.x + fpvDir.x * 3, tp.y + fpvDir.y * 3), b = world.hAt(tp.x - fpvDir.x * 3, tp.y - fpvDir.y * 3); slope = Math.atan2(b - a, 6); }
+    const pitch = Math.min(1.2, 0.55 + 0.6 * Math.max(0, slope));
+    camLook.copy(camPos).addScaledVector(fpvDir, Math.cos(pitch)); camLook.z -= Math.sin(pitch);
+    camLookReady = true;
     camera.position.copy(camPos);
     // A little of the body's lean in the horizon.
     const roll = new THREE.Vector3(0, 0, 1).lerp(up, 0.25).normalize();
@@ -842,7 +850,8 @@ function hashStart() {
   const bytes = new Uint8Array(got); let o = 0; for (const p of parts) { bytes.set(p, o); o += p.length; }
   worker.postMessage({ type: 'init', bytes: bytes.buffer }, [bytes.buffer]);
 })();
-document.addEventListener('visibilitychange', () => worker.postMessage({ type: document.hidden ? 'pause' : 'resume' }));
+let visFlip = false;
+document.addEventListener('visibilitychange', () => { visFlip = true; worker.postMessage({ type: document.hidden ? 'pause' : 'resume' }); });
 // Served on its own (not framed, as the artifact is): keep the game on the
 // device, so a Home Screen copy plays offline (sw.js).
 if (window.top === window && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -1050,7 +1059,8 @@ function loop(now) {
   renderer.render(scene, camera);
   // A drawn frame over 150 ms (not a hidden tab): kept as a render spike.
   const realDt = now - (loop.prev || now); loop.prev = now;
-  if (realDt > 150 && !document.hidden && frame) addSpike({ kind: 'render', at: new Date().toISOString(), frame_ms: +realDt.toFixed(1), game_t: frame[0], draw_calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, level: cfg.level, fpv });
+  if (realDt > 150 && !document.hidden && !visFlip && frame && realDt < 30000) addSpike({ kind: 'render', at: new Date().toISOString(), frame_ms: +realDt.toFixed(1), game_t: frame[0], draw_calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, level: cfg.level, fpv });
+  visFlip = false;
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);

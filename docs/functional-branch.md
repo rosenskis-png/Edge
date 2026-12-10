@@ -331,3 +331,31 @@ These are the user's notes after playing on an iPhone, each with its likely caus
    - This is a design target. See the discussion in the session; summarised: legible snow, a reflex layer that absorbs small upsets, and failure that degrades rather than snaps.
 
 Most of points 2, 5, 6 and 7 come down to one missing piece of physics: deep, variable snow.
+
+### Flight build: quick fixes from the play notes (2026-12-10)
+
+- **First person.**
+  - The view looks where the body faces (the trunk's forward axis, 60 ms of smoothing), not along the direction of travel.
+  - It is pitched down 31° plus 0.6 of the slope along that heading, so the ski tips sit at the bottom of the screen.
+  - The field of view in first person is 80° landscape and 95° portrait (was 58° and 72°).
+- **Rock.**
+  - Knocked down only by hitting a face: over 4 m/s into a face steeper than 50°, instead of any touch above 2 m/s. Brushing rock is "on rock": no control, a scrape.
+  - The hard-stop rule on rock rose from 2.5 g to 5 g.
+  - The trunk counts as down on rock within 0.45 m of it (was 0.7 m).
+  - Rock roughness is at 0.4 of its amplitude and fades in over 2–6 m from the snow (was 1–4 m), so lips and the rock under natural jumps are smooth.
+- **Landings.** The judge's limits rose: impact 14 m/s (was 11); 9 m/s when tilted or pitched over 30° (was 7 m/s over 25°); tilt 60° (50°); pitch 45° (40°); sideways 55° at 6 m/s (50° at 4 m/s).
+- **The soft-landing cheat** now measures the gap from the ski's lowest edge (half width 5 cm times the roll, plus 2 cm for the ski's bow), not from its node.
+- **The recorder** no longer logs a frame that spans the app being hidden, or any frame over 30 s.
+
+Measured (seed 1, one thread, five runs at once):
+
+| Run | Before | After |
+|---|---|---|
+| Cliff bands, straight | off a band at impact 11.1 m/s (crash 5) | 7 landings; at 23.9 s, impact 10.3 m/s with the skis pitched 37° (crash 5) |
+| Jump park, medium and competition lines, from x 150 | all landed | no fall in 40 s; worst 1.72× and 1.78× |
+| Hanging face, linked turns | no fall in 14 s | no fall in 14 s |
+| Couloirs, Summit block, no input | — | no fall in 20 s and 15 s |
+
+Golden is identical. A straight run from the park's start meets the tree divider between the lines (crash 4); this is by design. The first person was checked in headless Chromium: the ski tips show at the bottom of the screen.
+
+**From the user, for the rider:** an elite skier keeps the skis on the snow as much as possible, using the legs as shock absorbers. The leg lifts over a bump and pushes down into the hollow, holding a roughly constant pressure. That contact is where control comes from, and it should make the player feel in control too. In the final game this is the rider's absorption reflex: a leg-length control that holds the foot force near a target, as a muscle does. It is not an assist. It goes with the deep-snow work, which is next and is to be built on measured data where possible.

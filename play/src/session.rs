@@ -566,7 +566,10 @@ impl Session {
             for &b in &ski.bodies {
                 let bd = &self.world.bodies[b];
                 let n = terrain.normal(bd.x.x, bd.x.y);
-                let gap = (bd.x.z - terrain.height(bd.x.x, bd.x.y)) * n.z;
+                // The edge, not the node, meets the snow first when the
+                // ski is rolled (half width 5 cm), and the ski bows
+                // between nodes (2 cm): measured from the lowest edge.
+                let gap = (bd.x.z - terrain.height(bd.x.x, bd.x.y)) * n.z - 0.05 * bd.rot().col(1).dot(n).abs() - 0.02;
                 let vn = bd.v.dot(n);
                 if gap < 0.08 + (-vn).max(0.0) * 2.5 * h {
                     close = true;
@@ -594,7 +597,9 @@ impl Session {
         let yaw = if vt.norm() > 1.0 && bt.norm() > 1e-6 { det::acos((vt.dot(bt) / (vt.norm() * bt.norm())).clamp(-1.0, 1.0)).to_degrees() } else { 0.0 };
         let yaw = yaw.min(180.0 - yaw);
         self.last_landing = [impact, tilt, pitch, yaw];
-        if impact > 11.0 || (impact > 7.0 && (tilt > 25.0 || pitch > 25.0)) || tilt > 50.0 || pitch > 40.0 || (yaw > 50.0 && impact > 4.0) {
+        // Play notes: "can't take hard enough landings"; raised from 11,
+        // 7/25°, 50°, 40°, 50°@4 m/s.
+        if impact > 14.0 || (impact > 9.0 && (tilt > 30.0 || pitch > 30.0)) || tilt > 60.0 || pitch > 45.0 || (yaw > 55.0 && impact > 6.0) {
             self.crash = 5;
         }
         for b in self.world.bodies.iter_mut().filter(|b| b.is_dynamic()) {
@@ -636,7 +641,9 @@ impl Session {
         }
         // The trunk down on rock or a cornice face: knocked down.
         let c = self.code_at(p.x, p.y);
-        if c != 0 && tr.x.z - terrain.height(tr.x.x, tr.x.y) < 0.7 {
+        // Flight build (play notes): 0.45 m, the trunk nearly on the
+        // ground; 0.7 m caught a skier crouched over a lip.
+        if c != 0 && tr.x.z - terrain.height(tr.x.x, tr.x.y) < 0.45 {
             return (u32::from(c) + 1, 0.0);
         }
         // Ski nodes on rock (no hold: no control), on a rock face steeper
@@ -654,8 +661,13 @@ impl Session {
                 match self.code_at(q.x, q.y) {
                     0 => {}
                     1 => {
+                        // Knocked down only by hitting a face: over 4 m/s
+                        // into a face steeper than 50°. Brushing along
+                        // rock (play notes: launched at a touch) is "on
+                        // rock": no hold, a scrape.
                         let (gx, gy) = terrain.gradient(bd.x.x, bd.x.y);
-                        if tr.v.norm() > 2.0 && gx * gx + gy * gy > wall * wall {
+                        let into = -bd.v.dot(terrain.normal(bd.x.x, bd.x.y));
+                        if into > 4.0 && gx * gx + gy * gy > wall * wall {
                             return (2, 1.0);
                         }
                         rock += 1;
@@ -669,10 +681,10 @@ impl Session {
             }
         }
         let on = rock as f64 / all.max(1) as f64;
-        // Stopped hard while on rock (over 2.5 g along the motion): hit it.
+        // Stopped hard while on rock (over 5 g along the motion): hit it.
         let h = self.world.h();
         let vp = self.v_prev;
-        if on > 0.0 && vp.norm() > 3.0 && (vp - tr.v).dot(vp * (1.0 / vp.norm())) > 25.0 * h {
+        if on > 0.0 && vp.norm() > 3.0 && (vp - tr.v).dot(vp * (1.0 / vp.norm())) > 50.0 * h {
             return (2, on);
         }
         (0, on)

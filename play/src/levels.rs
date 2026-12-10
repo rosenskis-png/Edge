@@ -192,8 +192,10 @@ pub(crate) fn finish(mut g: Grid, rng: &mut Rng, rock_deg: f64, jag_amp: f64) ->
         for i in 0..nx {
             let k = j * nx + i;
             if g.m[k] == ROCK && out[k] == ROCK {
-                let f = ((dist[k] as f64 - 1.0) / 3.0).clamp(0.0, 1.0);
-                g.z[k] += jag_amp * f * wave(&jag, i as f64 * sp, j as f64 * sp);
+                // Play notes: rough rock at lips launched skiers at a
+                // touch. Faded in over 2–6 m and at 0.4 of the amplitude.
+                let f = ((dist[k] as f64 - 2.0) / 4.0).clamp(0.0, 1.0);
+                g.z[k] += 0.4 * jag_amp * f * wave(&jag, i as f64 * sp, j as f64 * sp);
             }
         }
     }
