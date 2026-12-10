@@ -49,3 +49,26 @@ Also tried and dropped:
 - not extrapolating the velocity guess gained ~10%;
 - a looser line-search curvature condition (0.6, 0.9) gained nothing;
 - skipping the line search (trust-region steps only) diverged at launch.
+
+## Flight build (branch `claude/flight-game`, 2026-12-10)
+
+A playable build with a simplified version of the intended PS5 scheme. It sits on this branch's departures and adds four more:
+
+- **Controls.**
+  - Right stick: lean left or right (`tip`), and weight fore and aft. Stick up puts the weight forward, so `fore_aft` is sent negated.
+  - Left stick: skid left or right (`rotary`), and up to stand or down to tuck (`flex`).
+  - The browser Gamepad API (standard mapping, so a PS5 pad works) and the touch sticks map the same way. Options or the touchpad button restarts.
+- **Skid.** The upright assist now holds the trunk's heading to its direction of travel along the snow, when it moves faster than 2 m/s, instead of to the skis' heading. `rotary` turns the feet up to 90° against the trunk, so the left stick sets the skis' angle to the motion, up to 90°. The leg yaw stiffness and cap were raised (1.5e3 to 3e3 N·m/rad, 60 to 300 N·m) to hold the skis across the motion.
+- **Body line from the whole felt force.** The rider's wanted body line is now the full specific force a − g, both across and along the motion. Before, it used only the sideways acceleration against the normal's share of g. So a braking skid leans the body back and a traverse stands it plumb, with the edges into the hill. The along-motion lean is clamped at ±0.6 rad and the cross lean at ±1.05 rad.
+- **Tuck drag.** ½ρC_dA scales linearly from 0.25 kg/m standing to 0.125 kg/m in a full tuck. That is C_dA of about 0.5 m² standing and 0.25 m² tucked, the usual range for a tuck in the literature; the tuck value is not separately sourced here.
+
+Measured headless (seed 1, launch at 12 m/s; `CMD=tip,fore_aft,flex,rotary run cmd`):
+
+| Run | Result |
+|---|---|
+| Skid alone, 90° with a flat base | Glides; speed keeps rising. With no edge there is nothing to brake on. |
+| Skid 0.5 with tip 0.4 | Brakes from 12 to 0.5 m/s in about 2 s (≈ 5 m/s²) at a 50° edge. |
+| Skid 1 with tip 0.6 | A hard, chattering hockey stop. The skis leave the snow between hits and over-rotate past 90°. It stays up. |
+| Linked turns | Clean, with edges up to 62°. |
+
+Browser (headless Chromium, this VM): no console errors, and the phone meter reads 0.78× real time.

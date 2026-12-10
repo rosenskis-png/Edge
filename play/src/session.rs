@@ -126,9 +126,9 @@ pub fn body_spec(rider: &RiderParams) -> BodySpec {
         hip_below: rider.hip_below,
         hip_half: rider.hip_half,
         muscle: LegMuscle {
-            k: [2.5e4, 2.5e4, 2.5e4, 8.0e3, 8.0e3, 1.5e3],
+            k: [2.5e4, 2.5e4, 2.5e4, 8.0e3, 8.0e3, 3.0e3],
             c: [3.5e3, 3.5e3, 3.5e3, 9.0e2, 9.0e2, 120.0],
-            cap: [1.5 * w, 1.5 * w, 4.0 * w, 400.0, 400.0, 60.0],
+            cap: [1.5 * w, 1.5 * w, 4.0 * w, 400.0, 400.0, 300.0],
         },
         binding: BindingSpec { k: BINDING_K, k_heel_long: HEEL_K_LONG, kr: BINDING_KR, beta: BINDING_BETA, sole: BOOT_SOLE },
     }
@@ -205,6 +205,7 @@ pub struct StepRow {
 
 pub struct Session {
     pub upright: SystemId,
+    pub drag: SystemId,
     pub world: World,
     pub skis: [SkiModel; 2],
     pub contacts: [SystemId; 2],
@@ -307,7 +308,7 @@ impl Session {
         }
         let spec = body_spec(&rp);
         let skier = Skier::build(&mut world, [&skis[0], &skis[1]], &spec, rp.leg, &rot);
-        world.add_system(Box::new(AirDrag { body: skier.trunk, k: AIR_K }));
+        let drag = world.add_system(Box::new(AirDrag { body: skier.trunk, k: AIR_K }));
         let upright = world.add_system(Box::new(Upright { body: skier.trunk, up: n, fwd: Vec3::X, k: UPRIGHT_K, k_yaw: UPRIGHT_K_YAW, c: UPRIGHT_C }));
         let contacts: Vec<SystemId> = contacts.into_iter().map(|c| world.add_system(Box::new(c))).collect();
         world.snow = Snow::new(terrain, pack.clone());
@@ -315,7 +316,7 @@ impl Session {
         let carried = skier.mass(&world) + skis.iter().map(|s| s.mass(&world)).sum::<f64>();
         let skis: [SkiModel; 2] = skis.try_into().unwrap_or_else(|_| unreachable!());
         let settle_steps = (SETTLE / fid.h).round() as u64;
-        let mut s = Self { upright, world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, down_since: f64::NAN, settle_steps, launched: false, failed: None, last: StepRow::default() };
+        let mut s = Self { upright, drag, world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, down_since: f64::NAN, settle_steps, launched: false, failed: None, last: StepRow::default() };
         s.adjust_step();
         s
     }
@@ -386,7 +387,16 @@ impl Session {
             leg.target = t;
         }
         let up = self.rider.state.up_world;
-        let fwd = self.skier.boots.iter().fold(Vec3::ZERO, |a, &b| a + self.world.bodies[b].rot().col(0));
+        // Flight branch: the trunk faces the direction of travel (along the
+        // snow), so `rotary` turns the skis against the motion: a skid of
+        // up to 90°. Slow or still, it faces the skis.
+        let skis_fwd = self.skier.boots.iter().fold(Vec3::ZERO, |a, &b| a + self.world.bodies[b].rot().col(0));
+        let v = self.world.bodies[self.skier.trunk].v;
+        let vt = v - up * v.dot(up);
+        let fwd = if vt.norm() > 2.0 { vt } else { skis_fwd };
+        // Tuck halves the frontal drag (C_dA ≈ 0.25 m² tucked, 0.5 upright).
+        let flex = self.rider.moving().flex;
+        self.world.system_mut::<AirDrag>(self.drag).k = AIR_K * (1.0 + 0.5 * flex.min(0.0));
         let u = self.world.system_mut::<Upright>(self.upright);
         u.up = up;
         u.fwd = fwd;
@@ -427,6 +437,20 @@ impl Session {
                 Err(msg)
             }
         }
+    }
+
+    /// The skis' heading against the trunk's motion (deg, + skis turned
+    /// to the left of it), along the snow; 0 when slow.
+    pub fn skid_deg(&self) -> f64 {
+        let fwd = self.skier.boots.iter().fold(Vec3::ZERO, |a, &b| a + self.world.bodies[b].rot().col(0));
+        let p = self.world.bodies[self.skier.trunk].x;
+        let n = self.world.snow.terrain.normal(p.x, p.y);
+        let v = self.world.bodies[self.skier.trunk].v;
+        let (vt, ft) = (v - n * v.dot(n), fwd - n * fwd.dot(n));
+        if vt.norm() < 1.0 || ft.norm() < 1e-6 {
+            return 0.0;
+        }
+        det::atan2(vt.cross(ft).dot(n), vt.dot(ft)).to_degrees()
     }
 
     /// The trunk's height (m) above the undisturbed snow, along the normal.

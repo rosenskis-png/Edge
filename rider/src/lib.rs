@@ -88,7 +88,7 @@ impl Default for RiderParams {
             angulation: 30f64.to_radians(),
             lean: 8f64.to_radians(),
             fore_aft: 0.10,
-            rotary: 25f64.to_radians(),
+            rotary: 90f64.to_radians(),
             air: 0.3,
             line_tau: 0.30,
         }
@@ -191,11 +191,16 @@ impl Rider {
         let n = s.snow_normal;
         let vt = vf - n * vf.dot(n);
         let up = if vt.norm() > 0.5 {
+            // Flight branch: the whole felt force a − g, across and along
+            // the motion, so a skid that brakes leans the body back against
+            // it and a traverse stands the body plumb (edges into the hill).
             let lat = unit(n.cross(vt));
-            let g_n = (9.81 * n.z).max(1.0);
-            let r = det::atan2(self.af.dot(lat), g_n) - self.cmd.tip * p.lean;
-            let r = r.clamp(-1.05, 1.05);
-            unit(n * det::cos(r) + lat * det::sin(r))
+            let lon = unit(vt);
+            let f = self.af + Vec3::Z * 9.81;
+            let f_n = f.dot(n).max(1.0);
+            let r = (det::atan2(f.dot(lat), f_n) - self.cmd.tip * p.lean).clamp(-1.05, 1.05);
+            let q = det::atan2(f.dot(lon), f_n).clamp(-0.6, 0.6);
+            unit(n + lat * det::tan(r) + lon * det::tan(q))
         } else {
             n
         };

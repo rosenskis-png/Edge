@@ -92,9 +92,9 @@ td{padding:4px 0;border-bottom:1px solid rgba(255,255,255,.08)}td:last-child{tex
 </div>
 <button id="menu" aria-label="Menu"><i></i><i></i><i></i></button>
 <div id="banner"><h1 id="btitle">Edge</h1><p id="btext">Loading the physics…</p><div class="bar"><i id="bprog"></i></div><button class="b" id="bbtn" hidden>Restart</button></div>
-<div class="stick" id="stickL"><b>flex · rotate</b><i></i></div>
-<div class="stick" id="stickR"><b>tip · fore / aft</b><i></i></div>
-<div id="hint">Left thumb: flex (up extends, flick to pop) · rotate. Right thumb: tip the skis · fore / aft.</div>
+<div class="stick" id="stickL"><b>skid · tuck / stand</b><i></i></div>
+<div class="stick" id="stickR"><b>lean · weight fore / aft</b><i></i></div>
+<div id="hint">Right thumb: lean left / right to turn, push up for weight forward, pull back for weight aft. Left thumb: skid the skis left / right (up to 90° across your motion; skid and lean the same way to stop), down to tuck, up to stand (flick to pop). Gamepad: same sticks; Options restarts. Keys: arrows lean / weight, A D skid, W S stand / tuck, R restart.</div>
 <aside id="sheet" aria-label="Settings and recorder">
   <button class="b ghost" id="close">Close</button>
   <h2>Run</h2>
@@ -531,7 +531,7 @@ function stickVec(s, x, y) {
 const dead = v => Math.abs(v) < 0.08 ? 0 : (v - Math.sign(v) * 0.08) / 0.92;
 function setStick(which, v) {
   if (which === 'L') { cmd.rot = dead(v[0]); cmd.flex = dead(v[1]); }
-  else { cmd.tip = dead(v[0]); cmd.fa = dead(v[1]); }
+  else { cmd.tip = dead(v[0]); cmd.fa = -dead(v[1]); }
   sendCmd();
 }
 function onDown(e) {
@@ -566,11 +566,11 @@ canvas.addEventListener('mousedown', onDown); window.addEventListener('mousemove
 const keys = new Set();
 function keyCmd() {
   const k = c => keys.has(c) ? 1 : 0;
-  cmd.tip = k('ArrowRight') - k('ArrowLeft'); cmd.fa = k('ArrowUp') - k('ArrowDown');
+  cmd.tip = k('ArrowRight') - k('ArrowLeft'); cmd.fa = k('ArrowDown') - k('ArrowUp');
   cmd.flex = k('KeyW') - k('KeyS'); cmd.rot = k('KeyD') - k('KeyA');
   sendCmd();
 }
-window.addEventListener('keydown', e => { if (e.target.closest && e.target.closest('#sheet')) return; if (e.code === 'KeyR') start(); keys.add(e.code); keyCmd(); });
+window.addEventListener('keydown', e => { if (e.target.closest && e.target.closest('#sheet')) return; if (e.code === 'KeyR') start(); keys.add(e.code); keyCmd(); $('hint').style.display = 'none'; });
 window.addEventListener('keyup', e => { keys.delete(e.code); keyCmd(); });
 let cmdDirty = false;
 function sendCmd() { cmdDirty = true; }
@@ -709,10 +709,33 @@ function episodesUI() {
   }
 }
 
+// ---------------- gamepad (PS5 / any standard mapping) ----------------
+// Left stick: skid (x), stand / tuck (y up / down). Right stick: lean (x),
+// weight fore / aft (y up / down). Options (9) or touchpad (17) restarts.
+let padOn = false, padRestart = false;
+const padDead = (x, y) => { const m = Math.hypot(x, y); if (m < 0.12) return [0, 0]; const k = Math.min(1, (m - 0.12) / 0.83) / m; return [x * k, y * k]; };
+function pollPad() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  const p = [...pads].find(g => g && g.connected && g.axes.length >= 4);
+  if (!p) { if (padOn) { padOn = false; Object.assign(cmd, { tip: 0, fa: 0, flex: 0, rot: 0 }); sendCmd(); } return; }
+  const [lx, ly] = padDead(p.axes[0], p.axes[1]), [rx, ry] = padDead(p.axes[2], p.axes[3]);
+  const moved = Math.abs(lx) + Math.abs(ly) + Math.abs(rx) + Math.abs(ry) > 0;
+  if (moved || padOn) {
+    if (!padOn) $('hint').style.display = 'none';
+    padOn = true;
+    const c = { tip: rx, fa: ry, flex: -ly, rot: lx };
+    if (c.tip !== cmd.tip || c.fa !== cmd.fa || c.flex !== cmd.flex || c.rot !== cmd.rot) { Object.assign(cmd, c); sendCmd(); }
+  }
+  const r = (p.buttons[9] && p.buttons[9].pressed) || (p.buttons[17] && p.buttons[17].pressed);
+  if (r && !padRestart) start();
+  padRestart = r;
+}
+
 // ---------------- main loop ----------------
 let lastT = performance.now(), uiT = 0;
 function loop(now) {
   const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
+  pollPad();
   if (cmdDirty) { cmdDirty = false; worker.postMessage({ type: 'cmd', c: [cmd.tip, cmd.fa, cmd.flex, cmd.rot] }); }
   if (frame) {
     if (fresh) { applyFrame(frame); fresh = false; }

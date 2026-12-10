@@ -29,6 +29,14 @@ fn script(name: &str, t: f64) -> Commands {
             c.rotary = 1.0;
             c.tip = 0.2;
         }
+        // Flight branch: CMD="tip,fore_aft,flex,rotary" held from 0.6 s;
+        // "stop" skids the skis 90° across the motion from 1.5 s.
+        "stop" if t > 1.5 => c.rotary = 1.0,
+        "cmd" if t > 0.6 => {
+            let v: Vec<f64> = std::env::var("CMD").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            let g = |k: usize| v.get(k).copied().unwrap_or(0.0);
+            c = Commands { tip: g(0), fore_aft: g(1), flex: g(2), rotary: g(3) };
+        }
         _ => {}
     }
     c
@@ -116,7 +124,7 @@ fn main() {
         if row.t >= next {
             next += every;
             let st = &s.rider.state;
-            println!("{:6.2} {:5.2} {:6.2} {:7.1} {:7.1} {:6.0} {:6.0} {:5.2} {:4} {:4} {:5.2} {:6.2} {:6.1} {:6.1} {:>5}", row.t, row.h * 1e3, row.speed, row.edge[0], row.edge[1], row.load[0], row.load[1], row.g, row.iters, row.solves, s.trunk_height(), wall / game, st.felt_roll.to_degrees(), st.felt_pitch.to_degrees(), if row.airborne { "air" } else { "" });
+            println!("{:6.2} {:5.2} {:6.2} {:7.1} {:7.1} {:6.0} {:6.0} {:5.2} {:4} {:4} {:5.2} {:6.2} {:6.1} {:6.1} {:>5} skid {:6.1}", row.t, row.h * 1e3, row.speed, row.edge[0], row.edge[1], row.load[0], row.load[1], row.g, row.iters, row.solves, s.trunk_height(), wall / game, st.felt_roll.to_degrees(), st.felt_pitch.to_degrees(), if row.airborne { "air" } else { "" }, s.skid_deg());
             wall = 0.0;
             if std::env::var("MEMSTAT").is_ok() {
                 let c = &s.world.snow.columns;
