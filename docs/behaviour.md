@@ -33,6 +33,21 @@ GS ski (Mössner), 43 kg per ski, Stuben snow unless named. R_sc = 33.0 m is the
 
 **Carve radius bias.** The ski carves on its own edge line: R_path equals the edge line's radius within 0.3 m, with no slip. That edge line lies 7–19 % inside R_sc cos θ, and the gap is largest at low edge. The edge sinks deeper under the boot than at the tip and tail, which bends the line past the sidecut. Pulling the radius in from 31 to 25 m at 20° takes about 9 mm more depth under the boot (estimate). The catalogue's relation is the geometric ideal of a fully pressed ski on a rigid surface. The gap should close on harder snow. That is untested.
 
+## The skier on legs (0017, stage 1)
+`SET=skier` runs ten scenarios with a skier on legs, two skis 0.25 m apart, absorbing unless named. The bench still holds the edge; balance is stage 2. All checks pass (first run 2026-12-10).
+
+| Entry | Scenario | Measured | |
+|---|---|---|---|
+| 3.01 | straight, 15°, 10 m/s | μ 0.040, as the carriage | pass |
+| S7 | standing, Stuben | 0.08 mm | pass |
+| 3.11 | carve on the flat, 35°, 8 m/s | R_path 23.9 m against 27.1 (± 20 %) | pass |
+| 3.36 | held hockey stop, 30°, 15 m/s | stops in 2.44 s, 0.63 g; load peaks at 1.2 W (the carriage hops) | pass |
+| 10.05 | 1.5 m crest at 6 and 11 m/s | stays on; off the snow 0.16 s (the legs extend to follow the snow) | pass ×2 |
+| 10.06 | 1 m dip at 7 m/s | 1.64 W against 1.66 | pass |
+| 11.13 (set) | 0.4 m kicker at 20 m/s: absorbing against stiff legs and the rigid carriage | absorbing leaves lower and flies shorter (0.67 s against 1.87 and 2.17 s) | set check |
+| 11.19 | the same kicker, by eye | absorbing lands at 4.2 W; stiff legs at 6.4 W, then spin round | by eye |
+| 11.02 | jump on the flat at 10 m/s: tuck, then extend | 0.40 s in the air, from the legs' power alone | by eye |
+
 ## Snow presets against the snow types (S7)
 Each preset was mapped to a snow type by its name and origin, before the run. S7 is the type's sinkage under nominal load.
 
@@ -60,7 +75,7 @@ The driven suite's airs (`wave5 carve v30`, `roller150 carve v15`, `roller400 ca
 ## Not testable yet, by what is missing
 | Missing | Entries it blocks |
 |---|---|
-| **A skier**: legs, balance, active pressure | 7.x turn phases (initiation, transition, unweighting), 7.22 and 8.x (the balance limit v² = g·R·tan φ), 10.05's back seat, 11.x landings with absorption, jump turns (7.27), pivots (7.32), Appendix B's named moves; chapter 12's failures as falls |
+| **The skier's balance and active pressure** (legs exist: 0017, stage 1) | 7.x turn phases (initiation, transition, unweighting), 7.22 and 8.x (the balance limit v² = g·R·tan φ), 10.05's back seat, jump turns (7.27), pivots (7.32), Appendix B's named moves; chapter 12's failures as falls |
 | **Air drag** | 3.01's drag term; terminal speed in a tuck or upright (CdA 0.23–0.66 m², D.2) |
 | **Displaced snow**: flotation, plowing, spray, sluff | 9.12–9.20 (M6, M7), 3.38's tail digging into soft snow, 4.14's plow, the spray of 3.36, the terrain document's chapter 8 (sluff) |
 | **Snow state beyond hardness** | friction with temperature and water (M1, S3–S4; 9.10, 9.19–9.21), suction (M16, 9.30), static friction at a crawl (4.16, 4.17), grain (S5) |

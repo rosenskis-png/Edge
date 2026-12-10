@@ -204,6 +204,77 @@ pub fn corner_run(speed: f64, t: f64, slip: Option<f64>) -> (u64, String) {
     (d.0, summary)
 }
 
+/// A skier on legs (0017): the cornering bench's snow and ski, two skis
+/// 0.25 m apart, flat, on a 15° slope; settled 0.2 s absorbing, then
+/// launched at 8 m/s straight down and tucking for `t` s.
+pub fn skier_run(t: f64) -> (u64, String) {
+    use crate::corner::SkierSpec;
+    use edge_core::skier::{LegMode, Legs};
+    let spec = CornerSpec {
+        ski: mossner_ski("gs"),
+        pack: Snowpack::mossner("Stuben (Mössner 2014 Table 1)", 0.670e9),
+        load: 43.0,
+        edge_angle: 0.0,
+        pitch_kr: 0.0,
+        h: 2e-3,
+        disc: Discretization::default(),
+        columns: ColumnSettings::default(),
+    };
+    let mut c = Corner::build_skier(&spec, 0.25, &SkierSpec::default());
+    c.world.snow.columns = Columns::new(0.5e-3);
+    let a = 15f64.to_radians();
+    c.world.gravity = Vec3::new(9.81 * det::sin(a), 0.0, -9.81 * det::cos(a));
+    let legs = c.legs.expect("legs");
+    let set = |c: &mut Corner, mode: LegMode| {
+        let w = c.world.bodies[c.carriage].mass * 9.81 * det::cos(a) / 2.0;
+        for leg in &mut c.world.system_mut::<Legs>(legs).legs {
+            leg.set_mode(mode, w);
+        }
+    };
+    set(&mut c, LegMode::Absorb);
+    let mut d = Digest::new();
+    let (mut iters, mut failed) = (0, false);
+    let mut run = |c: &mut Corner, d: &mut Digest, n: usize| {
+        for _ in 0..n {
+            match c.world.step_retry(RETRY_DEPTH) {
+                Ok((st, retried)) => {
+                    iters += st.iterations;
+                    d.step(&st, retried);
+                }
+                Err(_) => {
+                    d.f(-1.0);
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    if !run(&mut c, &mut d, 100) {
+        failed = true;
+    }
+    {
+        let dr = c.drive_mut();
+        (dr.c_lat, dr.c_v, dr.pitch_free) = (0.0, 0.0, true);
+    }
+    c.launch(8.0, 0.0);
+    c.world.t = 0.0;
+    set(&mut c, LegMode::Tuck);
+    if !failed && !run(&mut c, &mut d, (t / 2e-3).round() as usize) {
+        failed = true;
+    }
+    d.world(&c.world, c.contact());
+    let (b, f) = (&c.world.bodies[c.carriage], &c.world.bodies[c.boots[0]]);
+    let summary = format!(
+        "{}{iters} Newton iterations, body v ({:+.3}, {:+.3}, {:+.3}) m/s, body {:.3} m above the boot",
+        if failed { "failed, " } else { "" },
+        b.v.x,
+        b.v.y,
+        b.v.z,
+        b.rot().col(2).dot(b.x - f.x)
+    );
+    (d.0, summary)
+}
+
 /// The quick tier's scenarios: (name, digest, summary).
 pub fn all() -> Vec<(&'static str, u64, String)> {
     let mut out = Vec::new();
@@ -211,5 +282,6 @@ pub fn all() -> Vec<(&'static str, u64, String)> {
     add("rig-columns-300", identity_run(300));
     add("carve-8ms-35deg-0.2s", corner_run(8.0, 0.2, None));
     add("skid-45ms-slip-30-0.1s", corner_run(45.0, 0.1, Some(-30.0)));
+    add("skier-tuck-8ms-0.2s", skier_run(0.2));
     out
 }

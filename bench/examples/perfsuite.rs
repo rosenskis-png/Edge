@@ -42,7 +42,8 @@
 //! RECORD=dir writes each scenario's motion at 60 Hz to `dir/<slug>.bin`
 //! and an index to `dir/index.json`, for the replay viewer
 //! (`bench/viewer.sh`, `bench/viewer/index.html`).
-use edge_bench::corner::{Corner, CornerSpec};
+use edge_bench::corner::{Corner, CornerSpec, SkierSpec};
+use edge_core::skier::{LegMode, Legs};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Quat, Vec3, det};
 use edge_core::ski::{ColumnContact, ColumnSettings, Discretization, SkiModel};
@@ -92,6 +93,21 @@ struct Sc {
     /// (docs/behaviour.md), and how its run is read against them.
     cat: &'static str,
     check: Check,
+    /// Who rides the skis. SKIER=absorb|stiff|tuck puts a skier on every
+    /// scenario's skis.
+    rider: Rider,
+}
+
+/// Who rides the skis.
+#[derive(Clone, Copy, PartialEq)]
+enum Rider {
+    /// The rigid carriage (0010).
+    Carriage,
+    /// A skier on legs (0017) holding this mode, two skis PAIR (default
+    /// 0.25 m) apart.
+    Legs(LegMode),
+    /// A skier who tucks at launch and extends at this time (s): a jump.
+    Jump(f64),
 }
 
 /// How a run is read against the behaviour catalogue (docs/behaviour.md).
@@ -115,6 +131,8 @@ enum Check {
     Brake,
     /// The braking rate only, for a set check (no reading of its own).
     Rate,
+    /// The time off the snow only, for a set check.
+    Air,
     /// Over a crest (roller > 0) the ski leaves the snow exactly when
     /// v² > g·r; in a dip (roller < 0) the peak load is W(1 + v²κ/g)
     /// within 25 %.
@@ -187,7 +205,7 @@ fn roller_x(a: f64) -> f64 {
 }
 
 fn scenarios() -> Vec<Sc> {
-    let base = Sc { name: String::new(), snow: "stuben", v: 15.0, edge: 35.0, mode: Mode::Carve(0.5), slope: 0.0, fall: 0.0, wave: 0.0, roller: 0.0, load: 43.0, pair: 0.0, t: 0.0, cat: "", check: Check::None };
+    let base = Sc { name: String::new(), snow: "stuben", v: 15.0, edge: 35.0, mode: Mode::Carve(0.5), slope: 0.0, fall: 0.0, wave: 0.0, roller: 0.0, load: 43.0, pair: 0.0, t: 0.0, cat: "", check: Check::None, rider: Rider::Carriage };
     let mut out = Vec::new();
     let mut add = |name: String, s: Sc| out.push(Sc { name, ..s });
     for v in [5.0, 10.0, 15.0, 20.0, 30.0, 45.0] {
@@ -241,7 +259,7 @@ fn scenarios() -> Vec<Sc> {
 /// 43 kg block per ski holding the edge angle to the snow: no legs, small
 /// yaw inertia.
 fn free_scenarios() -> Vec<Sc> {
-    let base = Sc { name: String::new(), snow: "stuben", v: 10.0, edge: 0.0, mode: Mode::Free(0.0, false), slope: 15.0, fall: 0.0, wave: 0.0, roller: 0.0, load: 43.0, pair: 0.0, t: 4.0, cat: "", check: Check::None };
+    let base = Sc { name: String::new(), snow: "stuben", v: 10.0, edge: 0.0, mode: Mode::Free(0.0, false), slope: 15.0, fall: 0.0, wave: 0.0, roller: 0.0, load: 43.0, pair: 0.0, t: 4.0, cat: "", check: Check::None, rider: Rider::Carriage };
     let f = |name: &str, s: Sc| Sc { name: name.into(), ..s };
     let held = Mode::Free(-90.0, true);
     let brake = Sc { edge: 30.0, slope: 0.0, v: 15.0, mode: held, cat: "3.36", check: Check::Brake, ..base.clone() };
@@ -270,7 +288,7 @@ fn free_scenarios() -> Vec<Sc> {
         f("free roller150 straight e0 v6 stuben", Sc { slope: 0.0, v: 6.0, roller: 150.0, t: 2.5, cat: "10.05", check: Check::Crest, ..base.clone() }),
         f("free roller150 straight e0 v11 stuben", Sc { slope: 0.0, v: 11.0, roller: 150.0, t: 2.5, cat: "10.05", check: Check::Crest, ..base.clone() }),
         f("free dip1000 straight e0 v7 stuben", Sc { slope: 0.0, v: 7.0, roller: -1000.0, t: 3.0, cat: "10.06", check: Check::Crest, ..base.clone() }),
-        f("free roller400 straight e0 v20 stuben", Sc { slope: 0.0, v: 20.0, roller: 400.0, t: 3.0, cat: "11.19", ..base.clone() }),
+        f("free roller400 straight e0 v20 stuben", Sc { slope: 0.0, v: 20.0, roller: 400.0, t: 3.0, cat: "11.19", check: Check::Air, ..base.clone() }),
     ]);
     // Standing on each snow: its sinkage against the S7 band of the snow
     // type it stands for (docs/behaviour.md, "Snow presets").
@@ -278,6 +296,25 @@ fn free_scenarios() -> Vec<Sc> {
         out.push(f(&format!("free stand e0 {snow}"), Sc { snow, slope: 0.0, v: 0.0, t: 1.0, cat: "S7", check: Check::Sink(code, lo, hi), ..base.clone() }));
     }
     out
+}
+
+/// The skier on legs (0017), absorbing as an expert: free runs to read
+/// against their carriage twins, and a jump.
+fn skier_scenarios() -> Vec<Sc> {
+    let base = Sc { name: String::new(), snow: "stuben", v: 10.0, edge: 0.0, mode: Mode::Free(0.0, false), slope: 15.0, fall: 0.0, wave: 0.0, roller: 0.0, load: 43.0, pair: 0.25, t: 4.0, cat: "", check: Check::None, rider: Rider::Legs(LegMode::Absorb) };
+    let f = |name: &str, s: Sc| Sc { name: name.into(), ..s };
+    vec![
+        f("skier straight e0 slope15 v10 stuben", Sc { cat: "3.01", check: Check::Glide, ..base.clone() }),
+        f("skier stand e0 stuben", Sc { slope: 0.0, v: 0.0, t: 1.0, cat: "S7", check: Check::Sink("E4", 0.0, 10.0), ..base.clone() }),
+        f("skier carve flat e35 v8 stuben", Sc { edge: 35.0, slope: 0.0, v: 8.0, cat: "3.11", check: Check::Radius, ..base.clone() }),
+        f("skier hockey-stop held slip90 e30 v15 stuben", Sc { edge: 30.0, slope: 0.0, v: 15.0, mode: Mode::Free(-90.0, true), cat: "3.36", check: Check::Brake, ..base.clone() }),
+        f("skier roller150 straight e0 v6 stuben", Sc { slope: 0.0, v: 6.0, roller: 150.0, t: 2.5, cat: "10.05", check: Check::Crest, ..base.clone() }),
+        f("skier roller150 straight e0 v11 stuben", Sc { slope: 0.0, v: 11.0, roller: 150.0, t: 2.5, cat: "10.05", check: Check::Crest, ..base.clone() }),
+        f("skier dip1000 straight e0 v7 stuben", Sc { slope: 0.0, v: 7.0, roller: -1000.0, t: 3.0, cat: "10.06", check: Check::Crest, ..base.clone() }),
+        f("skier roller400 straight e0 v20 stuben", Sc { slope: 0.0, v: 20.0, roller: 400.0, t: 3.0, cat: "11.13 11.19", check: Check::Air, ..base.clone() }),
+        f("skier stiff roller400 straight e0 v20 stuben", Sc { slope: 0.0, v: 20.0, roller: 400.0, t: 3.0, cat: "11.19", check: Check::Air, rider: Rider::Legs(LegMode::Stiff), ..base.clone() }),
+        f("skier jump flat e0 v10 stuben", Sc { slope: 0.0, t: 3.0, rider: Rider::Jump(1.0), ..base.clone() }),
+    ]
 }
 
 /// RECORD: rings per recorded station (6 cm at the default ring spacing).
@@ -291,7 +328,9 @@ fn skis(c: &Corner) -> Vec<(&SkiModel, SystemId)> {
 /// RECORD: one frame (f32): t, the carriage's position, orientation
 /// (w, x, y, z) and velocity; then per ski, per group of REC_GROUP rings,
 /// the middle ring's pose (position, orientation), the group's load (N),
-/// its load-weighted pressure centroid and its largest sinkage (m).
+/// its load-weighted pressure centroid and its largest sinkage (m); then,
+/// with a skier, per leg the hip and the ankle (the carriage pose is then
+/// the skier's body).
 fn record(c: &Corner, out: &mut Vec<f32>) {
     let o = c.world.origin;
     let b = &c.world.bodies[c.carriage];
@@ -310,6 +349,14 @@ fn record(c: &Corner, out: &mut Vec<f32>) {
             let cen = if load > 0.0 { o + r.iter().fold(Vec3::ZERO, |a, r| a + r.centroid * r.load) * (1.0 / load) } else { Vec3::ZERO };
             let sink = r.iter().fold(0.0f64, |a, r| a.max(r.max_sinkage));
             out.extend([pk.x, pk.y, pk.z, qk.w, qk.x, qk.y, qk.z, load, cen.x, cen.y, cen.z, sink].map(|v| v as f32));
+        }
+    }
+    // A skier: per leg, the hip and the ankle.
+    if let Some(id) = c.legs {
+        for leg in &c.world.system::<Legs>(id).legs {
+            let (hp, an) = leg.ends(&states[leg.body], &states[leg.boot]);
+            let (hp, an) = (o + hp, o + an);
+            out.extend([hp.x, hp.y, hp.z, an.x, an.y, an.z].map(|v| v as f32));
         }
     }
 }
@@ -351,12 +398,13 @@ fn record_finish(c: &Corner, dir: &str, slug: &str, mut bin: Vec<f32>, frame_len
     std::fs::write(format!("{dir}/{slug}.bin"), bytes).expect("RECORD: write");
     let g = c.world.gravity;
     format!(
-        "\"file\":\"{slug}.bin\",\"frames\":{frames},\"frame_len\":{frame_len},\"gravity\":[{:.5},{:.5},{:.5}],\"mass\":{:.3},\"skis\":[{}],\"grid\":{{\"x0\":{x0:.3},\"y0\":{y0:.3},\"d\":{d:.4},\"nx\":{nx},\"ny\":{ny}}}",
+        "\"file\":\"{slug}.bin\",\"frames\":{frames},\"frame_len\":{frame_len},\"gravity\":[{:.5},{:.5},{:.5}],\"mass\":{:.3},\"skis\":[{}],\"legs\":{},\"grid\":{{\"x0\":{x0:.3},\"y0\":{y0:.3},\"d\":{d:.4},\"nx\":{nx},\"ny\":{ny}}}",
         g.x,
         g.y,
         g.z,
-        c.world.bodies[c.carriage].mass,
-        skis_json.join(",")
+        c.world.bodies[c.carriage].mass + c.boots.iter().map(|&b| c.world.bodies[b].mass).sum::<f64>(),
+        skis_json.join(","),
+        c.legs.map_or(0, |id| c.world.system::<Legs>(id).legs.len())
     )
 }
 
@@ -444,9 +492,17 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     // Two skis (stance m apart) on a carriage of twice the load: the side
     // force doubles with it.
     let pair = env("PAIR").or(Some(sc.pair).filter(|&p| p > 0.0));
-    let mut c = match pair {
-        Some(st) => Corner::build_pair(&spec, st),
-        None => Corner::build(&spec),
+    let rider = match std::env::var("SKIER").as_deref() {
+        Ok("absorb") => Rider::Legs(LegMode::Absorb),
+        Ok("stiff") => Rider::Legs(LegMode::Stiff),
+        Ok("tuck") => Rider::Legs(LegMode::Tuck),
+        _ => sc.rider,
+    };
+    let pair = if rider == Rider::Carriage { pair } else { Some(pair.unwrap_or(0.25)) };
+    let mut c = match (rider, pair) {
+        (Rider::Carriage, Some(st)) => Corner::build_pair(&spec, st),
+        (Rider::Carriage, None) => Corner::build(&spec),
+        (_, st) => Corner::build_skier(&spec, st.unwrap_or(0.0), &SkierSpec::default()),
     };
     let nski = if pair.is_some() { 2.0 } else { 1.0 };
     if sc.wave > 0.0 {
@@ -506,6 +562,20 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     let (sf, cf) = (det::sin(sc.fall.to_radians()), det::cos(sc.fall.to_radians()));
     c.world.gravity = Vec3::new(9.81 * sa * cf, 9.81 * sa * sf, -9.81 * ca);
     let g_n = 9.81 * ca;
+    // The skier's legs each carry their share of the body's weight.
+    let set_legs = |c: &mut Corner, mode: LegMode| {
+        if let Some(id) = c.legs {
+            let w = c.world.bodies[c.carriage].mass * g_n / c.boots.len() as f64;
+            for leg in &mut c.world.system_mut::<Legs>(id).legs {
+                leg.set_mode(mode, w);
+            }
+        }
+    };
+    match rider {
+        Rider::Legs(m) => set_legs(&mut c, m),
+        Rider::Jump(_) => set_legs(&mut c, LegMode::Absorb),
+        Rider::Carriage => {}
+    }
     let mut out = Out { steps: 0, sim: 0.0, wall: 0.0, worst_frame: 0.0, iters: 0.0, line: 0.0, retries: 0, failed: None, behaviour: String::new(), flag: false, rec: None, check: None, val: f64::NAN };
     for i in 0..(0.3 / h).round() as usize {
         if let Err(e) = c.world.step_retry(RETRY_DEPTH) {
@@ -559,6 +629,9 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         Mode::Free(b, _) => c.launch_at(sc.v, 0.0, b.to_radians()),
     }
     c.world.t = 0.0;
+    if let Rider::Jump(_) = rider {
+        set_legs(&mut c, LegMode::Tuck);
+    }
     if std::env::var("RETRYLOG").is_ok() {
         c.world.retry_log = Some(Vec::new());
     }
@@ -609,6 +682,15 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         let trace = env("TRACE").is_some_and(|k| (i as f64 - k).abs() < 3.0);
         if trace {
             c.world.newton_trace = Some(Vec::new());
+        }
+        // The jump: extend at tj, then absorb for the landing.
+        if let Rider::Jump(tj) = rider {
+            let t = c.world.t;
+            if t < tj && t + h >= tj {
+                set_legs(&mut c, LegMode::Extend);
+            } else if t < tj + 0.3 && t + h >= tj + 0.3 {
+                set_legs(&mut c, LegMode::Absorb);
+            }
         }
         let t0 = Instant::now();
         let res = c.world.step_retry(RETRY_DEPTH);
@@ -846,6 +928,10 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             let ok = (rp / r_cat - 1.0).abs() <= 0.2 && sl.abs() <= 2.0;
             Some((format!("R ≈ R_sc cos θ = {r_cat:.1} m (± 20 %), no slip"), format!("R_path {rp:.1} m (edge line {re:.1}), slip {sl:+.1}°"), ok))
         }
+        Check::Air => {
+            out.val = air;
+            None
+        }
         Check::Brake | Check::Rate => {
             let v1 = c.world.bodies[c.carriage].v.norm();
             let dec = stop_t.map_or((sc.v - v1) / t_end, |t| sc.v / t) / g;
@@ -887,7 +973,8 @@ fn main() {
     let filters: Vec<String> = std::env::args().skip(1).collect();
     let set = match std::env::var("SET").as_deref() {
         Ok("free") => free_scenarios(),
-        Ok("all") => free_scenarios().into_iter().chain(scenarios()).collect(),
+        Ok("skier") => skier_scenarios(),
+        Ok("all") => free_scenarios().into_iter().chain(skier_scenarios()).chain(scenarios()).collect(),
         _ => scenarios(),
     };
     let list: Vec<Sc> = set.into_iter().filter(|s| filters.is_empty() || filters.iter().any(|f| f.strip_prefix('=').map_or(s.name.contains(f.as_str()), |x| s.name == x))).collect();
@@ -909,7 +996,7 @@ fn main() {
         std::fs::create_dir_all(d).expect("RECORD: directory");
     }
     // RECORD: each scenario's place in the full set orders the index.
-    let order: Vec<String> = free_scenarios().into_iter().chain(scenarios()).map(|s| s.name).collect();
+    let order: Vec<String> = free_scenarios().into_iter().chain(skier_scenarios()).chain(scenarios()).map(|s| s.name).collect();
     for sc in &list {
         let o = run(sc, if sc.t > 0.0 { sc.t } else { t_run });
         let h = if o.steps > 0 { o.sim / o.steps as f64 } else { 0.0 };
@@ -990,6 +1077,10 @@ fn main() {
     }
     if let (Some(a), Some(b), Some(c)) = (val("free carve flat e20 v8 stuben"), val("free carve flat e35 v8 stuben"), val("free carve flat e50 v8 stuben")) {
         sets.push(("3.11", "more edge, tighter carve".into(), format!("R_path e20 {a:.1} m, e35 {b:.1} m, e50 {c:.1} m"), a > b && b > c));
+    }
+    let kick = |who: &str| val(&format!("{who} roller400 straight e0 v20 stuben"));
+    if let (Some(a), Some(b), Some(c)) = (kick("skier"), kick("skier stiff"), kick("free")) {
+        sets.push(("11.13", "absorbing over the crest, the skier leaves lower and flies shorter".into(), format!("off the snow: absorbing {a:.2} s, stiff {b:.2} s, rigid carriage {c:.2} s"), a < b && a < c));
     }
     for (cat, e, m, ok) in &sets {
         println!("set {cat}: {}  expected: {e}; measured: {m}", if *ok { "PASS" } else { "FAIL" });

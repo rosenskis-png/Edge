@@ -143,6 +143,16 @@ const WHY = {
   'free-hockey-stop-held': 'Ski held across its path, edged into the motion, as a skier holds a hockey stop. Real: brakes hard to a stop, harder with more edge; on ice the edge finds little to cut.',
   'free-hockey-stop-slip90': 'Thrown across its path with nothing holding its yaw: what the snow alone does to a ski sideways.',
   'free-skid-slip45': 'Thrown 45° to its path, yaw free: slows and turns.',
+  'skier-straight': 'The skier on legs, straight down a 15° slope: the glide should match the carriage’s (μ unchanged; the legs only carry the body).',
+  'skier-stand': 'The skier standing still on legs: sinks as the carriage did; the legs settle without bobbing.',
+  'skier-carve': 'The skier on legs carving on the flat at 35°: the arc as the carriage’s, the body riding its legs through the turn.',
+  'skier-hockey-stop': 'The skier on legs in a held hockey stop: the carriage version hops at 8–10 Hz; legs should soak most of it up.',
+  'skier-roller150-straight-e0-v6': 'Over a 1.5 m crest at 6 m/s with legs: stays on, as v² < g·r.',
+  'skier-roller150-straight-e0-v11': 'Over the same crest at 11 m/s: airborne as v² > g·r; the legs absorb the landing.',
+  'skier-dip1000': 'Through a 1 m dip at 7 m/s: the load should peak near W(1 + v²κ/g); legs flex through the compression.',
+  'skier-roller400-straight': 'The 0.4 m kicker at 20 m/s, absorbing: the legs soak up the kick, so the skier flies 0.7 s and lands at about 4× weight, against the rigid carriage’s 2.2 s and 8× (two skis).',
+  'skier-stiff-roller400': 'The same jump with the legs held straight and stiff: a harder landing than absorbing.',
+  'skier-jump': 'A jump on the flat at 10 m/s: tuck from launch, a fast extension at 1 s, then absorb the landing. Height comes from the extension speed alone.',
   'free-roller400': 'Straight over a 40 cm ridge at 20 m/s: leaves the snow over the crest, lands beyond it. With no legs the landing is far harder than a skier’s.'
 };
 const why = s => { for (const k in WHY) if (s.slug.startsWith(k)) return WHY[k]; return s.free ? '' : s.name.includes('skid') ? 'Driven skid: the drive holds speed, path and slip; read the drag it takes.' : s.name.includes('hold') || s.name.includes('sideslip') ? 'Standing ski under a side force or on a slope: it should hold, or slip where its edge is too flat.' : 'Driven carve: the drive holds the speed and the side force; the ski should run on its edge line.'; };
@@ -195,6 +205,7 @@ function prepare(s, buf) {
   const d = { s, A, F, L, gn, U: new V3(-g[0] / gn, -g[1] / gn, -g[2] / gn), W: s.mass * gn };
   d.H = A.subarray(F * L, F * L + s.grid.nx * s.grid.ny); d.grid = s.grid;
   let off = 11; d.skis = s.skis.map(st => { const o = off; off += st.length * 12; return { st, n: st.length, off: o }; });
+  d.legs = s.legs || 0; d.legOff = off;
   const T = d.T = new Float32Array(F), v = d.v = new Float32Array(F), ld = d.ld = new Float32Array(F), slip = d.slip = new Float32Array(F), edge = d.edge = new Float32Array(F), run = d.run = new Float32Array(F);
   for (let f = 0; f < F; f++) {
     const o = f * L; T[f] = A[o];
@@ -259,8 +270,15 @@ function build(d) {
   // carriage: a translucent block, wider for a pair
   const o0 = 0; let span = 0;
   if (d.skis.length > 1) { const a = d.skis[0], b = d.skis[1], m = a.n >> 1, ia = o0 + a.off + m * 12, ib = o0 + b.off + m * 12; span = Math.hypot(d.A[ia] - d.A[ib], d.A[ia + 1] - d.A[ib + 1], d.A[ia + 2] - d.A[ib + 2]); }
-  w.box = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12 + span, 0.2), new THREE.MeshStandardMaterial({ color: 0x2d4257, transparent: true, opacity: 0.55, roughness: 0.6 }));
+  // a skier (0017): the body as a block, a leg from each hip to its ankle, a boot at the ankle
+  w.box = new THREE.Mesh(d.legs ? new THREE.BoxGeometry(0.25, 0.35, 0.9) : new THREE.BoxGeometry(0.3, 0.12 + span, 0.2), new THREE.MeshStandardMaterial({ color: d.legs ? 0xc0492b : 0x2d4257, transparent: !d.legs, opacity: d.legs ? 1 : 0.55, roughness: 0.6 }));
   w.box.castShadow = true; root.add(w.box);
+  w.legs = [];
+  for (let i = 0; i < d.legs; i++) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 1, 10), new THREE.MeshStandardMaterial({ color: 0x23303d, roughness: 0.7 }));
+    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12, 0.16), new THREE.MeshStandardMaterial({ color: 0x3a3f44, roughness: 0.5 }));
+    leg.castShadow = boot.castShadow = true; root.add(leg, boot); w.legs.push({ leg, boot });
+  }
   w.vel = new THREE.ArrowHelper(new V3(1, 0, 0), new V3(), 1, 0xffb000, 0.18, 0.09); root.add(w.vel);
   // a fall-line arrow at the start, on sloped snow
   const gp = new V3(-d.U.x, -d.U.y, 0);
@@ -287,7 +305,7 @@ function at(d, t) {
 }
 const pa = new V3(), pb = new V3(), qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), tmp = new V3(), cc = new THREE.Color();
 function poseAt(A, ia, ib, al, p, q) { p.set(A[ia], A[ia + 1], A[ia + 2]).lerp(pb.set(A[ib], A[ib + 1], A[ib + 2]), al); q.set(A[ia + 4], A[ia + 5], A[ia + 6], A[ia + 3]).slerp(qb.set(A[ib + 4], A[ib + 5], A[ib + 6], A[ib + 3]), al); }
-const cp = new V3(), cq = new THREE.Quaternion(), cv = new V3(), dir = new V3(1, 0, 0), want = new V3(), look = new V3(), last = new V3();
+const Y1 = new V3(0, 1, 0), cp = new V3(), cq = new THREE.Quaternion(), cv = new V3(), dir = new V3(1, 0, 0), want = new V3(), look = new V3(), last = new V3();
 
 function place(d, dt) {
   const [fa, fb, al] = at(d, t), A = d.A, L = d.L;
@@ -296,6 +314,15 @@ function place(d, dt) {
   cq.set(A[fa * L + 5], A[fa * L + 6], A[fa * L + 7], A[fa * L + 4]).slerp(qb.set(A[fb * L + 5], A[fb * L + 6], A[fb * L + 7], A[fb * L + 4]), al);
   cv.set(A[fa * L + 8], A[fa * L + 9], A[fa * L + 10]).lerp(tmp.set(A[fb * L + 8], A[fb * L + 9], A[fb * L + 10]), al);
   world.box.position.copy(cp); world.box.quaternion.copy(cq);
+  for (let i = 0; i < world.legs.length; i++) {
+    const ia = fa * L + d.legOff + i * 6, ib = fb * L + d.legOff + i * 6, { leg, boot } = world.legs[i];
+    pa.set(A[ia], A[ia + 1], A[ia + 2]).lerp(tmp.set(A[ib], A[ib + 1], A[ib + 2]), al);
+    pb.set(A[ia + 3], A[ia + 4], A[ia + 5]).lerp(tmp.set(A[ib + 3], A[ib + 4], A[ib + 5]), al);
+    tmp.subVectors(pa, pb); const len = tmp.length();
+    leg.position.copy(pa).add(pb).multiplyScalar(0.5); leg.scale.set(1, len, 1);
+    leg.quaternion.setFromUnitVectors(Y1, tmp.multiplyScalar(1 / len));
+    boot.position.copy(pb); boot.quaternion.copy(cq);
+  }
   const sp = cv.length();
   world.vel.visible = sp > 0.2;
   if (sp > 0.2) { world.vel.position.copy(cp); world.vel.setDirection(tmp.copy(cv).normalize()); world.vel.setLength(0.4 + 0.05 * sp, 0.18, 0.09); }
@@ -400,7 +427,7 @@ async function load(s) {
     $('h-cat').textContent = '';
     if (s.expect) { const tg = document.createElement('span'); tg.className = 'tag ' + (s.pass ? 'ok' : 'no'); tg.textContent = (s.pass ? 'PASS ' : 'FAIL ') + s.cat; $('h-cat').append(tg, `Expected: ${s.expect}. Measured: ${s.measured}.`); }
     $('h-rt').innerHTML = `${s.rt.toFixed(2)}<small>× real time</small>`;
-    $('banner').textContent = s.free ? 'Free running: gravity, the snow and the carriage’s edge hold only' + (s.slug.includes('held') ? ', and the yaw held at launch' : '') + '. The carriage is a rigid 43 kg block per ski: no legs, little yaw inertia.' : 'Driven bench: the carriage drive holds the speed (in skids also the path and slip). Judge the line, the ski’s bend, chatter and landings, not the speed.';
+    $('banner').textContent = s.slug.startsWith('skier') ? 'Free running with a skier on legs (decision 0017, stage 1): gravity and the snow move the skier, the legs carry the body and soak up the terrain. The bench still holds the edge (balance is stage 2), and the yaw where held.' : s.free ? 'Free running: gravity, the snow and the carriage’s edge hold only' + (s.slug.includes('held') ? ', and the yaw held at launch' : '') + '. The carriage is a rigid 43 kg block per ski: no legs, little yaw inertia.' : 'Driven bench: the carriage drive holds the speed (in skids also the path and slip). Judge the line, the ski’s bend, chatter and landings, not the speed.';
     $('loading').hidden = true; setPlay();
     if (location.hash.slice(1) !== s.slug) history.replaceState(null, '', '#' + s.slug);
   } catch (e) { $('loading').textContent = `Could not load ${s.name} (${e.message}).`; }

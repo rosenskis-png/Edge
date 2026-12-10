@@ -23,6 +23,7 @@ core/      the physics library (deterministic Rust, no platform dependencies)
   src/world.rs        bodies, systems, the implicit step (BDF2 + Newton), retries, step splits, floating origin
   src/solver/         block-sparse LU
   src/body.rs, joint.rs   rigid bodies; 6-DOF spring-damper joints (bindings, guides)
+  src/skier.rs        the skier's legs: actuated joints between the body and the boots (0017)
   src/ski/            ski design → profile → flexible rod model; columns.rs is the contact; contact.rs its shared pieces
   src/snow/mod.rs     Snowpack (the column law, presets, cell and step rules), Snow (terrain + pack + columns)
   src/snow/columns.rs the snow's columns (plastic depth per cell, tiles, swept patches)
@@ -30,7 +31,7 @@ core/      the physics library (deterministic Rust, no platform dependencies)
   src/pool.rs, stats.rs   worker pool (bit-identical at any thread count); per-phase timing
   tests/              columns (contact), integrator, ski_model, flow
 bench/     benches and checks (native)
-  src/rig.rs, corner.rs, sledge.rs   the one-ski rig, the cornering carriage (one or two skis), the sledge
+  src/rig.rs, corner.rs, sledge.rs   the one-ski rig, the cornering carriage (one or two skis, or a skier on legs), the sledge
   src/golden.rs       the quick tier's scenarios and the identity run
   examples/           see Diagnostics below; golden.sh, reference.sh, perf.sh, viewer.sh; tools/*.py
   viewer/index.html   the replay viewer (0015): every suite and free-running scenario in 3D at real speed
@@ -38,6 +39,7 @@ wasm/      the core as WebAssembly: identity exports and the dev viewer's API (s
 clients/dev/   the dev viewer page (build.sh → dist/, not committed)
 docs/      this file, decisions, constants, provenance, references, validation;
            behaviour.md: the expected-behaviour catalogue and how each entry is checked (0016)
+           controls.md: the intended PS5 control scheme and how it maps onto the skier (reference, not built)
 ```
 
 ## What is built and verified
@@ -50,9 +52,10 @@ docs/      this file, decisions, constants, provenance, references, validation;
 - **Crust (0011).** A plate on the column law; holds then cracks across sourced ranges, gated with the real ski on the bench. Not coupled to the moving contact.
 - **Flowing snow (0004).** A depth-averaged flowing layer, verified (exact Coulomb acceleration, static rest, dam break). Not coupled.
 - **Floating origin (0012).** Built, off by default.
+- **Skier, stage 1: legs (0017).** A rigid body on two legs above the boots. Each leg is an actuated 6-DOF joint: an impedance toward a target pose, saturating strength, a force–velocity limit along the leg and skeleton stops. Its modes are absorb, stiff, tuck and extend. The body acts on the skis only through the legs; its values are game feel. On the bench (`Corner::build_skier`) the drive still holds the body's roll, so the edge.
 - **Dev viewer.** `clients/dev` runs the cornering bench in a browser on the WASM core: the turn from above, load along the ski, groove sections. Single-threaded, about 8× slower than real time on a desktop browser. Published privately as the artifact "Edge carve bench".
 
-## What the bench shows (one ski or two on a carriage; no skier)
+## What the bench shows (one ski or two on a carriage, or a skier on legs)
 - **Carving (0008, 0010).** With a push the edge can hold (half its demand), every edge angle 15–55° carves on the edge line (ω/(v/R_e) 0.96–1.00); the path radius is in Howe's measured band. The carving speed limit and the carve → skid transition emerge; on hard snow sideways grip saturates at 0.535 g (0.76·tan θ). Static hold: no creep.
 - **Grip cap (0010, "What a deep carve holds").** Sideways over vertical load, converged:
 
@@ -70,6 +73,13 @@ docs/      this file, decisions, constants, provenance, references, validation;
 - **Against the behaviour catalogue (0016, `docs/behaviour.md`).** Free runs read against the user-supplied catalogue: 27 checks pass and 4 fail.
   - **Pass:** glide and glide-out (μ 0.040–0.042, tip or tail first), stall and back-slide up a slope, carve radius against edge (on the edge line, 7–19 % inside R_sc cos θ), hockey-stop rate against edge (0.41/0.66/0.96 g at 15/30/45°), holding and side-slipping at 30°, lift-off over a crest, compression in a dip.
   - **Fail:** a skid on ice brakes at 0.74× hardpack; no preset sinks like soft piste (all are E4–F2 by S7).
+- **The skier on legs (0017).**
+  - Glide, carve, dip and sinkage match the carriage: the legs add nothing to the snow.
+  - The held hockey stop no longer hops: 1.2 W against 1.7 W on the pair carriage.
+  - Absorbing over a 0.4 m kicker at 20 m/s, the skier flies 0.67 s and lands at 4.2 W, against 2.2 s and 8.1 W for the carriage (catalogue 11.13).
+  - Stiff legs on that kicker crash (6.4 W, then a 176° spin).
+  - A tuck-then-extend jump on the flat gives 0.40 s of air.
+  - All 7 skier checks pass. The legs add no measurable cost per step.
 
 ## Cost
 - **Budget (decided 2026-12-09):** the ski physics is openly the game's main CPU cost. Target machine: a ~$3k desktop, 16 cores, single-thread speed ≈ 1.7× this VM.
@@ -82,7 +92,7 @@ docs/      this file, decisions, constants, provenance, references, validation;
 
 ## Open, ranked by what the game needs
 1. **Live control is untested.** Every result is steady state: a fixed edge angle, settled. Untested: edge changes through flat (the 0–15° blend), linked turns, unweighting, landings. Spin-outs at low edge angles under push have been seen. The step limit depends on the edge angle, so at play it must follow the current angle (0013).
-2. **No skier.** The carriage is rigid and holds the roll exactly; legs supply compliance, damping and the balance limit. The wave landings are the costliest frames partly because of it. The carriage's ≈ 25 Hz vertical mode on hard snow has no physical damping (Theile's delayed reload is not modelled). Running free (0015), a held hockey stop hops (snow load 0–4.6× weight at ≈ 8–10 Hz) and a roller landing peaks at 81× weight: chatter and landing feel cannot be judged before legs.
+2. **No balance yet (0017 stage 2).** The skier has legs, but the bench's roll spring still holds its edge from outside. Edge from angulation, lean from the body's place over the edges, the balance limit (7.21–7.22) and the controls' mapping (`docs/controls.md`) are next. The legs already absorb: the hockey-stop hop and the rigid landings are gone (0017). Stiff legs crash on the 0.4 m kicker, and that crash is unexamined. The carriage's ≈ 25 Hz vertical mode on hard snow has no physical damping (Theile's delayed reload is not modelled).
 3. **One snow per world.** `Snow` holds one `Snowpack` and one column grid with one cell size. Snow that varies over the terrain needs a spatial snow state (0006) and grids of different cells meeting. Structural, not tuning.
 4. **Columns are vertical; real terrain is steep.** The height field exists (0014), and so do the prototype's 26–44° pitches. The snow's response should not depend on which way is down. Against columns along the surface normal, vertical columns overweight a face's work by 1/cos α when the face is parallel to the surface (+15 % at 30°), and by (1 + tan α tan θ)/cos α for a ski edged θ into the hill on a traverse (×1.82 at α 30°, θ 45°). Dividing the law by n_z fixes only the parallel face. The fix is rasterizing along the local normal (0014 Open 1). The benches tilt gravity on flat snow, which is exact.
 5. **The grip cap and the reload law** (0003 b, 0010). On ice a held skid brakes at 0.74× hardpack, where the catalogue has skids "long and fast" (0016; ice-scraping data wanted). Theile's rate-dependent reload, the virgin curve indexed by plastic sinkage; k_e = 10·H_V on the Mössner presets is unsourced.
@@ -92,15 +102,15 @@ docs/      this file, decisions, constants, provenance, references, validation;
 9. **Smaller items:** lateral-force aliasing at section creases (0010 Open); the γ effect on steep faces (0003 d); μ_c's dependence on snow state; elastic-branch damping (Mellor tan δ); the crust coupled to the moving contact (0011); unsourced constants (μ_s, z_ref, rig constants, ski torsion and loss factors); the rig's energy total omits the bristle's stored energy; `World::solve_static` has no friction.
 
 ## Next
-Decision [0013](decisions/0013-playable-prototype.md): a dev-playable prototype with a simple skier (balance and strength), body controls with a moderate rider assist, simple graphics, and a recorder for every stretch where the physics falls behind real time.
+The skier's balance ([0017](decisions/0017-skier-legs-and-balance.md) stage 2): remove the bench's roll spring from the skier and balance the body over the edges. Then decision [0013](decisions/0013-playable-prototype.md): a dev-playable prototype with a simple skier (balance and strength), body controls with a moderate rider assist, simple graphics, and a recorder for every stretch where the physics falls behind real time.
 
 ## Diagnostics (bench/examples)
 | Example | What it does |
 |---|---|
-| `perfsuite` (`bench/perf.sh`) | 43 cost and behaviour scenarios, among them waves and two rollers (airs off a height-field ridge); env options in its header (`PAIR`, `POOLSTAT`, `STATIONLOG`, `PREDLOG`, `STEPTRACE`, `FREE`, `DEMAND`, `SNOW`, `HV`, `CELL`, `H`, …). `SET=free` runs the 31 free-running scenarios (gravity and the edge hold only), each read against the behaviour catalogue (`catalogue <entry>: PASS|FAIL`, then set checks; `docs/behaviour.md`), `SET=all` both; `RECORD=dir` writes each run's motion for the viewer |
-| `bench/viewer.sh` | records all 55 scenarios (~15 min) into `target/viewer`; watch with `python3 -m http.server -d target/viewer`, or publish its index.html, data/index.json and data/*.txt as the "Edge replay" artifact (0015) |
+| `perfsuite` (`bench/perf.sh`) | 43 cost and behaviour scenarios, among them waves and two rollers (airs off a height-field ridge); env options in its header (`PAIR`, `POOLSTAT`, `STATIONLOG`, `PREDLOG`, `STEPTRACE`, `FREE`, `DEMAND`, `SNOW`, `HV`, `CELL`, `H`, …). `SET=free` runs the 31 free-running scenarios (gravity and the edge hold only), each read against the behaviour catalogue (`catalogue <entry>: PASS|FAIL`, then set checks; `docs/behaviour.md`); `SET=skier` the 10 with a skier on legs (0017), and `SKIER=absorb\|stiff\|tuck` puts one on any scenario; `SET=all` all three; `RECORD=dir` writes each run's motion for the viewer |
+| `bench/viewer.sh` | records all 84 scenarios (~20 min; filters record some, e.g. `bench/viewer.sh skier`) into `target/viewer`; watch with `python3 -m http.server -d target/viewer`, or publish its index.html, data/index.json and data/*.txt as the "Edge replay" artifact (0015) |
 | `cornering gs\|ca` | the cornering carriage; carve, skid (`DRIVE=path SLIP=β`), hold (`V=0 F=…`); env in its header |
-| `golden` (`bench/golden.sh`) | the quick tier's digests |
+| `golden` (`bench/golden.sh`) | the quick tier's four digests (rig, carve, skid, skier) |
 | `coljac` | each contact term's Jacobian against central differences |
 | `colmachining` | sideways machining under a fixed load (Tada's test) |
 | `crustlab` | the crust plate on the bench, with and without the ski |

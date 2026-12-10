@@ -94,6 +94,23 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | `element_length` / `max_turn` | 0.09 m / 0.08 rad | accepted | Structural error ≤ 0.25 % vs the continuum (bench) |
 | `station_spacing` | 0.04 m | provisional | Set by the contact convergence gate |
 
+## Skier (core/src/skier.rs; `SkierSpec` in bench/src/corner.rs; decision 0017)
+**Game feel, not provenance.** The body is tuned for an expert's responsiveness (0017, the user's direction of 2026-12-10). Its forces are internal to the skier, so none of these values touches the snow or the skis. Sources give a scale only.
+
+| Constant | Value | Status | Notes |
+|---|---|---|---|
+| Skier mass | 86 kg (43 per ski) | game feel | The carriage's load |
+| Boot (boot, foot, shank) | 6.7 kg each; box 0.3 × 0.12 × 0.2 m | game feel | Boot ≈ 2 kg plus foot and shank |
+| Body (pelvis and above) | the rest, 72.6 kg; box 0.25 × 0.35 × 0.9 m | game feel | One rigid body |
+| Geometry | hips 0.09 m either side, centre 0.15 m above them; legs 0.70 m hip to ankle | game feel | |
+| Leg impedance k | 20, 20, 6 kN/m (x, y, along); 3, 3, 1 kN·m/rad (roll, pitch, yaw) | game feel | Along the leg per mode, 0017 table |
+| Leg damping c | 1, 1, 1 kN·s/m; 60, 60, 20 N·m·s/rad | game feel | |
+| Strength | 1500 N sideways and fore–aft; 300, 300, 100 N·m | game feel | Smooth saturation s/√(1 + (s/lim)²) |
+| Push along the leg F₀ | 15 N/kg of skier per leg (30 N/kg both legs) | scale from Samozino et al. 2012 (not re-read) | Force–velocity factor 1 + ż/v₀, between 0.05 and 1.6 |
+| v₀ | 3 m/s | scale from Samozino et al. 2012 (not re-read) | Extension speed at which the push vanishes |
+| Pull | 300 N | game feel | Lifting a boot |
+| Skeleton stops | 0.35 m (squat), 0.86 m (straight); 5·10⁶ N/m² onset, 2·10⁴ N·s/m² | game feel | Force k·x² + c·x·ẋ at penetration x |
+
 ## Test rig (bench/src/rig.rs)
 Fixture properties of the testing machine, not of the ski or the snow. No source: chosen stiff enough not to dominate the ski's response.
 

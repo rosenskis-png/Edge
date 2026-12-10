@@ -157,6 +157,31 @@ pub struct Corner {
     pub drive: SystemId,
     /// The second ski of [`Corner::build_pair`] and its contact.
     pub second: Option<(SkiModel, SystemId)>,
+    /// With a skier ([`Corner::build_skier`]): the boots and the legs; the
+    /// carriage is then the skier's body.
+    pub boots: Vec<BodyId>,
+    pub legs: Option<SystemId>,
+}
+
+/// A ski's toe and heel binding bodies and their world points.
+type BindingEnds = (BodyId, BodyId, Vec3, Vec3);
+
+/// The skier of [`Corner::build_skier`] (0017): boots of `boot_mass` (kg:
+/// boot, foot and shank) bound to the skis, a body of the rest of the
+/// mass on legs `leg_len` (m, hip to ankle) long, its centre `com_above_hip`
+/// above hips `hip_half_width` either side of its centre line.
+#[derive(Clone, Debug)]
+pub struct SkierSpec {
+    pub boot_mass: f64,
+    pub leg_len: f64,
+    pub com_above_hip: f64,
+    pub hip_half_width: f64,
+}
+
+impl Default for SkierSpec {
+    fn default() -> Self {
+        Self { boot_mass: 6.7, leg_len: 0.70, com_above_hip: 0.15, hip_half_width: 0.09 }
+    }
 }
 
 impl Corner {
@@ -174,6 +199,64 @@ impl Corner {
     }
 
     fn build_skis(spec: &CornerSpec, offsets: &[f64]) -> Self {
+        let (mut world, skis, rot) = Self::place_skis(spec, offsets);
+        let ends = Self::binding_ends(&world, &skis);
+        let n = offsets.len() as f64;
+        let mid = ends.iter().fold(Vec3::ZERO, |a, e| a + (e.2 + e.3) * (0.5 / n));
+        let centre = mid + rot.mul_vec(Vec3::new(0.0, 0.0, 0.1));
+        let m = spec.load * n;
+        let span = offsets.iter().fold(0.0f64, |a, &o| a.max(o)) - offsets.iter().fold(0.0f64, |a, &o| a.min(o));
+        let (lx, ly, lz) = (0.3, 0.12 + span, 0.2);
+        let inertia = Mat3::diag(Vec3::new(m * (ly * ly + lz * lz) / 12.0, m * (lx * lx + lz * lz) / 12.0, m * (lx * lx + ly * ly) / 12.0));
+        let carriage = world.add_body(Body::new("carriage", m, inertia, centre, Quat::from_mat(&rot)));
+        let ends: Vec<_> = ends.into_iter().map(|e| (carriage, e)).collect();
+        Self::finish(world, spec, skis, &ends, rot, carriage, n, Vec::new(), None)
+    }
+
+    /// A skier on two skis `stance` (m) apart, or on one ski (stance 0):
+    /// a boot bound to each ski, the body on a leg per boot (0017). The
+    /// drive acts on the body, so the legs stand between it and the skis.
+    /// Total mass `spec.load` per ski, as on the carriage.
+    pub fn build_skier(spec: &CornerSpec, stance: f64, sk: &SkierSpec) -> Self {
+        use edge_core::skier::{Leg, LegParams, Legs};
+        let offsets: Vec<f64> = if stance > 0.0 { vec![0.5 * stance, -0.5 * stance] } else { vec![0.0] };
+        let n = offsets.len() as f64;
+        let (mut world, skis, rot) = Self::place_skis(spec, &offsets);
+        let ends = Self::binding_ends(&world, &skis);
+        let box_inertia = |m: f64, l: [f64; 3]| Mat3::diag(Vec3::new(m * (l[1] * l[1] + l[2] * l[2]) / 12.0, m * (l[0] * l[0] + l[2] * l[2]) / 12.0, m * (l[0] * l[0] + l[1] * l[1]) / 12.0));
+        let q = Quat::from_mat(&rot);
+        let mut boots = Vec::new();
+        let mut bound = Vec::new();
+        let mut ankle_mid = Vec3::ZERO;
+        for e in ends {
+            let centre = (e.2 + e.3) * 0.5 + rot.mul_vec(Vec3::new(0.0, 0.0, 0.1));
+            let b = world.add_body(Body::new("boot", sk.boot_mass, box_inertia(sk.boot_mass, [0.3, 0.12, 0.2]), centre, q));
+            ankle_mid += centre * (1.0 / n);
+            boots.push(b);
+            bound.push((b, e));
+        }
+        let m_body = spec.load * n - n * sk.boot_mass;
+        let com = ankle_mid + rot.mul_vec(Vec3::new(0.0, 0.0, sk.leg_len + sk.com_above_hip));
+        let body = world.add_body(Body::new("skier", m_body, box_inertia(m_body, [0.25, 0.35, 0.9]), com, q));
+        let states = world.states();
+        let params = LegParams::expert(spec.load * n);
+        let legs: Vec<Leg> = boots
+            .iter()
+            .zip(&offsets)
+            .map(|(&b, &dy)| {
+                let hip = Vec3::new(0.0, if stance > 0.0 { sk.hip_half_width * dy.signum() } else { 0.0 }, -sk.com_above_hip);
+                let (sa, sb) = (&states[body], &states[b]);
+                let target_pos = sa.r.tmul_vec(sb.x - (sa.x + sa.r.mul_vec(hip)));
+                Leg { body, boot: b, hip, ankle: Vec3::ZERO, target_pos, target_rot: sa.r.transpose().mul(&sb.r), preload: m_body * 9.81 / n, p: params }
+            })
+            .collect();
+        let legs = world.add_system(Box::new(Legs { legs }));
+        Self::finish(world, spec, skis, &bound, rot, body, n, boots, Some(legs))
+    }
+
+    /// The world with the skis placed `offsets` (m) across, edged and
+    /// lowered onto flat snow; and the rotation of the edge.
+    fn place_skis(spec: &CornerSpec, offsets: &[f64]) -> (World, Vec<(SkiModel, ColumnContact)>, Mat3) {
         let mut world = World::new(spec.h);
         world.newton.tol_velocity = crate::rig::COLUMN_NEWTON_TOL;
         world.newton.tol_residual = crate::rig::COLUMN_NEWTON_TOL;
@@ -204,39 +287,41 @@ impl Corner {
             ski.placement = Placement { origin: origin + shift, rot };
             skis.push((ski, contact));
         }
-        let ends: Vec<(BodyId, BodyId, Vec3, Vec3)> = skis
-            .iter()
+        world.snow = Snow::new(terrain, spec.pack.clone());
+        (world, skis, rot)
+    }
+
+    /// Each ski's toe and heel binding bodies and world points.
+    fn binding_ends(world: &World, skis: &[(SkiModel, ColumnContact)]) -> Vec<BindingEnds> {
+        skis.iter()
             .map(|(ski, _)| {
                 let (toe, heel) = (ski.toe.expect("binding"), ski.heel.expect("binding"));
                 let (bt, bh) = (ski.bodies[toe.node], ski.bodies[heel.node]);
                 (bt, bh, world.bodies[bt].point(toe.local), world.bodies[bh].point(heel.local))
             })
-            .collect();
-        let n = offsets.len() as f64;
-        let mid = ends.iter().fold(Vec3::ZERO, |a, e| a + (e.2 + e.3) * (0.5 / n));
-        let centre = mid + rot.mul_vec(Vec3::new(0.0, 0.0, 0.1));
-        let m = spec.load * n;
-        let span = offsets.iter().fold(0.0f64, |a, &o| a.max(o)) - offsets.iter().fold(0.0f64, |a, &o| a.min(o));
-        let (lx, ly, lz) = (0.3, 0.12 + span, 0.2);
-        let inertia = Mat3::diag(Vec3::new(m * (ly * ly + lz * lz) / 12.0, m * (lx * lx + lz * lz) / 12.0, m * (lx * lx + ly * ly) / 12.0));
-        let carriage = world.add_body(Body::new("carriage", m, inertia, centre, Quat::from_mat(&rot)));
+            .collect()
+    }
+
+    /// Bindings from each `(boot, ends)`, the contacts and the drive on `driven`.
+    #[allow(clippy::too_many_arguments)]
+    fn finish(mut world: World, spec: &CornerSpec, skis: Vec<(SkiModel, ColumnContact)>, bound: &[(BodyId, BindingEnds)], rot: Mat3, driven: BodyId, n: f64, boots: Vec<BodyId>, legs: Option<SystemId>) -> Self {
         let states = world.states();
         let kb = |kx: f64| [kx, BINDING_K, BINDING_K, BINDING_KR, spec.pitch_kr, BINDING_KR];
         let cb = |k: [f64; 6]| k.map(|x| x * BINDING_BETA);
         let (toe_k, heel_k) = (kb(BINDING_K), kb(HEEL_K_LONG));
         let mut binding = Vec::new();
-        for &(bt, bh, toe_w, heel_w) in &ends {
-            binding.push(Joint6::at_rest(carriage, &states[carriage], bt, &states[bt], toe_w, &rot, toe_k, cb(toe_k)));
-            binding.push(Joint6::at_rest(carriage, &states[carriage], bh, &states[bh], heel_w, &rot, heel_k, cb(heel_k)));
+        for &(boot, (bt, bh, toe_w, heel_w)) in bound {
+            binding.push(Joint6::at_rest(boot, &states[boot], bt, &states[bt], toe_w, &rot, toe_k, cb(toe_k)));
+            binding.push(Joint6::at_rest(boot, &states[boot], bh, &states[bh], heel_w, &rot, heel_k, cb(heel_k)));
         }
         world.add_system(Box::new(Joints::new("binding", binding)));
+        let m: f64 = world.bodies.iter().filter(|b| b.name == "carriage" || b.name == "skier" || b.name == "boot").map(|b| b.mass).sum();
         let mut skis = skis.into_iter();
         let (ski, contact) = skis.next().expect("a ski");
         let contact = world.add_system(Box::new(contact));
         let second = skis.next().map(|(s, c)| (s, world.add_system(Box::new(c))));
-        let drive = world.add_system(Box::new(Drive { body: carriage, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, c_n: 0.0, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
-        world.snow = Snow::new(terrain, spec.pack.clone());
-        Self { world, ski, contact, carriage, drive, second }
+        let drive = world.add_system(Box::new(Drive { body: driven, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, c_n: 0.0, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
+        Self { world, ski, contact, carriage: driven, drive, second, boots, legs }
     }
 
     pub fn contact(&self) -> &dyn ContactView {

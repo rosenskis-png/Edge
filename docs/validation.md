@@ -8,7 +8,7 @@ The checks that keep the physics honest are slow: the reference settings (cells 
 | Reference | `bench/reference.sh [out-dir]` | ~10 min (585 s), in the background | after a physics change, and at milestones |
 
 ## Quick: golden digests
-`bench/golden.sh` runs three short scenarios at fast settings (`edge_bench::golden`) and hashes them bit for bit: every step's Newton statistics, every body's final state, the contact reports, and the snow columns over the track. It compares the result with `bench/golden.txt`.
+`bench/golden.sh` runs four short scenarios at fast settings (the rig, a carve, a skid and a skier on legs, 0017) (`edge_bench::golden`) and hashes them bit for bit: every step's Newton statistics, every body's final state, the contact reports, and the snow columns over the track. It compares the result with `bench/golden.txt`.
 
 | Scenario | What it exercises |
 |---|---|
@@ -23,7 +23,7 @@ Read the result by what the change was meant to do:
 - **Touches anything that could differ between platforms** (the `det` math, f64 operation order): also run `wasm/identity.sh 300`.
 
 **What a bit-identical pass can't cover:**
-- **Code the three scenarios don't run.** These are reference-only paths (`SWEEP_EDGES=all`, fine cells, `max_stray` splits) and benches outside the cornering bench and the rig. To optimise one of those paths, compare the golden example's output under the same environment at the old and new commits.
+- **Code the four scenarios don't run.** These are reference-only paths (`SWEEP_EDGES=all`, fine cells, `max_stray` splits) and benches outside the cornering bench and the rig. To optimise one of those paths, compare the golden example's output under the same environment at the old and new commits.
 - **Rare branches that 0.2 s doesn't reach**, such as tile boundaries far from the start or deep Newton retries. The reference tier's longer runs reach them.
 
 ## Reference: convergence and the gates
