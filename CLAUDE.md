@@ -9,6 +9,7 @@ Edge is a ski game built on real ski–snow physics. Read `docs/HANDOFF.md` firs
 - **Reference tier, after a physics change:** `bench/reference.sh target/<dir>`. It takes ~10 min; run it in the background and compare its report by eye.
 - **After a physics change, in the same commit:** run `bench/golden.sh bless`, and update the identity digest in `bench/reference.sh`.
 - **Replay viewer:** `bench/viewer.sh` (~15 min, background) records every scenario for watching at real speed (decision 0015). After a physics change, re-run it and re-publish the "Edge replay" artifact so the user can watch the change.
+- **Behaviour catalogue:** `SET=free target/release/examples/perfsuite` reads the free runs against the user-supplied catalogue of expected behaviour (`docs/behaviour.md`, decision 0016). After a physics change, compare its PASS/FAIL lines. A check is a detector, never a target to tune toward.
 - **Cost:** `bench/perf.sh` (43 scenarios). For the desktop estimate, `POOLSTAT=1 PAIR=0.25 bench/perf.sh > run.txt; python3 bench/tools/desktop_rt.py run.txt`.
 - **One timing run at a time.** The VM has 4 cores and 15 GB. Don't build while timing. Set `EDGE_THREADS=1` per job when running several jobs at once.
 - `cargo clippy --workspace --all-targets` should be clean. It enforces deterministic math: use `edge_core::math::det` (libm), never `f64::sin` and friends.

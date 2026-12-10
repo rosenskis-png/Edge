@@ -19,6 +19,6 @@ SET=all T="${T:-3}" RECORD=target/viewer/data RECORD_NOTE="$note" target/release
 # The page loads each recording as base64 of its gzip (.txt: a type any
 # static host, and the artifact server, will serve).
 for f in target/viewer/data/*.bin; do
-  if [ "$f" -nt "${f%.bin}.txt" ]; then gzip -9 -c "$f" | base64 -w0 > "${f%.bin}.txt"; fi
+  if [ ! -f "${f%.bin}.txt" ] || [ "$f" -nt "${f%.bin}.txt" ]; then gzip -9 -c "$f" | base64 -w0 > "${f%.bin}.txt"; fi
 done
 du -sh target/viewer

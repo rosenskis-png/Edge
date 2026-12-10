@@ -31,6 +31,10 @@ input[type=search]{width:100%;font:inherit;font-size:16px;padding:9px 11px;borde
 .item:hover{background:var(--sel)}.item[aria-current=true]{background:var(--sel);box-shadow:inset 3px 0 0 var(--red)}
 .item b{display:block;font-weight:600;font-size:14px}.item small{display:block;color:var(--mute);font-size:13px;line-height:1.35}
 .item .fail{color:var(--red)}
+.tag{display:inline-block;font-size:12px;font-weight:600;border-radius:5px;padding:0 5px;margin-right:6px;vertical-align:1px}
+.tag.ok{background:#d3f0dc;color:#14532d}.tag.no{background:#fbd5d5;color:#7f1d1d}.tag.na{background:var(--sel);color:var(--mute)}
+.sets{margin:0 8px;font-size:13px;line-height:1.4}.sets div{padding:6px 10px;border-bottom:1px solid var(--line)}
+.hud .cat{font-size:13px;margin-top:6px;color:#e8f0f8}.hud .cat .tag{margin-right:4px}
 .stage{display:flex;flex-direction:column;overflow:hidden}
 .view{position:relative;flex:1;min-height:0;background:#cfe1f2}
 .view canvas#gl{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
@@ -88,6 +92,7 @@ label.t{display:flex;align-items:center;gap:6px;font-size:14px;cursor:pointer;mi
   <div class="hud">
    <div class="title" id="h-name">Loading…</div>
    <div class="why" id="h-why"></div>
+   <div class="cat" id="h-cat"></div>
    <div class="figs">
     <div>speed<div class="big num" id="h-v">–</div></div>
     <div>slip<div class="big num" id="h-slip">–</div></div>
@@ -125,17 +130,24 @@ const WHY = {
   'free-straight-e0': 'Flat ski straight down a 15° slope. Real: runs true and gathers speed; only the snow slows it (no air drag in this model).',
   'free-straight-slip5': 'Launched 5° off its path. Real: a ski running tip first lines up with its path.',
   'free-tail-first': 'Flat ski tail first down a 15° fall line, 5° off its path. Watch whether it holds its line, swings round or catches; glide friction is the same both ways round.',
-  'free-carve-e35-slope20': 'Edged 35°, launched down the fall line at 10 m/s. A 35° edge carries the turn of its 22 m edge line only up to about 12 m/s (v² = g·tan 35°·R), so the arc should widen as it speeds up.',
+  'free-carve-e35-slope20': 'Edged 35°, launched down the fall line at 10 m/s. A skier leaning 35° with no angulation balances on a 22 m arc only up to about 12 m/s (v² = g·R·tan θ); this carriage holds its edge by the drive, so here the arc widens only where the snow’s platform gives way (catalogue 7.23).',
+  'free-carve-flat': 'Edged on the flat at 8 m/s, gliding to a slower speed: the ski should run on its edge line, the radius R_sc·cos θ, tighter with more edge.',
+  'free-uphill-stall': 'Flat ski launched straight up a 15° slope. Real: slows, stops and slides back down tail first.',
+  'free-glide-out': 'Flat ski on the flat at 5 m/s. Real: glides to a stop in v²/(2μg), about 30 m at μ 0.04.',
+  'free-roller150-straight-e0-v6': 'Over a 15 cm ridge at 6 m/s, below the lift-off speed of its crest (8.3 m/s): stays on the snow.',
+  'free-roller150-straight-e0-v11': 'Over the same 15 cm ridge at 11 m/s, above the lift-off speed: leaves the snow over the crest.',
+  'free-dip1000': 'Through a 1 m deep, 16 m wide dip at 7 m/s: pressed into its floor (10.7 m radius) to about 1.6× its weight.',
+  'free-stand': 'Standing still on the flat: how far the ski sinks into this snow, against the snow type’s typical sinkage.',
   'free-carve-traverse': 'Edged into the hill on a traverse. Real: carves uphill to a stop, then slides back.',
   'free-pair-carve': 'Two skis 25 cm apart on one carriage, otherwise as the single carve: the pair should run the same line.',
-  'free-hockey-stop-held': 'Ski held across its path, edged into the motion, as a skier holds a hockey stop. Real: brakes hard to a stop, sooner in soft snow.',
+  'free-hockey-stop-held': 'Ski held across its path, edged into the motion, as a skier holds a hockey stop. Real: brakes hard to a stop, harder with more edge; on ice the edge finds little to cut.',
   'free-hockey-stop-slip90': 'Thrown across its path with nothing holding its yaw: what the snow alone does to a ski sideways.',
   'free-skid-slip45': 'Thrown 45° to its path, yaw free: slows and turns.',
-  'free-roller400': 'Straight over a 40 cm ridge at 20 m/s: leaves the snow over the crest, lands beyond it.'
+  'free-roller400': 'Straight over a 40 cm ridge at 20 m/s: leaves the snow over the crest, lands beyond it. With no legs the landing is far harder than a skier’s.'
 };
 const why = s => { for (const k in WHY) if (s.slug.startsWith(k)) return WHY[k]; return s.free ? '' : s.name.includes('skid') ? 'Driven skid: the drive holds speed, path and slip; read the drag it takes.' : s.name.includes('hold') || s.name.includes('sideslip') ? 'Standing ski under a side force or on a slope: it should hold, or slip where its edge is too flat.' : 'Driven carve: the drive holds the speed and the side force; the ski should run on its edge line.'; };
 
-let list = [], cur = null, t = 0, playing = true, rate = 1, mode = 'chase', snap = true, controls = null;
+let list = [], sets = [], cur = null, t = 0, playing = true, rate = 1, mode = 'chase', snap = true, controls = null;
 const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.outputEncoding = THREE.sRGBEncoding;
@@ -385,6 +397,8 @@ async function load(s) {
     $('scrub').max = d.T[d.F - 1];
     $('h-name').textContent = s.name + (d.lpeak > 5 ? ` (snow load peaks at ${d.lpeak.toFixed(0)}× weight)` : '');
     $('h-why').textContent = why(s);
+    $('h-cat').textContent = '';
+    if (s.expect) { const tg = document.createElement('span'); tg.className = 'tag ' + (s.pass ? 'ok' : 'no'); tg.textContent = (s.pass ? 'PASS ' : 'FAIL ') + s.cat; $('h-cat').append(tg, `Expected: ${s.expect}. Measured: ${s.measured}.`); }
     $('h-rt').innerHTML = `${s.rt.toFixed(2)}<small>× real time</small>`;
     $('banner').textContent = s.free ? 'Free running: gravity, the snow and the carriage’s edge hold only' + (s.slug.includes('held') ? ', and the yaw held at launch' : '') + '. The carriage is a rigid 43 kg block per ski: no legs, little yaw inertia.' : 'Driven bench: the carriage drive holds the speed (in skids also the path and slip). Judge the line, the ski’s bend, chatter and landings, not the speed.';
     $('loading').hidden = true; setPlay();
@@ -421,13 +435,21 @@ addEventListener('keydown', e => {
 });
 function renderList() {
   const q = $('filter').value.trim().toLowerCase(), box = $('list'); box.textContent = '';
-  for (const [free, title] of [[true, 'Free running: judge these by eye'], [false, 'Driven bench: speed held by the drive']]) {
+  if (sets.length && !q) {
+    const h = document.createElement('div'); h.className = 'grp'; h.textContent = 'Catalogue relations across runs'; box.append(h);
+    const d = document.createElement('div'); d.className = 'sets';
+    for (const c of sets) { const r = document.createElement('div'), tg = document.createElement('span'); tg.className = 'tag ' + (c.pass ? 'ok' : 'no'); tg.textContent = (c.pass ? 'PASS ' : 'FAIL ') + c.cat; r.append(tg, `${c.expect}: ${c.measured}`); d.append(r); }
+    box.append(d);
+  }
+  for (const [free, title] of [[true, 'Free running: judge these by eye; tags are catalogue entries'], [false, 'Driven bench: speed held by the drive']]) {
     const items = list.filter(s => s.free === free && (!q || s.name.toLowerCase().includes(q)));
     if (!items.length) continue;
     const h = document.createElement('div'); h.className = 'grp'; h.textContent = title; box.append(h);
     for (const s of items) {
       const b = document.createElement('button'); b.className = 'item'; b.dataset.slug = s.slug; b.setAttribute('aria-current', cur?.s.slug === s.slug);
-      const n = document.createElement('b'); n.textContent = s.name;
+      const n = document.createElement('b');
+      if (s.cat) { const tg = document.createElement('span'); tg.className = 'tag ' + (s.expect ? (s.pass ? 'ok' : 'no') : 'na'); tg.textContent = s.cat; tg.title = s.expect ? (s.pass ? 'passes' : 'fails') + ' its catalogue check' : 'catalogue entry, judged by eye'; n.append(tg); }
+      n.append(s.name);
       const m = document.createElement('small'); m.textContent = s.failed ? 'FAILED ' + s.failed : s.behaviour; if (s.failed) m.className = 'fail';
       b.append(n, m); b.onclick = () => { load(s); $('side').classList.remove('open'); }; box.append(b);
     }
@@ -436,6 +458,7 @@ function renderList() {
 $('filter').oninput = renderList;
 addEventListener('hashchange', () => { const s = list.find(s => s.slug === location.hash.slice(1)); if (s && s.slug !== cur?.s.slug) load(s); });
 
+fetch('data/sets.json').then(r => r.ok ? r.json() : []).then(x => { sets = x; renderList(); }).catch(() => {});
 fetch('data/index.json').then(r => r.json()).then(ix => {
   list = ix.scenarios; list.sort((a, b) => (b.free - a.free) || ((a.seq ?? 0) - (b.seq ?? 0)));
   if (ix.note) $('note').textContent = `Ski–snow physics test runs, recorded at 60 Hz (build ${ix.note}) and played back at real speed.`;

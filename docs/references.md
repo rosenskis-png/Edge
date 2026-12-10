@@ -76,6 +76,12 @@ This is the single list of sources. The detail lives where each source is used: 
 | Heinrich D., van den Bogert A.J., Nachbauer W. (2022). Estimation of joint moments during turning maneuvers in alpine skiing using a three dimensional musculoskeletal skier model and a forward dynamics optimization framework. *Front. Bioeng. Biotechnol.* 10:894568, doi:10.3389/fbioe.2022.894568 | R | **gate (bound), ctx.** One skier at ~14 m/s, minimum radius ~16 m, Mössner-type ski–snow contact. Peak internal rotation moments: hip −0.17…+0.06 (outside leg) and −0.02…+0.23 N·m/kg (inside); knee −0.08…+0.22 (outside, alternating) and 0.05–0.28 N·m/kg (inside). A leg routinely supplies 10–20 N·m of rotation in a turn, the scale against which a carve's yaw-torque demand is judged. Lumbar, hip, knee and ankle peaks for a future skier model. | 0010 (low-angle carving); provenance |
 | Hildebrandt C., Müller L., Heisse C., Raschner C. (2017). Trunk strength characteristics of elite alpine skiers. *J. Hum. Kinet.* 57:51–59, doi:10.1515/hukin-2017-0046 | R | **ctx.** Concentric trunk flexion/extension peak torque at 150°/s: male racers 2.44 / 4.53 N·m/kg, female 2.05 / 3.55 N·m/kg. | future skier model |
 
+## Expected behaviour (specification)
+| Source | Access | What we take | Where |
+|---|---|---|---|
+| *Ski–snow interaction: a systematic catalogue of expected ski behavior* (user-supplied, 2026-12-10, 44 pp.) | R | **gate + data.** 265 entries of what a ski does: single ski, slope and low speed, pairs, turn phases, speed thresholds, snow surfaces, terrain, air, failures. Mechanisms M1–M19, behaviour classes B1–B27. Appendix D: the relations (glide, glide-out, R ≈ R_sc cos θ, carving speed, lift-off v² = g·r·cos α) and field values (μ 0.023–0.139, peak ground reaction up to 2.89 body weights, CdA 0.23–0.66 m²). | `docs/behaviour.md`; perfsuite `Check`; 0016 |
+| *Big-mountain terrain and snow: types, sliders and how they change* (user-supplied, 2026-12-10, 30 pp.) | R | **data + ctx.** Ten snow sliders S1–S10. 35 snow types as slider profiles (S7: sinkage under nominal load, used for the presets). 38 terrain features, pitch bands, 15 processes as slider rules, aspect, daily and weather cycles. Appendix A: from slider to the catalogue's mechanisms, with shapes to tune (μ, grip against hardness, sinkage, deflection). Cites Fierz et al. 2009 (snow classification) and Pomeroy & Gray (drift). | `docs/behaviour.md` (presets, sliders); a spatial snow state later (HANDOFF open 3) |
+
 ## Numerical methods
 | Source | Access | What we take | Where |
 |---|---|---|---|
@@ -95,6 +101,7 @@ This is the single list of sources. The detail lives where each source is used: 
 2. *(for the rate-dependent reload, deferred)* Theile-type reload data on a second snow state.
 3. *(for the γ effect)* Snow cutting at attack angles below 15°, to test the oblique chip-flow reduction Tada shows for steep faces. Check Tada & Hirano 2002 first; it may already have this.
 4. *(flow)* Rognon et al. chute paper (full text).
+5. *(ice grip, 0016)* Sideways resistance of a steel edge scraping ice (force per vertical load against edge angle). On ice the model brakes a skid almost as on hardpack.
 
 ## Full texts: where they are (2026-12-09)
 The repository is **public**, so no paper is committed here. What each paper gave us (values, tables, laws) is written into the tables above, `constants.md` and the decisions, so most work never needs the PDF again. When one is needed, a new session will not have it: the files below were uploaded into one Claude Code session (2026-12-07/08) or fetched there, and lived only in that container. Re-upload them, or fetch them where marked.
@@ -108,6 +115,7 @@ The repository is **public**, so no paper is committed here. What each paper gav
 | Theile et al. 2009, *Tribol. Lett.* 36:223 | uploaded: `s11249-009-9476-9.pdf` |
 | Abele & Gow, compressibility of compacted snow (CRREL) | uploaded: `p266001coll1_6184.pdf` (57 pp.) |
 | Fukue 1977, PhD thesis, McGill | uploaded: `NK35715.pdf` (284 pp., National Library of Canada scan) |
+| The behaviour catalogue and the terrain and snow document (user-supplied) | uploaded 2026-12-10: `Ski_snow_interaction_a_systematic_catalogue_of_expected_ski_behavior.pdf`, `Big-mountain_terrain_and_snow_types__sliders_and_how_they_change.pdf`; ask the user |
 | Shoop 2001, CRREL TR-01-16 | uploaded: `finite-element-modeling-of-tire-terrain-interaction-….pdf` |
 | Shoop 1993, CRREL Report 93-6 | uploaded: `content.pdf` |
 | Wong 1990, bevameter tests in deep snow | uploaded: `DR52-4-7-1990-eng.pdf` (scan without a text layer; OCR'd in session) |

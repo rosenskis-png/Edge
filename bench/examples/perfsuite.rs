@@ -88,7 +88,47 @@ struct Sc {
     pair: f64,
     /// Run time after launch (s; 0: T).
     t: f64,
+    /// The behaviour catalogue's entries this scenario tests
+    /// (docs/behaviour.md), and how its run is read against them.
+    cat: &'static str,
+    check: Check,
 }
+
+/// How a run is read against the behaviour catalogue (docs/behaviour.md).
+/// μ_lo…μ_hi is the catalogue's field range of base friction.
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+    None,
+    /// A straight glide: the speed gained over t ≥ 0.5 s gives
+    /// μ = (g sin α − a)/(g cos α), within the field range.
+    Glide,
+    /// Glide-out on the flat: stops, with μ from the distance
+    /// (v²/2gs) and from the time (v/gt) in range and equal (a Coulomb
+    /// deceleration).
+    GlideOut,
+    /// Launched straight up the fall line: stops within the time the
+    /// field μ range allows, then slides back with μ in range.
+    Backslide,
+    /// A carve on the flat: R_path within 20 % of R_sc·cos θ, no slip.
+    Radius,
+    /// Skidded across (a hockey stop): stops within the run.
+    Brake,
+    /// The braking rate only, for a set check (no reading of its own).
+    Rate,
+    /// Over a crest (roller > 0) the ski leaves the snow exactly when
+    /// v² > g·r; in a dip (roller < 0) the peak load is W(1 + v²κ/g)
+    /// within 25 %.
+    Crest,
+    /// Standing on the flat: sinks within the snow type's S7 band (mm),
+    /// the type named by its code in the terrain and snow document.
+    Sink(&'static str, f64, f64),
+    /// At rest across a slope: holds (drift < 5 mm) or side-slips
+    /// (drift > 20 mm).
+    Hold(bool),
+}
+
+/// The catalogue's field range of base friction (Appendix D.2).
+const MU_FIELD: (f64, f64) = (0.023, 0.139);
 
 /// A step straying more than this many contact widths from its guess is
 /// split (`World::max_stray`, 0010 "A step per snow").
@@ -117,10 +157,10 @@ fn roller(a: f64) -> Terrain {
     use edge_core::snow::HeightField;
     let (d, x0, y0) = (0.25, -10.0, -20.0);
     let (nx, ny) = (161, 161);
-    let w = if a <= 0.2 { 2.5 } else { 3.0 };
+    let (w, xc) = (roller_w(a), roller_x(a));
     let z: Vec<f64> = (0..nx * ny)
         .map(|k| {
-            let u = (x0 + (k % nx) as f64 * d - 4.0) / w;
+            let u = (x0 + (k % nx) as f64 * d - xc) / w;
             let b = (1.0 - u * u).max(0.0);
             a * b * b * b
         })
@@ -128,8 +168,26 @@ fn roller(a: f64) -> Terrain {
     Terrain::field(Vec3::new(x0, y0, 0.0), std::sync::Arc::new(HeightField::new(nx, ny, d, z)))
 }
 
+/// The roller's half-width w (m); a < 0 makes a dip of the same shape,
+/// its floor's curvature 6|a|/w².
+fn roller_w(a: f64) -> f64 {
+    if a.abs() <= 0.2 {
+        2.5
+    } else if a.abs() <= 0.5 {
+        3.0
+    } else {
+        8.0
+    }
+}
+
+/// The roller's centre ahead of the launch (m): 4, or clear of a wide one.
+fn roller_x(a: f64) -> f64 {
+    let w = roller_w(a);
+    if w > 3.0 { w + 2.0 } else { 4.0 }
+}
+
 fn scenarios() -> Vec<Sc> {
-    let base = Sc { name: String::new(), snow: "stuben", v: 15.0, edge: 35.0, mode: Mode::Carve(0.5), slope: 0.0, fall: 0.0, wave: 0.0, roller: 0.0, load: 43.0, pair: 0.0, t: 0.0 };
+    let base = Sc { name: String::new(), snow: "stuben", v: 15.0, edge: 35.0, mode: Mode::Carve(0.5), slope: 0.0, fall: 0.0, wave: 0.0, roller: 0.0, load: 43.0, pair: 0.0, t: 0.0, cat: "", check: Check::None };
     let mut out = Vec::new();
     let mut add = |name: String, s: Sc| out.push(Sc { name, ..s });
     for v in [5.0, 10.0, 15.0, 20.0, 30.0, 45.0] {
@@ -164,41 +222,62 @@ fn scenarios() -> Vec<Sc> {
     add("skid v10 slip30 e35 fsoft".into(), Sc { v: 10.0, snow: "fsoft", mode: Mode::Skid(-30.0), ..base.clone() });
     add("hold e35 stuben F-170".into(), Sc { v: 0.0, mode: Mode::Hold(-170.0), ..base.clone() });
     add("hold e35 ice F-170".into(), Sc { v: 0.0, snow: "ice", mode: Mode::Hold(-170.0), ..base.clone() });
-    add("slope30 traverse hold e35 stuben".into(), Sc { v: 0.0, slope: 30.0, fall: -90.0, mode: Mode::Hold(0.0), ..base.clone() });
-    add("slope30 traverse hold e40 hard".into(), Sc { v: 0.0, edge: 40.0, snow: "hard", slope: 30.0, fall: -90.0, mode: Mode::Hold(0.0), ..base.clone() });
+    add("slope30 traverse hold e35 stuben".into(), Sc { v: 0.0, slope: 30.0, fall: -90.0, mode: Mode::Hold(0.0), cat: "4.03", check: Check::Hold(true), ..base.clone() });
+    add("slope30 traverse hold e40 hard".into(), Sc { v: 0.0, edge: 40.0, snow: "hard", slope: 30.0, fall: -90.0, mode: Mode::Hold(0.0), cat: "4.03", check: Check::Hold(true), ..base.clone() });
     // Edged less than the slope is steep, the base tips downhill: a ski on
     // hard snow side-slips.
-    add("slope30 sideslip e20 hard".into(), Sc { v: 0.0, edge: 20.0, snow: "hard", slope: 30.0, fall: -90.0, mode: Mode::Hold(0.0), ..base.clone() });
+    add("slope30 sideslip e20 hard".into(), Sc { v: 0.0, edge: 20.0, snow: "hard", slope: 30.0, fall: -90.0, mode: Mode::Hold(0.0), cat: "4.04", check: Check::Hold(false), ..base.clone() });
     out
 }
 
-/// Free running (SET=free), for watching rather than timing: each tests a
-/// behaviour the eye knows from real skiing. Hockey stops are run with the
-/// yaw held (`Mode::Free`) as a skier holds the skis across, and once free. A ski run straight down the
-/// fall line, and one launched 5° off it, should run true and align with
-/// its path; tail first it should want to swap ends (the narrow, soft tail
-/// leads). Edged and launched straight on a slope it should carve across
-/// the hill and up it, losing speed. Thrown sideways (a hockey stop) it
-/// should brake to a stop, sooner on soft snow; at 45° it slows and turns.
-/// The carriage is a rigid 43 kg block per ski holding the edge angle to
-/// the snow: no legs, small yaw inertia.
+/// Free running (SET=free): gravity, the snow and the edge hold alone,
+/// each run for its own time and read against the behaviour catalogue
+/// (`Sc::cat`, `Check`; docs/behaviour.md): glides (3.01, 3.38, 4.12–4.15),
+/// carves on the flat (3.11–3.12), hockey stops with the yaw held as a
+/// skier holds the skis across (3.36, 9.03), a crest and a dip (10.05,
+/// 10.06), and a standing ski on every snow (its sinkage against the snow
+/// type's S7). Others are for the eye: a ski launched off its path, carves
+/// that speed up, a free skid, a pair, a large air. The carriage is a rigid
+/// 43 kg block per ski holding the edge angle to the snow: no legs, small
+/// yaw inertia.
 fn free_scenarios() -> Vec<Sc> {
-    let base = Sc { name: String::new(), snow: "stuben", v: 10.0, edge: 0.0, mode: Mode::Free(0.0, false), slope: 15.0, fall: 0.0, wave: 0.0, roller: 0.0, load: 43.0, pair: 0.0, t: 4.0 };
+    let base = Sc { name: String::new(), snow: "stuben", v: 10.0, edge: 0.0, mode: Mode::Free(0.0, false), slope: 15.0, fall: 0.0, wave: 0.0, roller: 0.0, load: 43.0, pair: 0.0, t: 4.0, cat: "", check: Check::None };
     let f = |name: &str, s: Sc| Sc { name: name.into(), ..s };
-    vec![
-        f("free straight e0 slope15 v10 stuben", base.clone()),
-        f("free straight slip5 e0 slope15 v10 stuben", Sc { mode: Mode::Free(-5.0, false), ..base.clone() }),
-        f("free tail-first slip175 e0 slope15 v10 stuben", Sc { mode: Mode::Free(-175.0, false), fall: 180.0, ..base.clone() }),
-        f("free carve e35 slope20 v10 stuben", Sc { edge: 35.0, slope: 20.0, t: 5.0, ..base.clone() }),
+    let held = Mode::Free(-90.0, true);
+    let brake = Sc { edge: 30.0, slope: 0.0, v: 15.0, mode: held, cat: "3.36", check: Check::Brake, ..base.clone() };
+    let mut out = vec![
+        f("free straight e0 slope15 v10 stuben", Sc { cat: "3.01", check: Check::Glide, ..base.clone() }),
+        f("free straight slip5 e0 slope15 v10 stuben", Sc { mode: Mode::Free(-5.0, false), cat: "3.02", ..base.clone() }),
+        f("free tail-first slip175 e0 slope15 v10 stuben", Sc { mode: Mode::Free(-175.0, false), fall: 180.0, cat: "3.38", check: Check::Glide, ..base.clone() }),
+        f("free uphill stall e0 slope15 v10 stuben", Sc { fall: 180.0, t: 6.0, cat: "4.12 4.14", check: Check::Backslide, ..base.clone() }),
+        f("free glide-out e0 v5 stuben", Sc { slope: 0.0, v: 5.0, t: 14.0, cat: "4.15", check: Check::GlideOut, ..base.clone() }),
+    ];
+    for e in [20.0, 35.0, 50.0] {
+        out.push(f(&format!("free carve flat e{e} v8 stuben"), Sc { edge: e, slope: 0.0, v: 8.0, cat: if e < 45.0 { "3.11" } else { "3.12" }, check: Check::Radius, ..base.clone() }));
+    }
+    out.extend([
+        f("free carve e35 slope20 v10 stuben", Sc { edge: 35.0, slope: 20.0, t: 5.0, cat: "7.23", ..base.clone() }),
         f("free carve traverse e35 slope20 v15 stuben", Sc { edge: 35.0, slope: 20.0, fall: -90.0, v: 15.0, ..base.clone() }),
         f("free pair carve e35 slope20 v10 stuben", Sc { edge: 35.0, slope: 20.0, pair: 0.25, t: 5.0, ..base.clone() }),
-        f("free hockey-stop held slip90 e30 v15 stuben", Sc { edge: 30.0, slope: 0.0, v: 15.0, mode: Mode::Free(-90.0, true), ..base.clone() }),
-        f("free hockey-stop held slip90 e30 v15 fsoft", Sc { edge: 30.0, slope: 0.0, v: 15.0, snow: "fsoft", mode: Mode::Free(-90.0, true), ..base.clone() }),
-        f("free hockey-stop held slip90 e40 slope20 v20 hard", Sc { edge: 40.0, slope: 20.0, fall: -90.0, v: 20.0, snow: "hard", mode: Mode::Free(-90.0, true), ..base.clone() }),
+        f("free hockey-stop held slip90 e15 v15 stuben", Sc { edge: 15.0, t: 6.0, ..brake.clone() }),
+        f("free hockey-stop held slip90 e30 v15 stuben", brake.clone()),
+        f("free hockey-stop held slip90 e45 v15 stuben", Sc { edge: 45.0, ..brake.clone() }),
+        f("free hockey-stop held slip90 e30 v15 fsoft", Sc { snow: "fsoft", ..brake.clone() }),
+        f("free hockey-stop held slip90 e30 v15 ice", Sc { snow: "ice", t: 6.0, cat: "9.03", check: Check::Rate, ..brake.clone() }),
+        f("free hockey-stop held slip90 e40 slope20 v20 hard", Sc { edge: 40.0, slope: 20.0, fall: -90.0, v: 20.0, snow: "hard", mode: held, ..base.clone() }),
         f("free hockey-stop slip90 e30 v15 stuben", Sc { edge: 30.0, slope: 0.0, v: 15.0, mode: Mode::Free(-90.0, false), ..base.clone() }),
         f("free skid slip45 e30 v15 stuben", Sc { edge: 30.0, slope: 0.0, v: 15.0, mode: Mode::Free(-45.0, false), ..base.clone() }),
-        f("free roller400 straight e0 v20 stuben", Sc { slope: 0.0, v: 20.0, roller: 400.0, t: 3.0, ..base.clone() }),
-    ]
+        f("free roller150 straight e0 v6 stuben", Sc { slope: 0.0, v: 6.0, roller: 150.0, t: 2.5, cat: "10.05", check: Check::Crest, ..base.clone() }),
+        f("free roller150 straight e0 v11 stuben", Sc { slope: 0.0, v: 11.0, roller: 150.0, t: 2.5, cat: "10.05", check: Check::Crest, ..base.clone() }),
+        f("free dip1000 straight e0 v7 stuben", Sc { slope: 0.0, v: 7.0, roller: -1000.0, t: 3.0, cat: "10.06", check: Check::Crest, ..base.clone() }),
+        f("free roller400 straight e0 v20 stuben", Sc { slope: 0.0, v: 20.0, roller: 400.0, t: 3.0, cat: "11.19", ..base.clone() }),
+    ]);
+    // Standing on each snow: its sinkage against the S7 band of the snow
+    // type it stands for (docs/behaviour.md, "Snow presets").
+    for (snow, code, lo, hi) in [("fsoft", "E3", 10.0, 30.0), ("soft", "E3", 10.0, 30.0), ("groomed", "E5", 2.0, 10.0), ("favg", "E4", 0.0, 10.0), ("stuben", "E4", 0.0, 10.0), ("fhard", "E4", 0.0, 10.0), ("hard", "E6", 0.0, 1.0), ("ice", "F2", 0.0, 1.0)] {
+        out.push(f(&format!("free stand e0 {snow}"), Sc { snow, slope: 0.0, v: 0.0, t: 1.0, cat: "S7", check: Check::Sink(code, lo, hi), ..base.clone() }));
+    }
+    out
 }
 
 /// RECORD: rings per recorded station (6 cm at the default ring spacing).
@@ -299,6 +378,32 @@ struct Out {
     flag: bool,
     /// RECORD: the scenario's JSON fields (`record_finish`).
     rec: Option<String>,
+    /// The catalogue check: what it expects, what was measured, and
+    /// whether that passes; `val` the reading the set checks compare.
+    check: Option<(String, String, bool)>,
+    val: f64,
+}
+
+/// The snow's load on all the skis (N).
+fn snow_load(c: &Corner) -> f64 {
+    skis(c).iter().map(|(_, id)| c.world.system::<ColumnContact>(*id).reports().iter().map(|r| r.load).sum::<f64>()).sum()
+}
+
+/// The deepest sinkage under any ski (m).
+fn deepest(c: &Corner) -> f64 {
+    skis(c).iter().flat_map(|(_, id)| c.world.system::<ColumnContact>(*id).reports().iter().map(|r| r.max_sinkage)).fold(0.0, f64::max)
+}
+
+/// Least-squares slope of y over t for the samples with t in [ta, tb].
+fn fit_slope(s: &[(f64, f64)], ta: f64, tb: f64) -> f64 {
+    let w: Vec<&(f64, f64)> = s.iter().filter(|p| p.0 >= ta && p.0 <= tb).collect();
+    let n = w.len() as f64;
+    if n < 3.0 {
+        return f64::NAN;
+    }
+    let (mt, my) = (w.iter().map(|p| p.0).sum::<f64>() / n, w.iter().map(|p| p.1).sum::<f64>() / n);
+    let (sty, stt) = w.iter().fold((0.0, 0.0), |a, p| (a.0 + (p.0 - mt) * (p.1 - my), a.1 + (p.0 - mt) * (p.0 - mt)));
+    sty / stt
 }
 
 fn run(sc: &Sc, t_run: f64) -> Out {
@@ -356,7 +461,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             b.x.z += 1.5 * a;
         }
     }
-    if sc.roller > 0.0 {
+    if sc.roller != 0.0 {
         c.world.snow.terrain = roller(sc.roller * 1e-3);
     }
     // A lateral offset (µm) of the whole rig against the column grid: at
@@ -401,7 +506,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     let (sf, cf) = (det::sin(sc.fall.to_radians()), det::cos(sc.fall.to_radians()));
     c.world.gravity = Vec3::new(9.81 * sa * cf, 9.81 * sa * sf, -9.81 * ca);
     let g_n = 9.81 * ca;
-    let mut out = Out { steps: 0, sim: 0.0, wall: 0.0, worst_frame: 0.0, iters: 0.0, line: 0.0, retries: 0, failed: None, behaviour: String::new(), flag: false, rec: None };
+    let mut out = Out { steps: 0, sim: 0.0, wall: 0.0, worst_frame: 0.0, iters: 0.0, line: 0.0, retries: 0, failed: None, behaviour: String::new(), flag: false, rec: None, check: None, val: f64::NAN };
     for i in 0..(0.3 / h).round() as usize {
         if let Err(e) = c.world.step_retry(RETRY_DEPTH) {
             out.failed = Some(format!("settle step {i}: {e:?}"));
@@ -488,9 +593,17 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         record(&c, &mut rec);
         rec_len = rec.len();
     }
-    // Free: distance run, the time the carriage stopped, the heading's
-    // total turn.
-    let (mut run_len, mut stop_t, mut turn) = (0.0, None, 0.0);
+    // Free: distance run, the time the carriage stopped and the distance
+    // to there, the heading's total turn; the speed every 50 ms; the
+    // weight across the snow (W), the time off the snow (load < 1 % W) and
+    // the largest load over any 0.1 s.
+    let (mut run_len, mut stop_t, mut stop_s, mut turn) = (0.0, None, f64::NAN, 0.0);
+    let mut speeds: Vec<(f64, f64)> = Vec::new();
+    // The weight across the snow: every body's mass at g cos α.
+    let w0 = c.world.bodies.iter().map(|b| b.mass).sum::<f64>() * g_n;
+    let (mut air, mut peak) = (0.0, 0.0f64);
+    let kw = ((0.1 / h).round() as usize).max(1);
+    let (mut win, mut win_sum) = (std::collections::VecDeque::with_capacity(kw + 1), 0.0);
     let mut free_head = c.world.bodies[c.carriage].rot().col(0);
     for i in 1..=n {
         let trace = env("TRACE").is_some_and(|k| (i as f64 - k).abs() < 3.0);
@@ -542,7 +655,22 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             let vh = (b.v.x * b.v.x + b.v.y * b.v.y).sqrt();
             run_len += vh * h;
             if stop_t.is_none() && vh < 0.2 && sc.v > 1.0 {
-                stop_t = Some(c.world.t);
+                (stop_t, stop_s) = (Some(c.world.t), run_len);
+            }
+            if i % every == 0 {
+                speeds.push((c.world.t, b.v.norm()));
+            }
+            let load = snow_load(&c);
+            if load < 0.01 * w0 {
+                air += h;
+            }
+            win.push_back(load);
+            win_sum += load;
+            if win.len() > kw {
+                win_sum -= win.pop_front().unwrap_or(0.0);
+            }
+            if win.len() == kw {
+                peak = peak.max(win_sum / kw as f64 / w0);
             }
             let x = b.rot().col(0);
             turn += det::atan2(free_head.x * x.y - free_head.y * x.x, free_head.x * x.x + free_head.y * x.y);
@@ -675,9 +803,79 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             let slip = if vh > 0.2 { det::atan2(ax.x * b.v.y - ax.y * b.v.x, ax.x * b.v.x + ax.y * b.v.y).to_degrees() } else { f64::NAN };
             let stop = stop_t.map_or(String::new(), |t| format!(", stopped at {t:.2} s"));
             let slip = if slip.is_finite() { format!(", slip {slip:+.0}°") } else { String::new() };
-            format!("v {:.1} -> {v1:.1} m/s, run {run_len:.1} m, heading turned {:+.0}°{slip}{stop}", sc.v, turn.to_degrees())
+            let rp = if ns > 0.0 && turn.abs() > 0.2 { format!(", R_path {:.1} m", ns / curv) } else { String::new() };
+            let air_s = if air > 0.0 { format!(", air {air:.2} s") } else { String::new() };
+            format!("v {:.1} -> {v1:.1} m/s, run {run_len:.1} m, heading turned {:+.0}°{slip}{rp}{stop}, peak load {peak:.1} W{air_s}", sc.v, turn.to_degrees())
         }
         _ => String::new(),
+    };
+    // The catalogue check (docs/behaviour.md).
+    let g = 9.81;
+    let (sa, ca) = (det::sin(sc.slope.to_radians()), det::cos(sc.slope.to_radians()));
+    let in_mu = |m: f64| m >= MU_FIELD.0 && m <= MU_FIELD.1;
+    let mu_txt = format!("μ in the field range {}–{}", MU_FIELD.0, MU_FIELD.1);
+    let t_end = out.sim;
+    out.check = match sc.check {
+        Check::None => None,
+        Check::Glide => {
+            let a = fit_slope(&speeds, 0.5, t_end);
+            let mu = (g * sa - a) / (g * ca);
+            out.val = mu;
+            Some((format!("a = g(sin α − μ cos α), {mu_txt} (no air drag here)"), format!("a {a:.2} m/s², μ {mu:.3}"), in_mu(mu)))
+        }
+        Check::GlideOut => {
+            let (ms, mt) = stop_t.map_or((f64::NAN, f64::NAN), |t| (sc.v * sc.v / (2.0 * g * stop_s), sc.v / (g * t)));
+            out.val = ms;
+            let ok = in_mu(ms) && in_mu(mt) && (ms / mt - 1.0).abs() < 0.15;
+            Some((format!("stops in s = v²/(2μg), t = v/(μg) with one μ, {mu_txt}"), stop_t.map_or("did not stop".into(), |t| format!("s {stop_s:.1} m → μ {ms:.3}; t {t:.2} s → μ {mt:.3}")), ok))
+        }
+        Check::Backslide => {
+            let band = |m: f64| sc.v / (g * (sa + m * ca));
+            let (t_lo, t_hi) = (band(MU_FIELD.1), band(MU_FIELD.0));
+            let ts = stop_t.unwrap_or(f64::NAN);
+            let a = fit_slope(&speeds, ts + 0.5, t_end);
+            let mu = (g * sa - a) / (g * ca);
+            out.val = mu;
+            let ok = ts >= t_lo && ts <= t_hi && in_mu(mu);
+            Some((format!("stops after {t_lo:.2}–{t_hi:.2} s (v/(g(sin α + μ cos α))), then slides back with {mu_txt}"), format!("stopped at {ts:.2} s, back at a {a:.2} m/s², μ {mu:.3}"), ok))
+        }
+        Check::Radius => {
+            let r_cat = c.ski.profile.sidecut_radius() * det::cos(sc.edge.to_radians());
+            let (rp, re, sl) = (ns / curv, re_sum / ns, slip_sum / ns);
+            out.val = rp;
+            let ok = (rp / r_cat - 1.0).abs() <= 0.2 && sl.abs() <= 2.0;
+            Some((format!("R ≈ R_sc cos θ = {r_cat:.1} m (± 20 %), no slip"), format!("R_path {rp:.1} m (edge line {re:.1}), slip {sl:+.1}°"), ok))
+        }
+        Check::Brake | Check::Rate => {
+            let v1 = c.world.bodies[c.carriage].v.norm();
+            let dec = stop_t.map_or((sc.v - v1) / t_end, |t| sc.v / t) / g;
+            out.val = dec;
+            (sc.check == Check::Brake).then(|| ("stops behind a spray of snow; the edge angle sets the rate".into(), stop_t.map_or(format!("not stopped: {v1:.1} m/s after {t_end:.1} s, {dec:.2} g"), |t| format!("stopped in {t:.2} s over {stop_s:.1} m, {dec:.2} g")), stop_t.is_some()))
+        }
+        Check::Crest => {
+            let a = sc.roller * 1e-3;
+            // The speed at the crest or the floor, v² − 2ga.
+            let kappa = 6.0 * a.abs() / (roller_w(a) * roller_w(a));
+            let r = (sc.v * sc.v - 2.0 * g * a) * kappa / g;
+            if a > 0.0 {
+                let fly = r > 1.0;
+                out.val = air;
+                let vl = (g / kappa + 2.0 * g * a).sqrt();
+                Some((format!("leaves the snow at the crest only if launched above {vl:.1} m/s (v² > g·r there, r = {:.1} m): {}", 1.0 / kappa, if fly { "flies" } else { "stays on" }), format!("off the snow {air:.2} s"), (air > 0.02) == fly))
+            } else {
+                out.val = peak;
+                Some((format!("pressed into the dip's floor (r = {:.1} m) to W(1 + v²/(g·r)) = {:.2} W (± 25 %)", 1.0 / kappa, 1.0 + r), format!("peak load {peak:.2} W over 0.1 s"), (peak / (1.0 + r) - 1.0).abs() <= 0.25))
+            }
+        }
+        Check::Sink(code, lo, hi) => {
+            let d = deepest(&c) * 1e3;
+            out.val = d;
+            Some((format!("{code}: sinks {lo}–{hi} mm under a standing skier (S7)"), format!("sinks {d:.2} mm"), d >= lo && d <= hi))
+        }
+        Check::Hold(holds) => {
+            out.val = drift;
+            Some((if holds { "holds: the edge's platform carries the skier (drift < 5 mm)".into() } else { "side-slips: the base tips downhill (drift > 20 mm)".to_string() }, format!("drift {drift:.1} mm in {t_end:.1} s"), if holds { drift < 5.0 } else { drift > 20.0 }))
+        }
     };
     if let Some(dir) = rec_dir {
         out.rec = Some(record_finish(&c, &dir, &slug(&sc.name), rec, rec_len, lo, hi));
@@ -704,6 +902,8 @@ fn main() {
     println!("perfsuite: {} scenarios, {t_run} s each after a 0.3 s settle, threads {threads}", list.len());
     println!("{:<40} {:>4} {:>7} {:>6} {:>6} {:>5} {:>5} {:>3}  behaviour", "scenario", "h", "ms/step", "RT", "frame", "its", "line", "rty");
     let (mut sum_rt, mut worst_rt, mut nflag, mut nfail) = (0.0, 0.0f64, 0, 0);
+    let (mut npass, mut ncfail) = (0, 0);
+    let mut vals: Vec<(String, f64)> = Vec::new();
     let rec_dir = std::env::var("RECORD").ok();
     if let Some(d) = &rec_dir {
         std::fs::create_dir_all(d).expect("RECORD: directory");
@@ -733,6 +933,11 @@ fn main() {
             if o.flag { "  <-- CHECK" } else { "" },
             o.failed.as_ref().map_or(String::new(), |f| format!("  FAILED {f}"))
         );
+        if let Some((e, m, ok)) = &o.check {
+            println!("    catalogue {}: {}  expected: {e}; measured: {m}", sc.cat, if *ok { "PASS" } else { "FAIL" });
+            if *ok { npass += 1 } else { ncfail += 1 }
+        }
+        vals.push((sc.name.clone(), o.val));
         std::io::stdout().flush().ok();
         if let (Some(d), Some(r)) = (&rec_dir, &o.rec) {
             // Each scenario's entry in its own file, and the index rebuilt
@@ -742,13 +947,15 @@ fn main() {
             let free = matches!(sc.mode, Mode::Free(..));
             let seq = order.iter().position(|n| *n == sc.name).unwrap_or(order.len());
             let entry = format!(
-                "{{\"name\":\"{}\",\"slug\":\"{}\",\"seq\":{seq},\"free\":{free},\"snow\":\"{}\",\"h\":{:.4},\"rt\":{rt:.3},\"behaviour\":\"{}\",\"failed\":\"{}\",{r}}}",
+                "{{\"name\":\"{}\",\"slug\":\"{}\",\"seq\":{seq},\"free\":{free},\"snow\":\"{}\",\"h\":{:.4},\"rt\":{rt:.3},\"behaviour\":\"{}\",\"failed\":\"{}\",\"cat\":\"{}\",{}{r}}}",
                 esc(&sc.name),
                 slug(&sc.name),
                 sc.snow,
                 h * 1e3,
                 esc(&o.behaviour),
-                esc(o.failed.as_deref().unwrap_or(""))
+                esc(o.failed.as_deref().unwrap_or("")),
+                sc.cat,
+                o.check.as_ref().map_or(String::new(), |(e, m, ok)| format!("\"expect\":\"{}\",\"measured\":\"{}\",\"pass\":{ok},", esc(e), esc(m)))
             );
             std::fs::write(format!("{d}/{}.json", slug(&sc.name)), &entry).expect("RECORD: entry");
             let mut entries: Vec<(usize, String)> = std::fs::read_dir(d)
@@ -764,5 +971,34 @@ fn main() {
             std::fs::write(format!("{d}/index.json"), format!("{{\"note\":\"{}\",\"scenarios\":[\n{}\n]}}\n", esc(&note), all.join(",\n"))).expect("RECORD: index");
         }
     }
-    println!("mean RT {:.2}, worst frame RT {:.2}, {nflag} behaviour flags, {nfail} failures", sum_rt / list.len() as f64, worst_rt);
+    // Set checks: catalogue relations between scenarios, read when all
+    // their scenarios ran.
+    let val = |n: &str| vals.iter().find(|v| v.0 == n).map(|v| v.1);
+    let mut sets: Vec<(&str, String, String, bool)> = Vec::new();
+    let hs = |e: u32, snow: &str| format!("free hockey-stop held slip90 e{e} v15 {snow}");
+    if let (Some(a), Some(b), Some(c)) = (val(&hs(15, "stuben")), val(&hs(30, "stuben")), val(&hs(45, "stuben"))) {
+        sets.push(("3.36", "the edge angle sets the braking rate: more edge, harder stop".into(), format!("e15 {a:.2} g, e30 {b:.2} g, e45 {c:.2} g"), a < b && b < c));
+    }
+    if let (Some(a), Some(b)) = (val(&hs(30, "ice")), val(&hs(30, "stuben"))) {
+        sets.push(("9.03", "on ice the edge barely penetrates: skids are long, braking far less than on hardpack".into(), format!("ice {a:.2} g, hardpack {b:.2} g"), a < 0.5 * b));
+    }
+    if let (Some(a), Some(b)) = (val("free tail-first slip175 e0 slope15 v10 stuben"), val("free straight e0 slope15 v10 stuben")) {
+        sets.push(("3.38", "tail first is the same glide with tip and tail swapped (μ within 15 %)".into(), format!("μ {a:.3} tail first, {b:.3} tip first"), (a / b - 1.0).abs() < 0.15));
+    }
+    if let (Some(a), Some(b)) = (val("free glide-out e0 v5 stuben"), val("free straight e0 slope15 v10 stuben")) {
+        sets.push(("4.15", "the glide-out on the flat and the glide down the slope share one μ (within 15 %)".into(), format!("μ {a:.3} flat, {b:.3} slope"), (a / b - 1.0).abs() < 0.15));
+    }
+    if let (Some(a), Some(b), Some(c)) = (val("free carve flat e20 v8 stuben"), val("free carve flat e35 v8 stuben"), val("free carve flat e50 v8 stuben")) {
+        sets.push(("3.11", "more edge, tighter carve".into(), format!("R_path e20 {a:.1} m, e35 {b:.1} m, e50 {c:.1} m"), a > b && b > c));
+    }
+    for (cat, e, m, ok) in &sets {
+        println!("set {cat}: {}  expected: {e}; measured: {m}", if *ok { "PASS" } else { "FAIL" });
+        if *ok { npass += 1 } else { ncfail += 1 }
+    }
+    if let (Some(d), false) = (&rec_dir, sets.is_empty()) {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let rows: Vec<String> = sets.iter().map(|(cat, e, m, ok)| format!("{{\"cat\":\"{cat}\",\"expect\":\"{}\",\"measured\":\"{}\",\"pass\":{ok}}}", esc(e), esc(m))).collect();
+        std::fs::write(format!("{d}/sets.json"), format!("[\n{}\n]\n", rows.join(",\n"))).expect("RECORD: sets");
+    }
+    println!("mean RT {:.2}, worst frame RT {:.2}, {nflag} behaviour flags, {nfail} failures; catalogue checks {npass} pass, {ncfail} fail", sum_rt / list.len() as f64, worst_rt);
 }
