@@ -124,3 +124,56 @@ Browser (headless Chromium, this VM): no console errors, and the phone meter rea
   - A *render* spike is a drawn frame over 150 ms, with its draw calls and triangles.
 
 Headless Chromium, with no GPU, ran every level without errors. The game speed there is set by software rendering competing with the physics on 4 cores. The physics itself measured 0.07–0.25× of the target desktop's real-time budget. It has not been measured on a phone.
+
+### Flight build, fourth pass: terrain with consequence (2026-12-10)
+
+Asked for after the critique: "it's all way too soft". Levels 1 and 3–7 are rebuilt in `play/src/levels.rs` on a 1 m grid, each with several lines of different size and danger, and two levels are new (Spine wall, Hanging face).
+
+- **Rock is a material, not paint.** Each control point carries a code: 0 snow, 1 rock, 2 a cornice or crevasse face. The run ends when the trunk comes within 0.7 m of a non-snow point, or above 2 m/s when any ski node comes within 0.15 m of one. Trees are now checked here too.
+  - The physics' contact is unchanged: rock is snow-contact geometry with a deadly code. That is a game rule, not physics.
+  - Two masks come out of the generator. The one that kills uses a minmod slope (steep on both sides), so a lip or a wall's foot can be skied and only the face kills. The other uses the central slope; it keeps lips and wall feet out of the snow the curvature bound is taken over.
+  - Rock is roughened with 7 waves of 2.5–11 m, faded in over 1–4 m from snow, so the snow stays smooth.
+- **A curvature bound per level, over snow only.** `HeightField::with_curvature_bound` (core) overrides the global bound with one taken over control points whose 3×3 neighbourhood is all snow. Walls, lips and cliffs no longer force the snow to be round. The bound must stay under 1.6 /m (test `levels_build_within_the_curvature_bound`):
+
+  | Level | Lines | Steepest | Snow bound | Rock |
+  |---|---|---|---|---|
+  | Summit block | the Ramp (10–18 m), the Needle (3–5 m, 3 m cornice, 4 m rock step), the Minefield (18–32 m, 18 rock blocks) | 80° | 0.98 | 33% |
+  | Cliff bands | three bands; segments of 0 (a 16 m sneak), 4, 7, 12, 18 and 30 m, shuffled per band | 87° | 0.91 | 11% |
+  | Couloirs | the Funnel (22–33 m, roll-in), the Dogleg (11–14 m, 2.5 m cornice, a rock pillar), the Slot (4–6 m, 4.5 m cornice), the Hourglass (3 m choke, 1.5 m cornice, a 5 m rock step to air) | 86° | 1.31 | 31% |
+  | Ridge line | a corniced crest (lee cornices 0–7 m, in runs), three windward chutes of 20, 7 and 5.6 m | 78° | 1.58 | 18% |
+  | Spine wall | spines 15–18 m apart under a corniced crest with three gaps; a 12 m bergschrund with three snow bridges | 82° | 0.98 | 6% |
+  | Hanging face | a 52–53° face over a 55 m cliff; two ways through, the Ledge (diagonal, 7–10 m) and the Keyhole (6–9 m) | 88° | 0.85 | 13% |
+
+  Widths are snow widths read off the mask along each line (seed 1). The Tree run (2 m grid) and the open peak keep their generators; their rock is now coded from slopes over 52°.
+- **Judged landings.** The soft-landing cheat still cuts the velocity into the snow, but the landing is judged first: impact (velocity into the snow) over 11 m/s, or over 7 m/s with the trunk or skis tilted over 25°, trunk over 50°, ski pitch over 40°, or skis over 50° across the motion above 4 m/s, ends the run.
+- **Fall causes.** The banner names the cause: hit rock, off the edge (cornice face or crevasse), tree, landed too hard, or down.
+- **A cost cheat for falls.**
+  - **The rule.** A step that needs 24 or more solves, or 16 or more Newton iterations, while the trunk is tipped past 55° from the snow under the boots, ends the run. Both skis rolled past 80° also count as down (a hard carve is 60–70°).
+  - **Measured, Spine wall.** At full lean at 5 m/s the skier tips onto its side. Before the rule, steps ran at 32 solves, the worst 0.25 s window was 19× real time, and the mean over the run was 3.3×. With the rule, the run ends at 5.7 s: the worst window is 1.38× and the mean 0.95×.
+  - **Measured, Ridge line.** Off the crest, the worst window is 3.0×.
+  - **Tuning.** A first version, tipped past 45° from the snow under the trunk, also ended a 39 m/s carve (edges 64°, 1.17 g) and a run at a cliff lip, where the snow under the trunk is the face below. Linked-turn runs on Open peak and Hanging face (14 s, 43 m/s) now end in no false fall.
+- **Client.**
+  - Rock and the deadly white faces are painted from the physics' own mask, softened over 3×3, with only a light dusting so rock never reads as snow.
+  - Cornices are drawn as rounded white lips leaning over the drop. They are drawn only: the physics has the drop.
+  - There are eight levels.
+  - On screens under 760 px wide or 520 px tall, the HUD is compact: speed, game speed, and the level name at the bottom.
+  - `#start=x,y,heading°` in the URL starts the first run at a spot, for looking at it.
+
+Measured headless runs (`play/examples/run.rs`, seed 1, one thread, no steering unless named):
+
+| Run | Result | Cost |
+|---|---|---|
+| Funnel | straight-lined to 43 m/s, launched off the apron's rollover, landed at 19 m/s impact (crash 5) | worst window 12× |
+| Dogleg | straight into the dogleg wall at 32 m/s (rock) | worst 0.98× |
+| Slot | over the 4.5 m cornice, landed (impact 1.5 m/s), drifted into the wall 12 m in (rock) | worst 1.02× |
+| Hourglass | drifted into the wall at 23 m/s above the choke (rock) | worst 0.99× |
+| Hanging face, linked turns | 14 s, no fall, 43 m/s | worst 3.0×, mean 0.99× |
+| Spine wall, from the face | 12 s, no fall | worst 1.17× |
+| Ridge line, Summit block | no fall in 12 s; the summit start stops against a line's wall if not steered | worst 1.08×, 1.48× |
+
+The Funnel's worst window comes from a high-speed edge contact with the wall: the skis rolled to 65° at 40 m/s, before the landing. That case still costs.
+
+Not done:
+- No steered descent of each line was run headlessly; the lines were checked open by tracing the mask.
+- Snow types per zone.
+- The headless browser's game speed is not a phone's. On Spine wall it read 0.05×, before the cost cheat for falls.

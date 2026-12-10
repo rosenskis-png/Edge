@@ -60,6 +60,12 @@ pub extern "C" fn edge_play_new(seed: u32, snow: u32, ski: u32, speed: f64, leve
     play::new_session(seed, snow, ski, speed, level);
 }
 
+/// Flight build: the next run starts at field (x, y) m heading `h` deg.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_set_start(x: f64, y: f64, h: f64) {
+    play::set_start(x, y, h);
+}
+
 /// Prototype: the player's commands (each −1…1), from the next step on.
 #[unsafe(no_mangle)]
 pub extern "C" fn edge_play_cmd(tip: f64, fore_aft: f64, flex: f64, rotary: f64) {
@@ -105,6 +111,15 @@ pub extern "C" fn edge_play_frame() -> *const f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn edge_play_surface(every: u32) -> *const f32 {
     let (p, n) = play::surface(every);
+    S_LEN.with(|l| l.set(n as u32));
+    p
+}
+
+/// Flight build: the level's mask at the surface's points (f32s, 0 snow,
+/// 1 rock, 2 cornice or crevasse face); length via `edge_play_len`.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_play_mask(every: u32) -> *const f32 {
+    let (p, n) = play::mask(every);
     S_LEN.with(|l| l.set(n as u32));
     p
 }

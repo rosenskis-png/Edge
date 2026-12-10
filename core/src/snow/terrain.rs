@@ -69,6 +69,14 @@ impl HeightField {
         let curvature = (a + b) / (spacing * spacing);
         Self { nx, ny, spacing, z, curvature }
     }
+    /// Flight build: sets the curvature bound the contact uses as its
+    /// culling margin, for a field whose bound is taken over the parts
+    /// skis ride (snow) only. Rock and cornice faces, where touching ends
+    /// the run, may be sharper (play crate, levels).
+    pub fn with_curvature_bound(mut self, k: f64) -> Self {
+        self.curvature = k;
+        self
+    }
     /// The span (m) the surface covers along x and y from the field's
     /// origin: the B-spline is defined one spacing in from each edge.
     /// Outside it the surface continues flat from the nearest edge point.

@@ -99,13 +99,15 @@ pub struct Config {
     pub ski: &'static str,
     /// Speed (m/s) at the launch, straight down the run.
     pub speed: f64,
-    /// Flight build: the level (index into `terrain::LEVELS`).
+    /// Flight build: the level (index into `terrain::LEVELS`), and a start
+    /// (field x, y, heading) other than the level's, for tests.
     pub level: u32,
+    pub start: Option<(f64, f64, f64)>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { fid: Fidelity::default(), seed: 1, snow: 3, ski: "ca", speed: 3.0, level: 0 }
+        Self { fid: Fidelity::default(), seed: 1, snow: 3, ski: "ca", speed: 3.0, level: 0, start: None }
     }
 }
 
@@ -247,6 +249,12 @@ pub struct Session {
     /// When the skis last left the snow (NaN on it), and soft landings taken.
     pub air_since: f64,
     pub landings: u32,
+    /// Why the run ended, when it did by a hazard (flight build): 2 rock,
+    /// 3 a cornice or crevasse face, 4 a tree, 5 a landing too hard.
+    pub crash: u32,
+    /// The last landing judged: closing speed (m/s), trunk tilt, ski
+    /// pitch and yaw to the motion (deg).
+    pub last_landing: [f64; 4],
     /// The last skating push: its foot (−1 left, +1 right) and start time.
     pub skate: (f64, f64),
     pub world: World,
@@ -290,7 +298,7 @@ impl Session {
         let field = Arc::new(run.field.clone());
         let pack = snowpack(cfg.snow);
         // World origin at the start point, on the snow.
-        let (x0, y0) = run.start;
+        let (x0, y0) = cfg.start.map_or(run.start, |s| (s.0, s.1));
         let z0 = field.height(x0, y0);
         let terrain = Terrain::field(Vec3::new(-x0, -y0, -z0), field.clone());
         let fid = cfg.fid;
@@ -316,8 +324,10 @@ impl Session {
         world.newton.chord = COLUMN_CHORD;
         world.recentre = Some(32.0);
         let n = terrain.normal(0.0, 0.0);
-        // Heading: down the run (+x) in the snow's plane.
-        let fx = Vec3::X - n * n.x;
+        // Heading: the level's (flight build), in the snow's plane.
+        let hd = cfg.start.map_or(run.heading, |s| s.2);
+        let hv = Vec3::new(det::cos(hd), det::sin(hd), 0.0);
+        let fx = hv - n * n.dot(hv);
         let fx = fx * (1.0 / fx.norm());
         let rot = Mat3::from_cols(fx, n.cross(fx), n);
         let rp = RiderParams::default();
@@ -360,7 +370,7 @@ impl Session {
         let carried = skier.mass(&world) + skis.iter().map(|s| s.mass(&world)).sum::<f64>();
         let skis: [SkiModel; 2] = skis.try_into().unwrap_or_else(|_| unreachable!());
         let settle_steps = (SETTLE / fid.h).round() as u64;
-        let mut s = Self { upright, drag, push, skate: (0.0, f64::NEG_INFINITY), air_since: f64::NAN, landings: 0, world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, down_since: f64::NAN, settle_steps, launched: false, failed: None, last: StepRow::default() };
+        let mut s = Self { upright, drag, push, skate: (0.0, f64::NEG_INFINITY), air_since: f64::NAN, landings: 0, crash: 0, last_landing: [0.0; 4], world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, down_since: f64::NAN, settle_steps, launched: false, failed: None, last: StepRow::default() };
         s.adjust_step();
         s
     }
@@ -463,7 +473,22 @@ impl Session {
         match self.world.step_retry(RETRY_DEPTH) {
             Ok((st, solves)) => {
                 self.steps += 1;
-                if !self.down() {
+                if self.crash == 0 {
+                    self.crash = self.hazards();
+                }
+                // Flight build, a cost cheat: a step that needed many
+                // solves or Newton iterations with the trunk tipped past
+                // 55° is a skier going down; end the run there rather than
+                // grind the fall out.
+                if self.crash == 0 && (solves >= 24 || st.iterations >= 16) && self.tilt_deg() > 55.0 {
+                    self.crash = 1;
+                }
+                if self.crash != 0 {
+                    // A hazard ends the run at once.
+                    if self.down_since.is_nan() {
+                        self.down_since = self.world.t - 1.0;
+                    }
+                } else if !self.down() {
                     self.down_since = f64::NAN;
                 } else if self.down_since.is_nan() {
                     self.down_since = self.world.t;
@@ -535,16 +560,79 @@ impl Session {
         }
         let p = self.world.bodies[self.skier.trunk].x;
         let n = terrain.normal(p.x, p.y);
+        // Judged first (flight build): how hard, and how the body and skis
+        // meet the slope. An elite's limits: 11 m/s into the snow; 7 m/s
+        // if the trunk is tipped over 25° from the snow's normal or the
+        // skis meet it tips or tails first by over 25°; tipped over 50°
+        // or pitched over 40° at any speed; sideways (over 50°) at 4 m/s.
+        let tr = &self.world.bodies[self.skier.trunk];
+        let impact = -tr.v.dot(n);
+        let tilt = det::acos(tr.rot().col(2).dot(n).clamp(-1.0, 1.0)).to_degrees();
+        let bx = self.skier.boots.iter().fold(Vec3::ZERO, |a, &b| a + self.world.bodies[b].rot().col(0));
+        let bx = bx * (1.0 / bx.norm().max(1e-9));
+        let pitch = det::asin(bx.dot(n).clamp(-1.0, 1.0)).to_degrees().abs();
+        let vt = tr.v - n * tr.v.dot(n);
+        let bt = bx - n * bx.dot(n);
+        let yaw = if vt.norm() > 1.0 && bt.norm() > 1e-6 { det::acos((vt.dot(bt) / (vt.norm() * bt.norm())).clamp(-1.0, 1.0)).to_degrees() } else { 0.0 };
+        let yaw = yaw.min(180.0 - yaw);
+        self.last_landing = [impact, tilt, pitch, yaw];
+        if impact > 11.0 || (impact > 7.0 && (tilt > 25.0 || pitch > 25.0)) || tilt > 50.0 || pitch > 40.0 || (yaw > 50.0 && impact > 4.0) {
+            self.crash = 5;
+        }
         for b in self.world.bodies.iter_mut().filter(|b| b.is_dynamic()) {
             let vn = b.v.dot(n);
             if vn < 0.0 {
-                b.v = b.v - n * (0.85 * vn);
+                b.v -= n * (0.85 * vn);
             }
             b.w = b.w * 0.3;
             b.reset_history();
         }
         self.air_since = f64::NAN;
         self.landings += 1;
+    }
+
+    /// The level's code (0 snow, 1 rock, 2 cornice or crevasse face) at a
+    /// field point.
+    pub fn code_at(&self, x: f64, y: f64) -> u8 {
+        let f = &self.run.field;
+        let (i, j) = ((x / f.spacing).round(), (y / f.spacing).round());
+        if i < 0.0 || j < 0.0 || i as usize >= f.nx || j as usize >= f.ny {
+            return 1;
+        }
+        self.run.mask[j as usize * f.nx + i as usize]
+    }
+
+    /// Flight build: what the skier has hit, if anything (see `crash`).
+    /// The trunk within 0.7 m of rock or a cornice face (down on it), a ski node within
+    /// 15 cm of one while moving (2 m/s), or the trunk within 0.45 m of a
+    /// tree's axis.
+    fn hazards(&self) -> u32 {
+        if !self.launched {
+            return 0;
+        }
+        let terrain = &self.world.snow.terrain;
+        let tr = &self.world.bodies[self.skier.trunk];
+        let p = self.to_field(tr.x);
+        if self.run.trees.iter().any(|t| sq(t[0] - p.x) + sq(t[1] - p.y) < 0.45 * 0.45) {
+            return 4;
+        }
+        let c = self.code_at(p.x, p.y);
+        if c != 0 && tr.x.z - terrain.height(tr.x.x, tr.x.y) < 0.7 {
+            return u32::from(c) + 1;
+        }
+        if tr.v.norm() > 2.0 {
+            for ski in &self.skis {
+                for &b in &ski.bodies {
+                    let bd = &self.world.bodies[b];
+                    let q = self.to_field(bd.x);
+                    let c = self.code_at(q.x, q.y);
+                    if c != 0 && bd.x.z - terrain.height(bd.x.x, bd.x.y) < 0.15 {
+                        return u32::from(c) + 1;
+                    }
+                }
+            }
+        }
+        0
     }
 
     /// A skating push off foot `side` (−1 left, +1 right): taken only
@@ -601,16 +689,22 @@ impl Session {
         self.down_since.is_finite() && self.world.t - self.down_since >= 0.4
     }
 
-    /// The trunk on the snow, or tipped past 80° from its normal.
+    /// The trunk on the snow, tipped past 80° from its normal, or both
+    /// skis rolled past 80° (on their sides; a hard carve is 60–70°).
     pub fn down(&self) -> bool {
+        let e = self.edges();
+        self.trunk_height() < 0.25 || self.tilt_deg() > 80.0 || (e[0].abs() > 80.0 && e[1].abs() > 80.0)
+    }
+
+    /// The trunk's tilt from the snow's normal under the boots (deg):
+    /// the snow the skier stands on, not what is under the trunk (over a
+    /// lip, that is the face below).
+    pub fn tilt_deg(&self) -> f64 {
         let b = &self.world.bodies[self.skier.trunk];
-        // Flight build: into a tree trunk (0.25 m, plus the body's 0.2 m).
-        let p = self.to_field(b.x);
-        if self.run.trees.iter().any(|t| (t[0] - p.x).powi(2) + (t[1] - p.y).powi(2) < 0.45 * 0.45) {
-            return true;
-        }
-        let n = self.world.snow.terrain.normal(b.x.x, b.x.y);
-        self.trunk_height() < 0.25 || b.rot().col(2).dot(n) < det::cos(80f64.to_radians())
+        let [l, r] = self.skier.boots.map(|k| self.world.bodies[k].x);
+        let m = (l + r) * 0.5;
+        let n = self.world.snow.terrain.normal(m.x, m.y);
+        det::acos(b.rot().col(2).dot(n).clamp(-1.0, 1.0)).to_degrees()
     }
 
     /// Position in the field's own coordinates of a world point.
@@ -639,3 +733,7 @@ pub const UPRIGHT_K: f64 = 30000.0;
 pub const UPRIGHT_C: f64 = 3000.0;
 /// Heading hold (N·m/rad): the trunk turns with the skis.
 pub const UPRIGHT_K_YAW: f64 = 3000.0;
+
+fn sq(v: f64) -> f64 {
+    v * v
+}

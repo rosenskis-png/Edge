@@ -3,6 +3,7 @@
 //! of telemetry per step for the client's recorder.
 
 pub mod session;
+pub mod levels;
 pub mod terrain;
 
 pub use session::{Config, Session, StepRow};

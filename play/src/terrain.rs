@@ -54,7 +54,7 @@ impl Rng {
 }
 
 /// (1 − u²)³ for |u| < 1, else 0: a C² bump of height 1 and half-width 1.
-fn bump(u: f64) -> f64 {
+pub(crate) fn bump(u: f64) -> f64 {
     if u.abs() >= 1.0 {
         0.0
     } else {
@@ -64,7 +64,7 @@ fn bump(u: f64) -> f64 {
 }
 
 /// Smooth step from 0 (u ≤ 0) to 1 (u ≥ 1), C².
-fn smoothstep(u: f64) -> f64 {
+pub(crate) fn smoothstep(u: f64) -> f64 {
     let u = u.clamp(0.0, 1.0);
     u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
 }
@@ -77,8 +77,14 @@ pub struct Run {
     pub centre: Vec<f64>,
     /// Half-width (m) of the open face at each control column.
     pub half_width: Vec<f64>,
-    /// Where the run starts (field x, y; m), heading down +x.
+    /// Where the run starts (field x, y; m) and its heading (rad from +x).
     pub start: (f64, f64),
+    pub heading: f64,
+    /// What each control point is: 0 snow, 1 rock, 2 a cornice or crevasse
+    /// face (white, but deadly). Touching anything but snow ends the run.
+    pub mask: Vec<u8>,
+    /// Cornice lips, for the renderer: (x, y, downhill dx, dy, length, height).
+    pub cornices: Vec<[f64; 6]>,
     /// Trees (field x, y, height m): the renderer draws them and the
     /// session counts hitting a trunk as a fall.
     pub trees: Vec<[f64; 3]>,
@@ -249,31 +255,50 @@ fn peak(seed: u64) -> Run {
             trees.push([x, y, tr.range(6.0, 15.0)]);
         }
     }
-    Run { field, centre: vec![0.0; nx], half_width: vec![r_max; nx], start: START, trees, rollers: arcs.iter().map(|a| a.r).collect() }
+    let mask = slope_mask(&field, 52.0);
+    Run { field, centre: vec![0.0; nx], half_width: vec![r_max; nx], start: START, heading: 0.0, mask, cornices: Vec::new(), trees, rollers: arcs.iter().map(|a| a.r).collect() }
 }
 
 
 /// The levels: (name, one line on its vibe).
-pub const LEVELS: [(&str, &str); 6] = [
+pub const LEVELS: [(&str, &str); 8] = [
     ("Open peak", "a big peak, open on every side: go where you like"),
-    ("Rocky summit", "a narrow summit through rock knobs, onto an open bowl"),
-    ("Tree run", "steep glades: trees close in, gaps open"),
-    ("Cliff bands", "rock bands across the face, one after the other: air"),
-    ("The chute", "a 45° couloir between rock walls, then the apron"),
-    ("Ridge line", "a knife ridge with 50° faces either side"),
+    ("Summit block", "three lines off a rock summit: the ramp, the needle, the minefield"),
+    ("Tree run", "steep glades, a gully, pillow drops: trees close in"),
+    ("Cliff bands", "three bands of rock, 4 to 30 m: pick your drop"),
+    ("Couloirs", "four chutes off one ridge: the funnel, the dogleg, the slot, the hourglass"),
+    ("Ridge line", "a knife ridge: cornices on one side, rock on the other"),
+    ("Spine wall", "55° spines and runnels above a bergschrund"),
+    ("Hanging face", "a 52° face over a 55 m cliff: find the way off"),
 ];
+
+/// Rock (code 1) wherever the surface is steeper than `deg`.
+pub(crate) fn slope_mask(f: &HeightField, deg: f64) -> Vec<u8> {
+    let t = det::tan(deg.to_radians());
+    let mut m = vec![0u8; f.nx * f.ny];
+    for j in 0..f.ny {
+        for i in 0..f.nx {
+            let (gx, gy) = f.gradient(i as f64 * f.spacing, j as f64 * f.spacing);
+            if gx * gx + gy * gy > t * t {
+                m[j * f.nx + i] = 1;
+            }
+        }
+    }
+    m
+}
 
 /// The mountain for `seed` and level `level` (index into [`LEVELS`]).
 pub fn generate(seed: u64, level: u32) -> Run {
     match level {
-        1..=5 => themed(seed, level),
+        2 => themed(seed, 2),
+        1 | 3..=7 => crate::levels::generate(seed, level),
         _ => peak(seed),
     }
 }
 
 /// Pitch profile from knots (x, pitch rad), blended over up to 30 m, and
 /// its drop ∫ tan(pitch) dx on a 0.25 m grid out to `len`.
-fn profile(knots: &[(f64, f64)], len: f64) -> impl Fn(f64) -> f64 {
+pub(crate) fn profile(knots: &[(f64, f64)], len: f64) -> impl Fn(f64) -> f64 + use<> {
     let pitch = |x: f64| {
         let n = knots.len();
         if x >= knots[n - 1].0 {
@@ -299,7 +324,7 @@ fn profile(knots: &[(f64, f64)], len: f64) -> impl Fn(f64) -> f64 {
     }
 }
 
-fn deg(d: f64) -> f64 {
+pub(crate) fn deg(d: f64) -> f64 {
     d.to_radians()
 }
 
@@ -458,7 +483,7 @@ fn themed(seed: u64, level: u32) -> Run {
     for _ in 0..tries {
         let (x, y) = (tr.range(60.0, len - 20.0), tr.range(10.0, wid - 10.0));
         let (gx, gy) = field.gradient(x, y);
-        if gx * gx + gy * gy > det::tan(deg(38.0)).powi(2) {
+        if gx * gx + gy * gy > det::tan(deg(38.0)) * det::tan(deg(38.0)) {
             continue;
         }
         let ok = match level {
@@ -471,7 +496,8 @@ fn themed(seed: u64, level: u32) -> Run {
         }
     }
     let centre: Vec<f64> = (0..nx).map(|i| yc(i as f64 * SPACING) - yc0).collect();
-    Run { field, centre, half_width: vec![0.5 * wid - 40.0; nx], start: (12.0, yc(12.0)), trees, rollers: bands.iter().map(|b| b.0).collect() }
+    let mask = slope_mask(&field, 52.0);
+    Run { field, centre, half_width: vec![0.5 * wid - 40.0; nx], start: (12.0, yc(12.0)), heading: 0.0, mask, cornices: Vec::new(), trees, rollers: bands.iter().map(|b| b.0).collect() }
 }
 
 #[cfg(test)]
@@ -509,6 +535,7 @@ mod tests {
     #[test]
     fn levels_build_within_the_curvature_bound() {
         for l in 1..LEVELS.len() as u32 {
+            let t0 = std::time::Instant::now();
             let r = generate(3, l);
             let f = &r.field;
             let mut steepest = 0.0f64;
@@ -518,8 +545,11 @@ mod tests {
                     steepest = steepest.max((gx * gx + gy * gy).sqrt());
                 }
             }
-            eprintln!("{}: {}x{} m, steepest {:.1}°, curvature bound {:.3}, trees {}", LEVELS[l as usize].0, f.nx * 2, f.ny * 2, det::atan(steepest).to_degrees(), f.curvature_bound(), r.trees.len());
-            assert!(f.curvature_bound() < 0.8, "{} curvature {}", l, f.curvature_bound());
+            let rock = r.mask.iter().filter(|&&c| c != 0).count() as f64 / r.mask.len() as f64;
+            eprintln!("{}: {:.0}x{:.0} m at {} m, steepest {:.1}°, snow curvature bound {:.3}, rock {:.0}%, trees {}, cornices {}, {:.2} s", LEVELS[l as usize].0, (f.nx - 1) as f64 * f.spacing, (f.ny - 1) as f64 * f.spacing, f.spacing, det::atan(steepest).to_degrees(), f.curvature_bound(), rock * 100.0, r.trees.len(), r.cornices.len(), t0.elapsed().as_secs_f64());
+            assert!(f.curvature_bound() < 1.6, "{} curvature {}", l, f.curvature_bound());
+            let (sx, sy) = r.start;
+            assert!(r.mask[(sy / f.spacing).round() as usize * f.nx + (sx / f.spacing).round() as usize] == 0, "{} starts on rock", l);
         }
     }
 }

@@ -33,6 +33,11 @@ fn script(name: &str, t: f64) -> Commands {
         // Flight branch: CMD="tip,fore_aft,flex,rotary" held from 0.6 s;
         // "stop" skids the skis 90° across the motion from 1.5 s.
         "stop" if t > 1.5 => c.rotary = 1.0,
+        // Flight branch: the browser check's keys, right 2.5 s then left.
+        "keys" if t > 0.6 => {
+            c.tip = if t < 3.1 { 1.0 } else { -1.0 };
+            c.rotary = 0.2 * c.tip;
+        }
         "cmd" if t > 0.6 => {
             let v: Vec<f64> = std::env::var("CMD").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
             let g = |k: usize| v.get(k).copied().unwrap_or(0.0);
@@ -46,7 +51,7 @@ fn script(name: &str, t: f64) -> Commands {
 fn main() {
     let name = std::env::args().nth(1).unwrap_or_else(|| "none".into());
     let ski: &'static str = if std::env::var("SKI").as_deref() == Ok("gs") { "gs" } else { "ca" };
-    let cfg = Config { fid: edge_play::session::Fidelity::from_env(), seed: env("SEED").map_or(1, |s| s as u64), snow: env("SNOW").map_or(3, |s| s as u32), ski, speed: env("V").unwrap_or(3.0), level: env("LEVEL").map_or(0, |l| l as u32) };
+    let cfg = Config { fid: edge_play::session::Fidelity::from_env(), seed: env("SEED").map_or(1, |s| s as u64), snow: env("SNOW").map_or(3, |s| s as u32), ski, speed: env("V").unwrap_or(3.0), level: env("LEVEL").map_or(0, |l| l as u32), start: env("SX").map(|x| (x, env("SY").unwrap_or(0.0), env("SH").unwrap_or(0.0).to_radians())) };
     let tmax = env("T").unwrap_or(6.0);
     let every = env("EVERY").unwrap_or(0.1);
     let t0 = Instant::now();
@@ -138,7 +143,8 @@ fn main() {
             game = 0.0;
         }
         if s.fallen() {
-            println!("FALLEN at t {:.2}", row.t);
+            let p = s.to_field(s.world.bodies[s.trunk()].x);
+            println!("FALLEN at t {:.2} (crash {}, at field {:.1}, {:.1}; last landing {:.1?}, landings {})", row.t, s.crash, p.x, p.y, s.last_landing, s.landings);
             break;
         }
     }

@@ -255,7 +255,7 @@ function tick() {
     rtfWindow.push([row[R.h], wall / 1000]);
     govern(row[R.h], wall / 1000);
     stepped++;
-    if (row[R.fallen] > 0) { down = true; running = false; break; }
+    if (row[R.fallen] > 0) { down = Math.round(row[R.fallen]); running = false; break; }
   }
   while (rtfWindow.length > 1 && rtfWindow.reduce((a, b) => a + b[0], 0) > 0.05) rtfWindow.shift();
   if (stepped) postFrame(stepped);
@@ -286,6 +286,7 @@ onmessage = async (ev) => {
     if (rec && rec.episode) closeEpisode();
     if (rec && cfg && rec.game > 0) postMessage({ type: 'session', stats: stats(), inputs: rec.inputs, calib: calibInfo });
     cfg = m.cfg;
+    if (cfg.start) ex.edge_play_set_start(cfg.start[0], cfg.start[1], cfg.start[2]);
     ex.edge_play_new(cfg.seed, cfg.snow, cfg.ski, cfg.speed, cfg.level | 0);
     spk = { ring: [], open: null, last: -1e9 };
     const every = 1;
@@ -296,12 +297,15 @@ onmessage = async (ev) => {
     const lp = ex.edge_play_lines();
     const ln = ex.edge_play_len();
     const lines = Float64Array.from(f64(lp, ln));
+    // What each node is: 0 snow, 1 rock, 2 cornice or crevasse face.
+    const mp = ex.edge_play_mask(every);
+    const mask = Uint8Array.from(f32(mp, ex.edge_play_len()));
     rec = newRecorder();
     down = false; failed = false;
     rtfWindow = [];
     anchor = null; gameT = 0; effort = 2; govWall = 0; govGame = 0; lastLoad = NaN;
     ex.edge_play_effort(effort);
-    postMessage({ type: 'world', surface, dims, lines }, [surface.buffer, lines.buffer]);
+    postMessage({ type: 'world', surface, dims, lines, mask }, [surface.buffer, lines.buffer, mask.buffer]);
     running = true; schedule();
   } else if (m.type === 'cmd') {
     if (ex) ex.edge_play_cmd(m.c[0], m.c[1], m.c[2], m.c[3]);

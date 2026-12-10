@@ -4,7 +4,7 @@ use edge_play::terrain::{SPACING, generate};
 
 fn main() {
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
-    let run = generate(seed);
+    let run = generate(seed, 0);
     let f = &run.field;
     let (nx, ny) = (f.nx, f.ny);
     let mut out = format!("P2\n{ny} {nx}\n255\n");

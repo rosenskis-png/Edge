@@ -26,12 +26,19 @@ struct State {
 
 thread_local! {
     static S: RefCell<Option<State>> = const { RefCell::new(None) };
+    static START: core::cell::Cell<Option<(f64, f64, f64)>> = const { core::cell::Cell::new(None) };
+}
+
+/// Flight build: the next run starts at field (x, y) heading `h` (deg),
+/// once; for looking at a spot.
+pub fn set_start(x: f64, y: f64, h: f64) {
+    START.with(|s| s.set(Some((x, y, h.to_radians()))));
 }
 
 /// New run: seed, snow index (`session::SNOWS`), ski (0 GS, 1 carver),
 /// launch speed (m/s).
 pub fn new_session(seed: u32, snow: u32, ski: u32, speed: f64, level: u32) {
-    let cfg = Config { fid: Default::default(), seed: u64::from(seed), snow, ski: if ski == 0 { "gs" } else { "ca" }, speed, level };
+    let cfg = Config { fid: Default::default(), seed: u64::from(seed), snow, ski: if ski == 0 { "gs" } else { "ca" }, speed, level, start: START.with(|s| s.take()) };
     let s = Session::new(cfg);
     S.with(|st| *st.borrow_mut() = Some(State { s, row: [0.0; ROW], frame: Vec::new(), surface: Vec::new(), lines: Vec::new() }));
 }
@@ -89,7 +96,7 @@ pub fn step() -> i32 {
                     r.cmd.fore_aft,
                     r.cmd.flex,
                     r.cmd.rotary,
-                    if x.s.fallen() { 1.0 } else { 0.0 },
+                    if x.s.fallen() { f64::from(x.s.crash.max(1)) } else { 0.0 },
                 ];
                 1
             }
@@ -139,7 +146,7 @@ pub fn frame() -> (*const f64, usize) {
             r.load[1],
             r.g,
             if st.airborne { 1.0 } else { 0.0 },
-            if s.fallen() { 1.0 } else { 0.0 },
+            if s.fallen() { f64::from(s.crash.max(1)) } else { 0.0 },
             if s.failed.is_some() { 1.0 } else { 0.0 },
             if s.launched { 1.0 } else { 0.0 },
             f64::from(r.iters),
@@ -229,6 +236,26 @@ pub fn surface(every: u32) -> (*const f32, usize) {
     })
 }
 
+/// Flight build: the level's mask (0 snow, 1 rock, 2 cornice or crevasse
+/// face) at the points of [`surface`] at `every`, as f32s.
+pub fn mask(every: u32) -> (*const f32, usize) {
+    S.with(|st| {
+        let mut b = st.borrow_mut();
+        let Some(x) = b.as_mut() else { return (core::ptr::null(), 0) };
+        let f = &x.s.field;
+        let (nx, ny) = surface_dims_of(f, every);
+        let e = every as usize;
+        let mut out = Vec::with_capacity(nx * ny);
+        for j in 0..ny {
+            for i in 0..nx {
+                out.push(f32::from(x.s.run.mask[(j * e) * f.nx + i * e]));
+            }
+        }
+        x.surface = out;
+        (x.surface.as_ptr(), x.surface.len())
+    })
+}
+
 fn surface_dims_of(f: &edge_core::snow::HeightField, every: u32) -> (usize, usize) {
     let e = every as usize;
     ((f.nx - 1) / e + 1, (f.ny - 1) / e + 1)
@@ -246,7 +273,8 @@ pub fn surface_dims(every: u32) -> [f64; 3] {
 
 /// The trail: its centre (field y) and half-width at every control
 /// column along x, then the rollers' x. Layout: n, centres…, widths…,
-/// m, rollers…, k, trees (x, y, height)….
+/// m, rollers…, k, trees (x, y, height)…, c, cornices (x, y, dx, dy,
+/// length, height)….
 pub fn lines() -> (*const f64, usize) {
     S.with(|st| {
         let mut b = st.borrow_mut();
@@ -260,6 +288,8 @@ pub fn lines() -> (*const f64, usize) {
         v.extend_from_slice(&run.rollers);
         v.push(run.trees.len() as f64);
         v.extend(run.trees.iter().flatten());
+        v.push(run.cornices.len() as f64);
+        v.extend(run.cornices.iter().flatten());
         x.lines = v;
         (x.lines.as_ptr(), x.lines.len())
     })

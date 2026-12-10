@@ -69,6 +69,12 @@ td{padding:4px 0;border-bottom:1px solid rgba(255,255,255,.08)}td:last-child{tex
 #view{position:fixed;top:calc(env(safe-area-inset-top) + 64px);right:calc(env(safe-area-inset-right) + 12px);min-height:40px;padding:0 14px}
 #lvl{position:fixed;top:calc(env(safe-area-inset-top) + 10px);left:50%;transform:translateX(-50%);font-size:13px;font-weight:700;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.6);pointer-events:none;text-align:center}
 #lvl small{display:block;font-weight:500;opacity:.85}
+@media (max-width:760px),(max-height:520px){
+  #hud{min-width:0;padding:6px 10px}#hud .big{font-size:24px}#hud .grid{display:none}
+  #cost{width:auto;padding:6px 10px}#cost .row:not(:first-child),#cost .meter{display:none}#cost .row b{font-size:15px}
+  #lvl{top:auto;bottom:calc(env(safe-area-inset-bottom) + 8px);font-size:12px}#lvl small{display:none}
+  #view{top:calc(env(safe-area-inset-top) + 62px)}
+}
 #hint{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 12px);left:0;right:0;text-align:center;font-size:12px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.5);pointer-events:none}
 @media (max-width:600px){#hud .big{font-size:28px}#cost{width:44vw}.grid{font-size:12px}}
 </style>
@@ -136,7 +142,18 @@ const SNOWS = ['Groomed (Mössner H_V 1)', 'Stuben piste (Mössner)', 'Soft pist
 // skis, from the perf suite's desktop estimate.
 const CAL = { steps: 100, vm_ms: 573.4, vm_to_target: 10.5 };
 const HEADER = 32, PER_STATION = 11;
-const LEVELS = [['Open peak', 'a big peak, open on every side'], ['Rocky summit', 'a narrow summit through rock knobs'], ['Tree run', 'steep glades: trees close in'], ['Cliff bands', 'rock bands, one after another: air'], ['The chute', 'a 45° couloir between rock walls'], ['Ridge line', 'a knife ridge, 50° either side']];
+const LEVELS = [
+  ['Open peak', 'a big peak, open on every side'],
+  ['Summit block', 'three ways off a rock summit: the Ramp, the Needle, the Minefield'],
+  ['Tree run', 'steep glades: trees close in'],
+  ['Cliff bands', 'three bands of cliff: find the sneak, or send it'],
+  ['Couloirs', 'four chutes off a corniced crest, from wide to a 3 m slot'],
+  ['Ridge line', 'a corniced knife ridge: chutes off the windward side'],
+  ['Spine wall', 'spines and flutes under a cornice; a bergschrund below'],
+  ['Hanging face', 'a 53° face over a 55 m cliff: two ways through'],
+];
+// Why the run ended (the session's crash code).
+const FALLS = { 1: ['Down', 'The skier fell.'], 2: ['Hit rock', 'Rock is deadly here: stay on the snow.'], 3: ['Off the edge', 'Over a cornice face or into the crevasse.'], 4: ['Tree', 'Straight into a trunk.'], 5: ['Landed too hard', 'Too much impact, or landed crooked: land on a steep slope, skis along your motion.'] };
 const $ = id => document.getElementById(id);
 let cfg = loadCfg();
 let world = null, frame = null, prevTrunk = null, stats = null;
@@ -231,6 +248,9 @@ function buildWorld(w) {
   const centre = ln.subarray(1, 1 + n), half = ln.subarray(1 + n, 1 + 2 * n);
   let o = 1 + 2 * n; o += 1 + ln[o];
   const nt = ln[o], treeArr = ln.subarray(o + 1, o + 1 + 3 * nt);
+  o += 1 + 3 * nt;
+  const nc = o < ln.length ? ln[o] : 0, corn = ln.subarray(o + 1, o + 1 + 6 * nc);
+  const mk = w.mask, M = (i, j) => mk ? mk[Math.max(0, Math.min(ny - 1, j)) * nx + Math.max(0, Math.min(nx - 1, i))] : 0;
   const Z = (i, j) => zs[Math.max(0, Math.min(ny - 1, j)) * nx + Math.max(0, Math.min(nx - 1, i))];
   const hAt = (x, y) => {
     const i = Math.max(0, Math.min(nx - 2, Math.floor(x / d))), j = Math.max(0, Math.min(ny - 2, Math.floor(y / d)));
@@ -255,7 +275,12 @@ function buildWorld(w) {
     const lap = (Z(i + 3, j) + Z(i - 3, j) + Z(i, j + 3) + Z(i, j - 3) - 4 * z) / (9 * d * d);
     const hollow = Math.max(-1, Math.min(1, lap * 6));
     const nl = Math.hypot(gx, gy, 1), face = (-gx * SD.x - gy * SD.y + SD.z) / nl;
-    const rock = sstep(39, 47, sl);
+    // Rock and the deadly white faces from the physics' own mask (what
+    // ends a run), softened over the 3×3 neighbourhood.
+    let nr = 0, nd = 0;
+    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const c = M(i + a, j + b); if (c === 1) nr++; else if (c === 2) nd++; }
+    const rock = mk ? Math.min(1, (M(i, j) === 1 ? 0.75 : 0) + nr / 36) : sstep(39, 47, sl);
+    const ice = nd / 9;
     const x = i * d, y = j * d;
     const nz = Math.sin(x * 0.23 + y * 0.31) * Math.sin(x * 0.07 - y * 0.13);
     const strata = 0.5 + 0.5 * Math.sin(z * 1.7 + nz * 2.0);
@@ -266,8 +291,10 @@ function buildWorld(w) {
     const warm = Math.max(0, face - 0.6) * 0.06; sb -= warm;
     const rr = 0.24 + 0.09 * strata + 0.04 * nz, rg = 0.25 + 0.085 * strata + 0.04 * nz, rb = 0.27 + 0.08 * strata + 0.04 * nz;
     // A dusting of snow on rock ledges (flatter bits of the rock).
-    const dust = rock * Math.max(0, 1 - (sl - 39) / 20) * 0.5 * (0.5 + 0.5 * nz);
+    // Kept light, so rock never reads as snow.
+    const dust = rock * Math.max(0, 1 - (sl - 30) / 30) * 0.22 * (0.5 + 0.5 * nz);
     col[k * 3] = sr + (rr - sr) * rock + dust * (sr - rr); col[k * 3 + 1] = sg + (rg - sg) * rock + dust * (sg - rg); col[k * 3 + 2] = sb + (rb - sb) * rock + dust * (sb - rb);
+    if (ice > 0) { col[k * 3] -= 0.22 * ice; col[k * 3 + 1] -= 0.12 * ice; }
   }
   // Terrain mesh in square chunks, so what is off camera is culled.
   const C = 48;
@@ -316,6 +343,24 @@ function buildWorld(w) {
     });
   }
   terrainGroup.add(trunkI, boughI, snowI);
+  // Cornices (drawn only: the physics has the drop, and its face is
+  // deadly): a rounded white lip leaning out over the drop.
+  if (nc > 0) {
+    const lip = new THREE.CylinderGeometry(1, 1, 1, 10, 1); lip.rotateZ(Math.PI / 2);
+    const cI = new THREE.InstancedMesh(lip, new THREE.MeshLambertMaterial({ color: 0xf6f9fd }), nc);
+    const xa = new THREE.Vector3(), ya = new THREE.Vector3(), za = new THREE.Vector3(), rm = new THREE.Matrix4();
+    for (let c = 0; c < nc; c++) {
+      const [x, y, dx, dy, len, hc] = corn.subarray(c * 6, c * 6 + 6);
+      // x along the lip, y downhill, z up.
+      ya.set(dx, dy, 0).normalize(); xa.set(ya.y, -ya.x, 0); za.set(0, 0, 1);
+      rm.makeBasis(xa, ya, za); q4.setFromRotationMatrix(rm);
+      const z0 = hAt(x, y);
+      m4.compose(v3.set(x + dx * hc * 0.25, y + dy * hc * 0.25, z0 - hc * 0.28), q4, sc3.set(len * 1.08, hc * 0.5, hc * 0.32));
+      cI.setMatrixAt(c, m4);
+    }
+    cI.castShadow = true;
+    terrainGroup.add(cI);
+  }
   // The valley far below.
   let zmin = Infinity, zmax = -Infinity; for (let k = 0; k < zs.length; k += 7) { zmin = Math.min(zmin, zs[k]); zmax = Math.max(zmax, zs[k]); }
   const L = (nx - 1) * d, Wd = (ny - 1) * d;
@@ -709,11 +754,11 @@ worker.onmessage = ev => {
   const m = ev.data;
   if (m.type === 'ready') { banner('Edge', 'Measuring this phone against the target desktop…', 1); worker.postMessage({ type: 'calibrate', ref: CAL }); }
   else if (m.type === 'calibrated') { calInfo = m.info; showCal(); start(); }
-  else if (m.type === 'world') { world = { surface: m.surface, dims: m.dims, lines: m.lines }; buildWorld(world); camReady = false; camPrev = null; camVel = null; banner(null); }
+  else if (m.type === 'world') { world = { surface: m.surface, dims: m.dims, lines: m.lines, mask: m.mask }; buildWorld(world); camReady = false; camPrev = null; camVel = null; banner(null); }
   else if (m.type === 'frame') {
     frame = m.frame; fresh = true; stats = m.stats; effortLevel = m.effort; livePhone = m.live_phone; liveTarget = m.live_target;
     if (m.failed) banner('Solve failed', 'The physics could not converge a step. Its record is saved below.', null, 'Restart');
-    else if (m.down) banner('Down', 'The skier fell. Tap to go again from the top.', null, 'Restart');
+    else if (m.down) { const F = FALLS[m.down] || FALLS[1]; banner(F[0], F[1] + ' Tap to go again from the top.', null, 'Restart'); }
   }
   else if (m.type === 'episode') { onEpisode(m.episode); }
   else if (m.type === 'spike') { addSpike(Object.assign({ kind: 'physics', at: new Date().toISOString(), level: cfg.level, seed: cfg.seed, fpv }, m.spike)); }
@@ -729,7 +774,14 @@ function start() {
   banner('Edge', 'Building the run…', null);
   saveCfg();
   const L = LEVELS[cfg.level | 0] || LEVELS[0]; $('lvl').innerHTML = ''; $('lvl').append(L[0]); { const sm = document.createElement('small'); sm.textContent = L[1]; $('lvl').append(sm); }
-  worker.postMessage({ type: 'new', cfg: { seed: cfg.seed | 0, snow: cfg.snow | 0, ski: cfg.ski | 0, speed: +cfg.speed, level: cfg.level | 0, snowName: SNOWS[cfg.snow], skiName: cfg.ski ? 'carver' : 'GS' } });
+  worker.postMessage({ type: 'new', cfg: { seed: cfg.seed | 0, snow: cfg.snow | 0, ski: cfg.ski | 0, speed: +cfg.speed, level: cfg.level | 0, start: hashStart(), snowName: SNOWS[cfg.snow], skiName: cfg.ski ? 'carver' : 'GS' } });
+}
+// A look at a spot: #start=x,y,heading° (field m) starts the first run there.
+function hashStart() {
+  const m = location.hash.match(/start=([-\d.]+),([-\d.]+),([-\d.]+)/);
+  if (!m) return null;
+  history.replaceState(null, '', location.pathname + location.search);
+  return [+m[1], +m[2], +m[3]];
 }
 (async () => {
   banner('Edge', 'Loading the physics…', 0);
