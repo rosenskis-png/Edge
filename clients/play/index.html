@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Edge prototype</title>
-<meta name="claude:search" content="A dev-playable ski prototype: a skier on two flexible skis carves down a generated mountain run, driven by a real ski-snow physics core running in the browser. Two floating thumb-sticks tip, flex, rotate and shift the skier; a meter shows how far the physics is from real time and a recorder logs every stretch that would run over budget on the target desktop.">
+<meta name="claude:search" content="A dev-playable ski prototype: a skier on two flexible skis carves down a generated big-mountain face, driven by a real ski-snow physics core running in the browser. Two floating thumb-sticks tip, flex, rotate and shift the skier; a meter shows how far the physics is from real time and a recorder logs every stretch that would run over budget on the target desktop.">
 <style>
 /*
 VOICE: a dev tool that is fun to play: quiet glass panels over a bright winter scene.
@@ -148,11 +148,11 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 1.0;
 const scene = new THREE.Scene();
 const SKY_HORIZON = new THREE.Color(0xcfe3f5), SKY_TOP = new THREE.Color(0x3d7fc4);
-scene.fog = new THREE.Fog(SKY_HORIZON, 120, 950);
-const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 4000);
+scene.fog = new THREE.Fog(SKY_HORIZON, 250, 3200);
+const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 9000);
 camera.up.set(0, 0, 1);
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
@@ -162,34 +162,43 @@ function resize() {
 window.addEventListener('resize', resize); resize();
 
 // Sky dome: a gradient that follows the camera.
-const sky = new THREE.Mesh(new THREE.SphereGeometry(3000, 32, 16), new THREE.ShaderMaterial({
+const sky = new THREE.Mesh(new THREE.SphereGeometry(8000, 32, 16), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false,
-  uniforms: { top: { value: SKY_TOP }, hor: { value: SKY_HORIZON }, sun: { value: new THREE.Vector3(0.35, 0.55, 0.76).normalize() } },
+  uniforms: { top: { value: SKY_TOP }, hor: { value: SKY_HORIZON }, sun: { value: new THREE.Vector3(0.3, 0.78, 0.42).normalize() } },
   vertexShader: 'varying vec3 vd; void main(){ vd = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
   fragmentShader: 'uniform vec3 top; uniform vec3 hor; uniform vec3 sun; varying vec3 vd; void main(){ float h = clamp(vd.z, 0.0, 1.0); vec3 c = mix(hor, top, pow(h, 0.55)); float s = max(dot(vd, sun), 0.0); c += vec3(1.0,0.95,0.85) * (pow(s, 400.0) * 1.5 + pow(s, 12.0) * 0.12); gl_FragColor = vec4(c, 1.0); }',
 }));
 sky.renderOrder = -1;
 scene.add(sky);
 
-const hemi = new THREE.HemisphereLight(0xdfeeff, 0x8aa0b8, 1.15);
+const hemi = new THREE.HemisphereLight(0xa9c8ff, 0x3e5272, 0.5);
 hemi.position.set(0, 0, 1);
 scene.add(hemi);
-const sun = new THREE.DirectionalLight(0xfff4e2, 2.1);
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.5);
 sun.castShadow = true;
 sun.shadow.mapSize.set(1024, 1024);
 const sc = sun.shadow.camera; sc.left = -6; sc.right = 6; sc.top = 6; sc.bottom = -6; sc.near = 1; sc.far = 60;
 sun.shadow.bias = -0.0004;
 scene.add(sun, sun.target);
-const SUN_DIR = new THREE.Vector3(0.35, 0.55, 0.76).normalize();
+const SUN_DIR = new THREE.Vector3(0.3, 0.78, 0.42).normalize();
 
 // Snow texture: fine grain, tiled.
 function snowTexture() {
-  const n = 256, c = document.createElement('canvas'); c.width = c.height = n;
+  // Fine grain over soft wind-blown patches (value noise, two octaves), so
+  // the snow's scale and slope read at speed.
+  const n = 512, c = document.createElement('canvas'); c.width = c.height = n;
   const g = c.getContext('2d'); const img = g.createImageData(n, n);
   let s = 12345; const rnd = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-  for (let i = 0; i < n * n; i++) {
-    const v = 236 + rnd() * 19 - (rnd() < 0.02 ? 18 : 0);
-    img.data[i * 4] = v - 4; img.data[i * 4 + 1] = v - 1; img.data[i * 4 + 2] = Math.min(255, v + 4); img.data[i * 4 + 3] = 255;
+  const grid = (m) => { const a = []; for (let i = 0; i < m * m; i++) a.push(rnd()); return (x, y) => {
+    const fx = x * m / n, fy = y * m / n, i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
+    const at = (p, q) => a[((q % m + m) % m) * m + ((p % m + m) % m)];
+    const su = u * u * (3 - 2 * u), sv = v * v * (3 - 2 * v);
+    return (at(i, j) * (1 - su) + at(i + 1, j) * su) * (1 - sv) + (at(i, j + 1) * (1 - su) + at(i + 1, j + 1) * su) * sv; }; };
+  const o1 = grid(6), o2 = grid(23);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const i = y * n + x;
+    const v = 226 + 22 * o1(x, y) + 10 * o2(x, y) + rnd() * 8 - (rnd() < 0.015 ? 14 : 0);
+    img.data[i * 4] = v - 6; img.data[i * 4 + 1] = v - 2; img.data[i * 4 + 2] = Math.min(255, v + 5); img.data[i * 4 + 3] = 255;
   }
   g.putImageData(img, 0, 0);
   const t = new THREE.CanvasTexture(c);
@@ -214,8 +223,15 @@ function buildWorld(w) {
     return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + e * u) * v;
   };
   w.hAt = hAt;
-  w.centreAt = x => centre[Math.max(0, Math.min(n - 1, Math.round(x)))];
-  w.halfAt = x => half[Math.max(0, Math.min(n - 1, Math.round(x)))];
+  w.centreAt = x => centre[Math.max(0, Math.min(n - 1, Math.round(x / d)))];
+  w.halfAt = x => half[Math.max(0, Math.min(n - 1, Math.round(x / d)))];
+  // Slope (tan) at a control point, by central differences.
+  const slopeAt = (i, j) => {
+    const a = zs[j * nx + Math.min(nx - 1, i + 1)] - zs[j * nx + Math.max(0, i - 1)];
+    const b = zs[Math.min(ny - 1, j + 1) * nx + i] - zs[Math.max(0, j - 1) * nx + i];
+    return Math.hypot(a, b) / (2 * d);
+  };
+  w.slopeAt = slopeAt;
   // Terrain mesh, in chunks along x so the far ones can be culled.
   const chunk = 64;
   const mat = new THREE.MeshLambertMaterial({ map: SNOW_TEX, vertexColors: true });
@@ -225,11 +241,15 @@ function buildWorld(w) {
     for (let j = 0; j < ny; j++) for (let i = i0; i <= i1; i++) {
       const k = j * cx + (i - i0), x = i * d, y = j * d, z = zs[j * nx + i];
       pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = z;
-      uv[k * 2] = x / 7; uv[k * 2 + 1] = y / 7;
-      const off = Math.abs(y - w.centreAt(x)) - w.halfAt(x);
-      const t = Math.max(0, Math.min(1, off / 6));
-      // Groomed trail: bright; beyond its edge: a touch bluer and darker.
-      col[k * 3] = 1 - 0.1 * t; col[k * 3 + 1] = 1 - 0.06 * t; col[k * 3 + 2] = 1;
+      uv[k * 2] = x / 24; uv[k * 2 + 1] = y / 24;
+      // Snow, shaded a touch by steepness; rock where it is too steep to
+      // hold snow (≈ 45° and up), wind-scoured grey-blue on the way there.
+      const sl = Math.atan(slopeAt(i, j)) * 180 / Math.PI;
+      const r = Math.max(0, Math.min(1, (sl - 42) / 8)), sc = Math.max(0, Math.min(1, (sl - 20) / 22));
+      const n1 = Math.sin(x * 0.37 + y * 0.21) * Math.sin(x * 0.11 - y * 0.29);
+      const sr = 1 - 0.16 * sc, sg = 1 - 0.1 * sc, sb = 1 - 0.02 * sc;
+      const rr = 0.30 + 0.06 * n1, rg = 0.28 + 0.05 * n1, rb = 0.27 + 0.05 * n1;
+      col[k * 3] = sr + (rr - sr) * r; col[k * 3 + 1] = sg + (rg - sg) * r; col[k * 3 + 2] = sb + (rb - sb) * r;
     }
     const idx = [];
     for (let j = 0; j < ny - 1; j++) for (let i = 0; i < cx - 1; i++) {
@@ -245,20 +265,21 @@ function buildWorld(w) {
     m.receiveShadow = true;
     terrainGroup.add(m);
   }
-  // Trees beyond the trail's banks; poles along its edges.
+  // Trees below the tree line, on slopes gentle enough to hold them, in
+  // clumps; none near the start line.
   let s = 777; const rnd = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
   const trees = [];
   const L = (nx - 1) * d, Wd = (ny - 1) * d;
-  for (let x = 20; x < L - 10; x += 4.5) {
-    for (const side of [-1, 1]) {
-      const edge = w.centreAt(x) + side * w.halfAt(x);
-      const k = 1 + Math.floor(rnd() * 4);
-      for (let q = 0; q < k; q++) {
-        const y = edge + side * (5 + Math.pow(rnd(), 1.6) * 45);
-        if (y < 3 || y > Wd - 3) continue;
-        const xx = x + (rnd() - 0.5) * 4;
-        trees.push([xx, y, hAt(xx, y), 5 + rnd() * 10, rnd()]);
-      }
+  const treeLine = 0.45 * L;
+  for (let q = 0; q < 9000; q++) {
+    const x = treeLine + Math.pow(rnd(), 0.7) * (L - treeLine - 10), y = 5 + rnd() * (Wd - 10);
+    const i = Math.round(x / d), j = Math.round(y / d);
+    if (Math.atan(slopeAt(i, j)) > 0.6) continue;
+    const k = 1 + Math.floor(rnd() * 5);
+    for (let c = 0; c < k; c++) {
+      const xx = x + (rnd() - 0.5) * 12, yy = y + (rnd() - 0.5) * 12;
+      if (yy < 3 || yy > Wd - 3 || xx > L - 3) continue;
+      trees.push([xx, yy, hAt(xx, yy), 5 + rnd() * 10, rnd()]);
     }
   }
   const coneA = new THREE.ConeGeometry(1, 1, 7); coneA.rotateX(Math.PI / 2); coneA.translate(0, 0, 0.5);
@@ -274,24 +295,24 @@ function buildWorld(w) {
   });
   inst.castShadow = false;
   terrainGroup.add(inst, cap);
-  const poleG = new THREE.CylinderGeometry(0.035, 0.035, 1.6, 6); poleG.rotateX(Math.PI / 2); poleG.translate(0, 0, 0.8);
-  const poles = [];
-  for (let x = 30; x < L - 10; x += 25) for (const side of [-1, 1]) { const y = w.centreAt(x) + side * (w.halfAt(x) + 1); poles.push([x, y, hAt(x, y)]); }
-  const poleI = new THREE.InstancedMesh(poleG, new THREE.MeshLambertMaterial({ color: 0xff7a1a }), poles.length);
-  poles.forEach((p, i) => { m4.makeTranslation(p[0], p[1], p[2]); poleI.setMatrixAt(i, m4); });
-  terrainGroup.add(poleI);
+  // The valley far below, and the ground beyond the field's sides: a wide
+  // plane under the fog, so the face hangs over open air.
+  let zmin = Infinity; for (let k = 0; k < zs.length; k += 7) zmin = Math.min(zmin, zs[k]);
+  const valley = new THREE.Mesh(new THREE.PlaneGeometry(20000, 20000), new THREE.MeshLambertMaterial({ color: 0x9fb4c8 }));
+  valley.position.set(L / 2, Wd / 2, zmin - 250);
+  terrainGroup.add(valley);
   // Far mountains on the horizon (follow the camera, under the fog).
   const ring = new THREE.BufferGeometry();
   const rp = [], segs = 90;
   for (let i = 0; i <= segs; i++) {
-    const a = i / segs * Math.PI * 2, r = 2200;
-    const hgt = 260 + 220 * Math.abs(Math.sin(a * 3.1)) + 160 * Math.abs(Math.sin(a * 7.3 + 1)) + 90 * Math.sin(a * 13.7);
-    rp.push(Math.cos(a) * r, Math.sin(a) * r, -300, Math.cos(a) * r, Math.sin(a) * r, hgt);
+    const a = i / segs * Math.PI * 2, r = 4200;
+    const hgt = 350 + 380 * Math.abs(Math.sin(a * 3.1)) + 220 * Math.abs(Math.sin(a * 7.3 + 1)) + 90 * Math.sin(a * 13.7);
+    rp.push(Math.cos(a) * r, Math.sin(a) * r, -2500, Math.cos(a) * r, Math.sin(a) * r, hgt - 900);
   }
   const ri = [];
   for (let i = 0; i < segs; i++) { const a = i * 2; ri.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
   ring.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); ring.setIndex(ri); ring.computeVertexNormals();
-  const mtn = new THREE.Mesh(ring, new THREE.MeshBasicMaterial({ color: 0xb6cde3, side: THREE.DoubleSide, fog: false }));
+  const mtn = new THREE.Mesh(ring, new THREE.MeshBasicMaterial({ color: 0x9db5cf, side: THREE.DoubleSide, fog: false }));
   mtn.name = 'mountains';
   terrainGroup.add(mtn);
   scene.add(terrainGroup);
@@ -402,20 +423,23 @@ const camPos = new THREE.Vector3();
 let camReady = false;
 function updateCamera(f, dt) {
   const tp = new THREE.Vector3(f[HEADER], f[HEADER + 1], f[HEADER + 2]);
-  // Heading: the skis' direction, levelled.
-  const bx = new THREE.Vector3(f[HEADER + 15] + f[HEADER + 27], f[HEADER + 16] + f[HEADER + 28], 0);
+  // Heading: the skis' direction, pitched with the slope (so on a steep
+  // face the camera sits up the hill and looks down it), but never more
+  // than 40° down.
+  const bx = new THREE.Vector3(f[HEADER + 15] + f[HEADER + 27], f[HEADER + 16] + f[HEADER + 28], f[HEADER + 17] + f[HEADER + 29]);
+  { const hz = Math.hypot(bx.x, bx.y); bx.z = Math.max(bx.z, -0.84 * hz); }
   if (bx.lengthSq() > 1e-6) {
     bx.normalize();
     const a = 1 - Math.exp(-dt / 0.35);
     camDir.lerp(bx, camReady ? a : 1).normalize();
   }
-  const want = tp.clone().addScaledVector(camDir, -5.2); want.z += 2.3;
+  const want = tp.clone().addScaledVector(camDir, -6.5); want.z += 3.0;
   if (world && world.hAt) { const g = world.hAt(want.x, want.y) + 0.8; if (want.z < g) want.z = g; }
   if (!camReady) { camPos.copy(want); camReady = true; } else camPos.lerp(want, 1 - Math.exp(-dt / 0.08));
   camera.position.copy(camPos);
-  camera.lookAt(tp.clone().addScaledVector(camDir, 2.0).add(new THREE.Vector3(0, 0, -0.3)));
+  camera.lookAt(tp.clone().addScaledVector(camDir, 6.0).add(new THREE.Vector3(0, 0, -2.0)));
   sky.position.copy(camPos);
-  if (world && world.mountains) world.mountains.position.set(camPos.x, camPos.y, camPos.z - 300);
+  if (world && world.mountains) world.mountains.position.set(camPos.x, camPos.y, camPos.z - 500);
   sun.target.position.copy(tp); sun.position.copy(tp).addScaledVector(SUN_DIR, 30);
 }
 

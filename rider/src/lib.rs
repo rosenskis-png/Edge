@@ -183,11 +183,9 @@ impl Rider {
         // the snow's chatter back into the lean.
         let e = if dt > 0.0 { dt / (p.line_tau + dt) } else { 1.0 };
         let vf = match self.vf { Some(v) => v + (s.trunk_v - v) * e, None => s.trunk_v };
-        if dt > 0.0 {
-            if let Some(v0) = self.vf {
-                let acc = (vf - v0) * (1.0 / dt);
-                self.af = self.af + (acc - self.af) * e;
-            }
+        if let (true, Some(v0)) = (dt > 0.0, self.vf) {
+            let acc = (vf - v0) * (1.0 / dt);
+            self.af = self.af + (acc - self.af) * e;
         }
         self.vf = Some(vf);
         let n = s.snow_normal;

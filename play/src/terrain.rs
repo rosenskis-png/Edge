@@ -1,30 +1,31 @@
-//! Generated runs (decision 0013, "World"): a seeded height field down a
-//! long trail. Shape, not snow: every part of it is the same snow.
+//! Generated mountains (decision 0013, "World"; this branch: big-mountain
+//! free skiing). A seeded height field down an open face. Shape, not snow:
+//! every part of it is the same snow.
 //!
-//! The run goes down +x. Its height is the sum of
-//! - a fall-line profile whose pitch changes every 80–220 m between
-//!   gentle and steep (at most 24°), with a gentle start and a flat
-//!   runout;
-//! - a trail that meanders, with a slow side tilt across it and banks
-//!   that rise beyond its edges, so the run keeps you in;
-//! - rollers across the trail (some only part of the way across), big
-//!   enough to leave the snow at speed;
-//! - knolls, scattered round mounds;
+//! The face goes down +x. Its height is the sum of
+//! - a fall-line profile: pitches of 26–44° for 60–220 m, broken by
+//!   benches of 12–20°, after a 20° start, ending in a runout;
+//! - bowls and ridges across the face, a few hundred metres wide;
+//! - spines and gullies running down the fall line, tens of metres apart;
+//! - rock bands: steps of 5–14 m across part of the face, steep (50–60°)
+//!   but rounded, so the contact's curvature bound stays small;
+//! - couloirs: narrow channels several metres deep between their walls;
+//! - pillows, round mounds of a metre or so;
 //! - small undulation, metres long and centimetres high.
 //!
-//! Each feature is C² (polynomial bumps (1 − u²)³, sines, a softplus
-//! bank), so the surface's curvature, and the contact's load, never jump.
+//! Each feature is C² (polynomial bumps (1 − u²)³, smoothsteps, sines), so
+//! the surface's curvature, and the contact's load, never jump.
 //! Deterministic from the seed (libm math), so a replay rebuilds the same
-//! run on any machine.
+//! mountain on any machine.
 
 use edge_core::math::det;
 use edge_core::snow::HeightField;
 
 /// Control point spacing (m).
-pub const SPACING: f64 = 1.0;
-/// The field's size (m): along the run, and across it.
-pub const LENGTH: f64 = 1600.0;
-pub const WIDTH: f64 = 200.0;
+pub const SPACING: f64 = 2.0;
+/// The field's size (m): along the face, and across it.
+pub const LENGTH: f64 = 2400.0;
+pub const WIDTH: f64 = 600.0;
 /// Where the run starts, along x (m).
 pub const START_X: f64 = 40.0;
 
@@ -65,60 +66,68 @@ fn smoothstep(u: f64) -> f64 {
     u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
 }
 
-/// ½(u + √(u² + r²)) − ½r: ≈ max(u, 0), rounded over r, C^∞.
-fn ramp(u: f64, r: f64) -> f64 {
-    0.5 * (u + (u * u + r * r).sqrt()) - 0.5 * r
+/// What the generator made, for the session and the renderer.
+pub struct Run {
+    pub field: HeightField,
+    /// The start line's y (m) at each control column along x: where the
+    /// skier starts, and the middle of the face for the camera.
+    pub centre: Vec<f64>,
+    /// Half-width (m) of the open face at each control column.
+    pub half_width: Vec<f64>,
+    /// Where the rock bands are (x, m), for the camera to look over.
+    pub rollers: Vec<f64>,
 }
 
-struct Roller {
+struct Band {
     x: f64,
-    half: f64,
-    height: f64,
-    /// Lateral window: centre offset from the trail centre and half-width.
+    drop: f64,
+    len: f64,
     y: f64,
     span: f64,
+    wiggle: (f64, f64, f64),
 }
 
-struct Knoll {
+struct Couloir {
+    x0: f64,
+    x1: f64,
+    y: f64,
+    depth: f64,
+    half: f64,
+    bend: (f64, f64, f64),
+}
+
+struct Mound {
     x: f64,
     y: f64,
     radius: f64,
     height: f64,
 }
 
-/// What the generator made, for the session and the renderer.
-pub struct Run {
-    pub field: HeightField,
-    /// The trail centre (m, y) at each control column along x.
-    pub centre: Vec<f64>,
-    /// Trail half-width (m) at each control column.
-    pub half_width: Vec<f64>,
-    /// Where the rollers are (x, m), for the camera to look over.
-    pub rollers: Vec<f64>,
-}
-
-/// The run for `seed`. Field coordinates: x from 0 down the run, y from
-/// −WIDTH/2 to +WIDTH/2 (the field's own origin sits at (0, −WIDTH/2)).
+/// The mountain for `seed`. Field coordinates: x from 0 down the face, y
+/// from −WIDTH/2 to +WIDTH/2 (the field's own origin sits at (0, −WIDTH/2)).
 pub fn generate(seed: u64) -> Run {
     let mut rng = Rng::new(seed);
     let nx = (LENGTH / SPACING) as usize + 1;
     let ny = (WIDTH / SPACING) as usize + 1;
     let x_of = |i: usize| i as f64 * SPACING;
-    // Pitch profile: segments of steady pitch, blended over 25–40 m.
-    let mut knots = vec![(0.0, 9f64.to_radians()), (START_X + 30.0, 13f64.to_radians())];
-    let mut x = START_X + 60.0;
-    let runout = LENGTH - 160.0;
+    // Pitch profile: segments of steady pitch, blended over up to 30 m.
+    let mut knots = vec![(0.0, 14f64.to_radians()), (START_X + 20.0, 20f64.to_radians())];
+    let mut x = START_X + 70.0;
+    let runout = LENGTH - 200.0;
+    // A first pitch to find your feet on.
+    knots.push((x, rng.range(22.0, 27.0).to_radians()));
+    x += rng.range(180.0, 260.0);
     while x < runout {
-        let deg = match rng.range(0.0, 1.0) {
-            u if u < 0.2 => rng.range(7.0, 11.0),
-            u if u < 0.55 => rng.range(12.0, 17.0),
-            u if u < 0.85 => rng.range(17.0, 22.0),
-            _ => rng.range(21.0, 24.0),
+        let (deg, len) = match rng.range(0.0, 1.0) {
+            u if u < 0.2 => (rng.range(12.0, 20.0), rng.range(40.0, 90.0)),
+            u if u < 0.55 => (rng.range(26.0, 33.0), rng.range(80.0, 220.0)),
+            u if u < 0.88 => (rng.range(33.0, 39.0), rng.range(70.0, 180.0)),
+            _ => (rng.range(39.0, 44.0), rng.range(50.0, 120.0)),
         };
         knots.push((x, deg.to_radians()));
-        x += rng.range(80.0, 220.0);
+        x += len;
     }
-    knots.push((runout, 4f64.to_radians()));
+    knots.push((runout, 8f64.to_radians()));
     let pitch = |x: f64| {
         let n = knots.len();
         if x >= knots[n - 1].0 {
@@ -126,7 +135,7 @@ pub fn generate(seed: u64) -> Run {
         }
         let k = knots.iter().rposition(|kn| kn.0 <= x).unwrap_or(0);
         let ((x0, p0), (x1, p1)) = (knots[k], knots[k + 1]);
-        let blend = 35f64.min(0.6 * (x1 - x0));
+        let blend = 30f64.min(0.5 * (x1 - x0));
         if x >= x1 - blend { p0 + (p1 - p0) * smoothstep((x - (x1 - blend)) / blend) } else { p0 }
     };
     // Base height: −∫ tan(pitch) dx, by the trapezoid rule on a fine grid.
@@ -141,71 +150,88 @@ pub fn generate(seed: u64) -> Run {
         }
         base[i] = z;
     }
-    // Meander, width and side tilt: sums of slow sines.
-    let mut sines = |n: usize, lmin: f64, lmax: f64, amp: f64| -> Vec<(f64, f64, f64)> { (0..n).map(|_| (core::f64::consts::TAU / rng.range(lmin, lmax), rng.range(0.0, core::f64::consts::TAU), amp * rng.range(0.5, 1.0))).collect() };
-    let meander = sines(2, 400.0, 800.0, 12.0);
-    let width = sines(2, 150.0, 400.0, 6.0);
-    let tilt = sines(2, 180.0, 500.0, 0.07);
-    let wobble = sines(5, 10.0, 30.0, 0.035);
+    let tau = core::f64::consts::TAU;
+    let mut sines = |n: usize, lmin: f64, lmax: f64, amp: f64| -> Vec<(f64, f64, f64)> { (0..n).map(|_| (tau / rng.range(lmin, lmax), rng.range(0.0, tau), amp * rng.range(0.5, 1.0))).collect() };
+    // Bowls and ridges: slope amplitude (amp·k) at most ~0.35 across.
+    let bowls = sines(3, 180.0, 360.0, 12.0);
+    let bowl_drift = sines(3, 300.0, 700.0, 40.0);
+    // Spines and gullies: λ 24–60 m, side slopes up to ~0.45.
+    let spines = sines(3, 32.0, 70.0, 1.8);
+    let spine_drift = sines(3, 120.0, 300.0, 10.0);
+    let spine_env = sines(3, 150.0, 400.0, 1.0);
+    let wobble = sines(5, 8.0, 24.0, 0.03);
     let wobble_dir: Vec<f64> = wobble.iter().map(|_| rng.range(-1.2, 1.2)).collect();
     let sum = |s: &[(f64, f64, f64)], x: f64| s.iter().map(|&(k, p, a)| a * det::sin(k * x + p)).sum::<f64>();
-    // Fade the meander and tilt in after the start, so the start is clean.
-    let fade = |x: f64| smoothstep((x - START_X) / 120.0);
-    let centre: Vec<f64> = (0..nx).map(|i| fade(x_of(i)) * sum(&meander, x_of(i))).collect();
-    let half_width: Vec<f64> = (0..nx).map(|i| 32.0 + sum(&width, x_of(i))).collect();
-    // Rollers and knolls, after the start and before the runout.
-    let mut rollers = Vec::new();
-    let mut x = START_X + rng.range(90.0, 140.0);
-    while x < runout - 60.0 {
-        let full = rng.range(0.0, 1.0) < 0.6;
-        // Faces at most 0.13 (7.4°) steeper than the pitch they sit on.
-        let height = rng.range(0.4, 1.2);
-        let half = (13.0 * height).max(6.0);
-        let (y, span) = if full { (0.0, 200.0) } else { (rng.range(-18.0, 18.0), rng.range(10.0, 22.0)) };
-        rollers.push(Roller { x, half, height, y, span });
-        // Sometimes a second roller close behind: a pair to link.
-        x += if rng.range(0.0, 1.0) < 0.3 { 2.2 * half + rng.range(6.0, 14.0) } else { rng.range(60.0, 160.0) };
+    // Everything fades in after the start, so the start is clean.
+    let fade = |x: f64| smoothstep((x - START_X - 20.0) / 120.0);
+    let centre = vec![0.0; nx];
+    let half_width = vec![0.5 * WIDTH - 40.0; nx];
+    // Rock bands: a drop over a length that keeps κ ≈ 5.8·drop/len² ≤ 0.45.
+    let mut bands = Vec::new();
+    let mut x = START_X + rng.range(260.0, 340.0);
+    while x < runout - 80.0 {
+        let drop = rng.range(5.0, 14.0);
+        let len = (5.8 * drop / 0.38).sqrt();
+        let (y, span) = if rng.range(0.0, 1.0) < 0.35 { (rng.range(-60.0, 60.0), 600.0) } else { (rng.range(-200.0, 200.0), rng.range(50.0, 160.0)) };
+        bands.push(Band { x, drop, len, y, span, wiggle: (tau / rng.range(100.0, 220.0), rng.range(0.0, tau), rng.range(3.0, 7.0)) });
+        x += rng.range(90.0, 260.0);
     }
-    let mut knolls = Vec::new();
-    for _ in 0..(LENGTH / 18.0) as usize {
-        let x = rng.range(START_X + 80.0, runout - 30.0);
-        let height = rng.range(0.2, 0.8);
-        knolls.push(Knoll { x, y: rng.range(-40.0, 40.0), radius: (13.0 * height).max(rng.range(5.0, 12.0)), height });
+    // Couloirs: channels 6–11 m deep, 12–20 m half-width, 80–260 m long.
+    let mut couloirs = Vec::new();
+    for _ in 0..(LENGTH / 220.0) as usize {
+        let x0 = rng.range(START_X + 300.0, runout - 120.0);
+        let half = rng.range(12.0, 20.0);
+        couloirs.push(Couloir { x0, x1: x0 + rng.range(80.0, 260.0), y: rng.range(-220.0, 220.0), depth: rng.range(0.4, 0.6) * half, half, bend: (tau / rng.range(80.0, 200.0), rng.range(0.0, tau), rng.range(3.0, 10.0)) });
+    }
+    // Pillows: mounds 0.4–1.6 m, faces gentle enough to ride over.
+    let mut mounds = Vec::new();
+    for _ in 0..(LENGTH * WIDTH / 900.0) as usize {
+        let height = rng.range(0.4, 1.6);
+        mounds.push(Mound { x: rng.range(START_X + 80.0, runout), y: rng.range(-0.5 * WIDTH, 0.5 * WIDTH), radius: (6.0 * height).max(rng.range(4.0, 9.0)), height });
     }
     let mut zs = vec![0.0; nx * ny];
-    let r_bank = 8.0;
-    let bank = det::tan(24f64.to_radians());
     for j in 0..ny {
         let y = j as f64 * SPACING - 0.5 * WIDTH;
         for i in 0..nx {
             let x = x_of(i);
-            let (c, hw) = (centre[i], half_width[i]);
-            let d = y - c;
-            let mut z = base[i] + fade(x) * sum(&tilt, x) * d;
-            z += bank * (ramp(d - hw, r_bank) + ramp(-d - hw, r_bank));
-            for r in &rollers {
-                let u = (x - r.x) / r.half;
-                if u.abs() < 1.0 {
-                    let lat = if r.span >= 100.0 { 1.0 } else { bump((d - r.y) / r.span) };
-                    z += r.height * bump(u) * lat;
+            let f = fade(x);
+            let mut z = base[i];
+            z += f * bowls.iter().zip(&bowl_drift).map(|(&(k, p, a), _)| a * det::sin(k * (y - sum(&bowl_drift, x)) + p)).sum::<f64>();
+            let env = (0.5 + 0.5 * sum(&spine_env, x) / 1.5).clamp(0.0, 1.0);
+            z += f * env * sum(&spines, y - sum(&spine_drift, x));
+            for b in &bands {
+                let xb = b.x + b.wiggle.2 * det::sin(b.wiggle.0 * y + b.wiggle.1);
+                let u = (x - xb) / b.len + 0.5;
+                if u > 0.0 {
+                    let lat = if b.span >= 500.0 { 1.0 } else { smoothstep((b.span - (y - b.y).abs()) / 40.0 + 0.5) };
+                    z -= b.drop * smoothstep(u) * lat;
                 }
             }
-            for k in &knolls {
-                let (u, v) = ((x - k.x) / k.radius, (y - centre[i] - k.y) / k.radius);
+            for c in &couloirs {
+                if x > c.x0 - c.half && x < c.x1 + c.half {
+                    let along = smoothstep((x - c.x0 + c.half) / (2.0 * c.half)) * smoothstep((c.x1 + c.half - x) / (2.0 * c.half));
+                    let yc = c.y + c.bend.2 * det::sin(c.bend.0 * x + c.bend.1);
+                    let d = (y - yc) / c.half;
+                    // The channel, with rock walls standing above it.
+                    z += c.depth * along * (0.5 * bump(d / 2.2) - bump(d));
+                }
+            }
+            for m in &mounds {
+                let (u, v) = ((x - m.x) / m.radius, (y - m.y) / m.radius);
                 let q = u * u + v * v;
                 if q < 1.0 {
-                    z += k.height * bump(q.sqrt());
+                    z += m.height * bump(q.sqrt());
                 }
             }
             for (w, &a) in wobble.iter().zip(&wobble_dir) {
                 let (ca, sa) = (det::cos(a), det::sin(a));
-                z += fade(x) * w.2 * det::sin(w.0 * (x * ca + y * sa) + w.1);
+                z += f * w.2 * det::sin(w.0 * (x * ca + y * sa) + w.1);
             }
             zs[j * nx + i] = z;
         }
     }
     let field = HeightField::new(nx, ny, SPACING, zs);
-    Run { field, centre, half_width, rollers: rollers.iter().map(|r| r.x).collect() }
+    Run { field, centre, half_width, rollers: bands.iter().map(|b| b.x).collect() }
 }
 
 #[cfg(test)]
@@ -213,24 +239,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runs_are_skiable_and_repeatable() {
+    fn mountains_are_steep_and_repeatable() {
         let a = generate(7);
         let b = generate(7);
         assert!(a.field.z == b.field.z);
         let f = &a.field;
-        // Steepest slope on the trail at most 30°, and the surface curves
-        // gently enough for the contact (κ ≤ 0.35 /m).
+        let (mut steep, mut n) = (0usize, 0usize);
         let mut steepest = 0.0f64;
-        for i in (60..f.nx - 60).step_by(3) {
-            let x = i as f64 * SPACING;
-            for dy in [-0.6, 0.0, 0.6].map(|f| f * a.half_width[i]) {
-                let y = a.centre[i] + dy + 0.5 * WIDTH;
-                let (gx, gy) = f.gradient(x, y);
-                steepest = steepest.max((gx * gx + gy * gy).sqrt());
+        for i in (60..f.nx - 120).step_by(5) {
+            for j in (10..f.ny - 10).step_by(5) {
+                let (gx, gy) = f.gradient(i as f64 * SPACING, j as f64 * SPACING);
+                let g = (gx * gx + gy * gy).sqrt();
+                steepest = steepest.max(g);
+                steep += (g > det::tan(30f64.to_radians())) as usize;
+                n += 1;
             }
         }
-        assert!(steepest < det::tan(30f64.to_radians()), "steepest {}", det::atan(steepest).to_degrees());
-        assert!(f.curvature_bound() < 0.35, "curvature {}", f.curvature_bound());
+        let share = steep as f64 / n as f64;
+        eprintln!("steepest {:.1}°, share over 30° {:.2}, curvature bound {:.3}", det::atan(steepest).to_degrees(), share, f.curvature_bound());
+        assert!(share > 0.25, "share {share}");
+        assert!(f.curvature_bound() < 0.7, "curvature {}", f.curvature_bound());
         assert!(!a.rollers.is_empty());
     }
 }

@@ -120,7 +120,7 @@ pub fn body_spec(rider: &RiderParams) -> BodySpec {
         muscle: LegMuscle {
             k: [2.5e4, 2.5e4, 2.5e4, 8.0e3, 8.0e3, 1.5e3],
             c: [3.5e3, 3.5e3, 3.5e3, 9.0e2, 9.0e2, 120.0],
-            cap: [1.0 * w, 1.0 * w, 2.5 * w, 300.0, 300.0, 60.0],
+            cap: [1.5 * w, 1.5 * w, 4.0 * w, 400.0, 400.0, 60.0],
         },
         binding: BindingSpec { k: BINDING_K, k_heel_long: HEEL_K_LONG, kr: BINDING_KR, beta: BINDING_BETA, sole: BOOT_SOLE },
     }
@@ -213,6 +213,8 @@ pub struct Session {
     pub carried: f64,
     level: usize,
     up_since: f64,
+    /// Since when (game s) the skier has been down, NaN while up.
+    down_since: f64,
     settle_steps: u64,
     pub launched: bool,
     pub failed: Option<String>,
@@ -290,7 +292,7 @@ impl Session {
         let carried = skier.mass(&world) + skis.iter().map(|s| s.mass(&world)).sum::<f64>();
         let skis: [SkiModel; 2] = skis.try_into().unwrap_or_else(|_| unreachable!());
         let settle_steps = (SETTLE / fid.h).round() as u64;
-        let mut s = Self { upright, world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, settle_steps, launched: false, failed: None, last: StepRow::default() };
+        let mut s = Self { upright, world, skis, contacts: [contacts[0], contacts[1]], skier, rider: Rider::new(rp), run, field, pack, cfg, cmd: Commands::default(), steps: 0, carried, level: 0, up_since: 0.0, down_since: f64::NAN, settle_steps, launched: false, failed: None, last: StepRow::default() };
         s.adjust_step();
         s
     }
@@ -369,6 +371,11 @@ impl Session {
         match self.world.step_retry(RETRY_DEPTH) {
             Ok((st, solves)) => {
                 self.steps += 1;
+                if !self.down() {
+                    self.down_since = f64::NAN;
+                } else if self.down_since.is_nan() {
+                    self.down_since = self.world.t;
+                }
                 let e = self.edges();
                 let ff = senses.foot_force.norm();
                 let tr = &self.world.bodies[self.skier.trunk];
@@ -408,7 +415,14 @@ impl Session {
 
     /// Whether the skier is down: the trunk within 0.25 m of the snow or
     /// tipped more than 80° from its normal.
+    /// Down for good: down (see [`Session::down`]) for 0.4 s on end, so a
+    /// hard landing that folds the legs for a moment is not a fall.
     pub fn fallen(&self) -> bool {
+        self.down_since.is_finite() && self.world.t - self.down_since >= 0.4
+    }
+
+    /// The trunk on the snow, or tipped past 80° from its normal.
+    pub fn down(&self) -> bool {
         let b = &self.world.bodies[self.skier.trunk];
         let n = self.world.snow.terrain.normal(b.x.x, b.x.y);
         self.trunk_height() < 0.25 || b.rot().col(2).dot(n) < det::cos(80f64.to_radians())

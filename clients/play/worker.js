@@ -231,7 +231,7 @@ onmessage = async (ev) => {
     if (rec && cfg && rec.game > 0) postMessage({ type: 'session', stats: stats(), inputs: rec.inputs, calib: calibInfo });
     cfg = m.cfg;
     ex.edge_play_new(cfg.seed, cfg.snow, cfg.ski, cfg.speed);
-    const every = 2;
+    const every = 1;
     const sp = ex.edge_play_surface(every);
     const sn = ex.edge_play_len();
     const surface = Float32Array.from(f32(sp, sn));
