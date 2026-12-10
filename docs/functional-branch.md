@@ -359,3 +359,27 @@ Measured (seed 1, one thread, five runs at once):
 Golden is identical. A straight run from the park's start meets the tree divider between the lines (crash 4); this is by design. The first person was checked in headless Chromium: the ski tips show at the bottom of the screen.
 
 **From the user, for the rider:** an elite skier keeps the skis on the snow as much as possible, using the legs as shock absorbers. The leg lifts over a bump and pushes down into the hollow, holding a roughly constant pressure. That contact is where control comes from, and it should make the player feel in control too. In the final game this is the rider's absorption reflex: a leg-length control that holds the foot force near a target, as a muscle does. It is not an assist. It goes with the deep-snow work, which is next and is to be built on measured data where possible.
+
+## Flight build: second iPhone spike set (levels 8 and 9, seed 1849)
+
+Every spike is again a touchdown or a split solve during one. Read from the rows, the logs show four mechanisms. Each one points at the deep-snow work rather than at the solver.
+
+1. **The level start is a hop.** The skier settles for 0.4 s. Then `launch` sets 5 m/s in one step (the speed column goes from 0.01 to 5.00). Within 40 ms the skis take 1.5–4.2 kN (6.6 g), unload over 0.3 s, leave the snow at 0.72 s, and land at 6.3 g. Both levels show the same sequence. On level 8 the loads also swing between 0.3 and 5.2 kN while the skier is still standing (speed 0.01). The start position sits on rough ground, and the stance chatters on it.
+2. **The soft-landing cheat fires but does nothing useful.** In the air the speed drops 0.4–0.66 m/s in a single step with no contact (level 9 at 21.344 and 23.188). That is the cheat, about 0.11 s before touchdown. The landings that follow still peak at 8–12 g. The peak comes from stiffness, not closing speed. Piste snow crushes from 0.2 MPa; over a ski base of about 0.2 m² that is a capacity of about 40 kN. So for any landing the snow is a rigid floor, and a load spike lasting one or two steps (8 ms) is all the floor can give.
+3. **A low-speed hop cycle on the steep face.** On level 8 at 18.6–23.8 s, at 4–8 m/s, the skier runs a cycle of about 0.45 s:
+   - land at 10–24 g;
+   - the load collapses from 11 kN to 0.35 kN in 8 ms (a rebound);
+   - 0.2–0.3 s with no columns while `airborne` still reads 0, so the snow rule leans toward a felt force of about zero, and the edge angle drifts from −42° to −58°;
+   - then the flag flips, the air rule rolls the body back, and the next landing comes.
+
+   The rebound is elastic energy returned by the legs and the ski (the snow law is plastic). So the leg is underdamped. The user's absorption reflex is exactly the missing element.
+4. **Skimming at speed.** At 32–37 m/s (level 8, 57–63 s) touchdowns come every 0.2–0.25 s, about 8 m apart, and the skier is airborne about 60% of the time.
+   - Each touchdown slaps 180–630 columns per ski in one step and loads 7–16 kN (up to 35 g).
+   - These steps cost 70–108 ms (up to 27× real time, the worst of all the logs).
+   - Speed holds near 36 m/s, because flight has no drag and the touchdowns are too short to brake.
+
+   This is the 3 Hz cycle from the first set, and the "chutes too fast" note.
+
+Steady edging on the steep face (level 8, 9–14 s and 31–33 s, edges at 42–76°, 6–12 m/s) costs 6–16 ms per step with a split every 50–100 ms. The columns per ski swing between about 5 and about 400 from one step to the next, and the load jumps with them. That is edge chatter on a stiff platform.
+
+Render spikes: 878 ms at the level 9 start (0.99 M triangles) and 365 ms at a level 8 restart. Both are load-time stalls, likely shader compilation. Warming the renderer up before the first frame would remove them.
