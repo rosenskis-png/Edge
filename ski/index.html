@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0b1726">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Edge Ski</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1726; touch-action: none; -webkit-user-select: none; user-select: none; font-family: -apple-system, system-ui, sans-serif; }
+  canvas { display: block; }
+  #hud { position: fixed; top: env(safe-area-inset-top, 8px); left: 0; right: 0; padding: 8px 14px; color: #fff; text-shadow: 0 1px 3px #000; display: flex; justify-content: space-between; pointer-events: none; font-size: 15px; }
+  #big { font-size: 30px; font-weight: 600; }
+  #msg { position: fixed; top: 38%; width: 100%; text-align: center; color: #fff; font-size: 26px; text-shadow: 0 2px 6px #000; pointer-events: none; }
+  .btn { position: fixed; top: calc(env(safe-area-inset-top, 8px) + 52px); background: #0008; color: #fff; border: 1px solid #fff6; border-radius: 10px; padding: 8px 12px; font-size: 14px; }
+  #reset { right: 12px; } #top { right: 92px; } #help { right: 160px; }
+  .stick { position: fixed; bottom: calc(env(safe-area-inset-bottom, 0px) + 24px); width: 150px; height: 150px; border-radius: 50%; border: 2px solid #0004; background: #0001; pointer-events: none; }
+  .knob { position: absolute; left: 50px; top: 50px; width: 50px; height: 50px; border-radius: 50%; background: #0003; border: 2px solid #fffa; }
+  .lab { position: absolute; width: 100%; text-align: center; top: -22px; color: #345; font-size: 12px; }
+  #sl { left: 24px; } #sr { right: 24px; }
+  #helpbox { position: fixed; left: 10%; right: 10%; top: 18%; background: #000c; color: #fff; padding: 16px; border-radius: 12px; font-size: 14px; line-height: 1.4; display: none; }
+</style>
+</head>
+<body>
+<div id="hud"><div><div id="big">0 km/h</div><div id="sub"></div></div><div id="right" style="text-align:right"></div></div>
+<div id="msg">Loading…</div>
+<button class="btn" id="help">?</button><button class="btn" id="top">Top</button><button class="btn" id="reset">Reset</button>
+<div class="stick" id="sl"><div class="lab">edge · fore/aft</div><div class="knob"></div></div>
+<div class="stick" id="sr"><div class="lab">pivot · pressure</div><div class="knob"></div></div>
+<div id="helpbox"><b>Edge Ski</b>: real ski–snow physics, two skis under one platform.<br><br>
+<b>Left thumb</b>: left/right tips the skis onto their edges (carve), up/down moves your weight toward the tips/tails.<br>
+<b>Right thumb</b>: left/right is a pivot (rotary) effort to skid the skis round; up extends the legs, down crouches. Crouch then extend quickly to pop.<br><br>
+Edges carve: the ski's sidecut and the snow make the turn. Too much edge too fast and you go down. Speed % is game time against real time (the physics runs as fast as the phone allows).<br>
+Keys: arrows (left thumb), A/D W/S (right thumb), R reset.<br><br><i>tap to close</i></div>
+<script type="module">
+import * as THREE from './three.module.min.js';
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+const HEADER = 24;
+const $ = id => document.getElementById(id);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9cc4e8);
+scene.fog = new THREE.Fog(0x9cc4e8, 60, 420);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 1500);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(200, 400, 150); scene.add(sun);
+function resize() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+// World (x, y, z up) to three (x, z, −y).
+const V = (x, y, z) => new THREE.Vector3(x, z, -y);
+
+function buildWorld(surface, dims, sc) {
+  const [nx, ny, sp] = dims;
+  const g = new THREE.BufferGeometry();
+  const pos = new Float32Array(nx * ny * 3), col = new Float32Array(nx * ny * 3);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i, z = surface[k];
+    pos[3 * k] = i * sp; pos[3 * k + 1] = z; pos[3 * k + 2] = -j * sp;
+    const s = 0.93 + 0.05 * Math.sin(i * 0.7) * Math.cos(j * 0.9);
+    col[3 * k] = s; col[3 * k + 1] = s; col[3 * k + 2] = s + 0.04;
+  }
+  const idx = new Uint32Array((nx - 1) * (ny - 1) * 6); let n = 0;
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+    idx.set([a, b, c, b, d, c], n); n += 6;
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const uv = new Float32Array(nx * ny * 2);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { uv[2 * (j * nx + i)] = i * sp / 4; uv[2 * (j * nx + i) + 1] = j * sp / 4; }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.computeVertexNormals();
+  // A faint speckled snow texture so the slope and speed read.
+  const cv = document.createElement('canvas'); cv.width = cv.height = 256;
+  const cx = cv.getContext('2d'); cx.fillStyle = '#f4f7fb'; cx.fillRect(0, 0, 256, 256);
+  for (let k = 0; k < 2600; k++) { const v = 170 + Math.random() * 60 | 0; cx.fillStyle = `rgb(${v},${v + 6},${v + 18})`; cx.fillRect(Math.random() * 256, Math.random() * 256, 1 + Math.random() * 3, 1 + Math.random() * 2); }
+  cx.strokeStyle = 'rgba(120,140,175,0.35)'; cx.lineWidth = 2; cx.strokeRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(cv); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.anisotropy = 8; tex.colorSpace = THREE.SRGBColorSpace;
+  scene.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, map: tex })));
+  // Trees: instanced cones on trunks.
+  const nt = sc[0];
+  const cone = new THREE.ConeGeometry(1.6, 5, 7); cone.translate(0, 4, 0);
+  const trunk = new THREE.CylinderGeometry(0.25, 0.3, 1.6, 5); trunk.translate(0, 0.8, 0);
+  const mc = new THREE.InstancedMesh(cone, new THREE.MeshLambertMaterial({ color: 0x24563a }), nt);
+  const mt = new THREE.InstancedMesh(trunk, new THREE.MeshLambertMaterial({ color: 0x5a3d22 }), nt);
+  const m = new THREE.Matrix4();
+  for (let k = 0; k < nt; k++) {
+    const x = sc[1 + 3 * k], y = sc[2 + 3 * k], h = sc[3 + 3 * k];
+    const i = Math.min(nx - 1, Math.round(x / sp)), j = Math.min(ny - 1, Math.round(y / sp));
+    const s = (h || 8) / 8;
+    m.makeScale(s, s, s).setPosition(x, surface[j * nx + i] - 0.3, -y);
+    mc.setMatrixAt(k, m); mt.setMatrixAt(k, m);
+  }
+  scene.add(mc, mt);
+}
+
+// The skier: two ski ribbons from the contact's stations, a platform body,
+// legs from hips to ankles.
+const skiMat = [new THREE.MeshLambertMaterial({ color: 0xd8262e, side: THREE.DoubleSide }), new THREE.MeshLambertMaterial({ color: 0x1f4fd6, side: THREE.DoubleSide })];
+const skis = [0, 1].map(k => { const m = new THREE.Mesh(new THREE.BufferGeometry(), skiMat[k]); m.frustumCulled = false; scene.add(m); return m; });
+const body = new THREE.Group();
+const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.55, 4, 8), new THREE.MeshLambertMaterial({ color: 0xf0a020 }));
+torso.position.set(0, 0.35, 0); body.add(torso);
+const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), new THREE.MeshLambertMaterial({ color: 0x333333 }));
+head.position.set(0, 0.85, 0); body.add(head);
+scene.add(body);
+const legMat = new THREE.MeshLambertMaterial({ color: 0x222a44 });
+const legs = [0, 1].map(() => { const m = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1, 6), legMat); scene.add(m); return m; });
+const trail = []; const trailMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: 0xb8c8dc, side: THREE.DoubleSide, transparent: true, opacity: 0.7 }));
+trailMesh.frustumCulled = false; scene.add(trailMesh);
+
+function ribbon(mesh, f, o, n) {
+  const pos = new Float32Array(n * 2 * 3), idx = [];
+  for (let i = 0; i < n; i++) {
+    const b = o + i * 11;
+    const p = [f[b], f[b + 1], f[b + 2]], y = [f[b + 3], f[b + 4], f[b + 5]], z = [f[b + 6], f[b + 7], f[b + 8]], h = Math.max(f[b + 9], 0.03);
+    for (let s = 0; s < 2; s++) {
+      const sg = s ? -1 : 1;
+      const q = V(p[0] + sg * h * y[0] + 0.012 * z[0], p[1] + sg * h * y[1] + 0.012 * z[1], p[2] + sg * h * y[2] + 0.012 * z[2]);
+      pos.set([q.x, q.y, q.z], (2 * i + s) * 3);
+    }
+    if (i < n - 1) idx.push(2 * i, 2 * i + 2, 2 * i + 1, 2 * i + 1, 2 * i + 2, 2 * i + 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+  mesh.geometry.dispose(); mesh.geometry = g;
+}
+
+function placeLeg(m, a, b) {
+  const d = b.clone().sub(a), L = d.length();
+  m.position.copy(a).add(b).multiplyScalar(0.5);
+  m.scale.set(1, L, 1);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+}
+
+const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(); let camInit = false;
+let last = null, rate = 1, msgTimer = 0;
+function draw(f) {
+  const o = HEADER;
+  // Platform pose: x, y, z, then rotation columns c0, c1, c2.
+  const P = V(f[o], f[o + 1], f[o + 2]);
+  const c0 = V(f[o + 3], f[o + 4], f[o + 5]), c1 = V(f[o + 6], f[o + 7], f[o + 8]), c2 = V(f[o + 9], f[o + 10], f[o + 11]);
+  body.position.copy(P);
+  const side = c0.clone().cross(c2);
+  body.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(c0, c2, side));
+  let q = o + 12 + 24; // after platform and two feet
+  const ank = [V(f[q], f[q + 1], f[q + 2]), V(f[q + 3], f[q + 4], f[q + 5])];
+  q += 6;
+  for (let k = 0; k < 2; k++) {
+    const n = f[q]; ribbon(skis[k], f, q + 1, n); q += 1 + n * 11;
+    const hip = P.clone().addScaledVector(c1, k ? -0.11 : 0.11);
+    placeLeg(legs[k], hip, ank[k]);
+  }
+  // Trail on the snow under the feet.
+  const mid = ank[0].clone().add(ank[1]).multiplyScalar(0.5).addScaledVector(c2, -0.12);
+  if (!trail.length || trail[trail.length - 1][0].distanceTo(mid) > 0.4) {
+    trail.push([mid, c1.clone()]); if (trail.length > 400) trail.shift();
+    const pos = new Float32Array(trail.length * 6), idx = [];
+    trail.forEach(([p, s], i) => { pos.set([p.x + s.x * 0.2, p.y + 0.02, p.z + s.z * 0.2, p.x - s.x * 0.2, p.y + 0.02, p.z - s.z * 0.2], i * 6); if (i) idx.push(2 * i - 2, 2 * i, 2 * i - 1, 2 * i - 1, 2 * i, 2 * i + 1); });
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setIndex(idx);
+    trailMesh.geometry.dispose(); trailMesh.geometry = g;
+  }
+  // Chase camera along the velocity (or heading when slow).
+  const v = V(f[20], f[21], f[22]); v.y = 0;
+  const dir = v.length() > 1.5 ? v.normalize() : c0.clone().setY(0).normalize();
+  const want = P.clone().addScaledVector(dir, -6.5).add(new THREE.Vector3(0, 2.6, 0));
+  if (!camInit) { camPos.copy(want); camLook.copy(P); camInit = true; }
+  camPos.lerp(want, 0.08); camLook.lerp(P.clone().addScaledVector(dir, 3), 0.15);
+  camera.position.copy(camPos); camera.lookAt(camLook);
+  // HUD.
+  $('big').textContent = (f[2] * 3.6).toFixed(0) + ' km/h';
+  const pct = Math.min(100, rate * 100);
+  $('sub').textContent = 'speed ' + pct.toFixed(0) + '% real time';
+  const deg = x => (x * 180 / Math.PI).toFixed(0) + '°';
+  $('right').innerHTML = 'edges ' + deg(f[12]) + ' / ' + deg(f[13]) + '<br>lean ' + deg(f[9]) + (f[3] === 4 ? '<br><span style="color:#ffb">off balance</span>' : '');
+  const fallen = f[3];
+  if (fallen === 1 || fallen === 3 || fallen === 5) setMsg(fallen === 3 ? 'Tree!' : fallen === 5 ? 'Out of bounds' : 'Down!', 1500);
+}
+function setMsg(t, ms) { $('msg').textContent = t; clearTimeout(msgTimer); if (ms) msgTimer = setTimeout(() => $('msg').textContent = '', ms); }
+
+const worker = new Worker('worker.js');
+worker.onmessage = ev => {
+  const m = ev.data;
+  if (m.type === 'world') { buildWorld(m.surface, m.dims, m.scene); setMsg('', 0); }
+  else if (m.type === 'frame') { last = m.f; rate = m.rate; if (m.failed) setMsg('Wipeout (solver)', 1500); }
+  else if (m.type === 'respawn') { trail.length = 0; camInit = false; }
+};
+worker.postMessage({ type: 'init' });
+
+// Controls: two virtual sticks (anywhere on each half of the screen), and
+// keys on a desktop.
+const sticks = { l: { id: null, x: 0, y: 0, ox: 0, oy: 0 }, r: { id: null, x: 0, y: 0, ox: 0, oy: 0 } };
+const R = 70;
+function knob(name) { const s = sticks[name], el = $(name === 'l' ? 'sl' : 'sr').firstElementChild.nextElementSibling; el.style.left = (50 + s.x * 50) + 'px'; el.style.top = (50 + s.y * 50) + 'px'; }
+addEventListener('touchstart', e => {
+  for (const t of e.changedTouches) {
+    if (t.target.tagName === 'BUTTON' || t.target.id === 'helpbox') continue;
+    const name = t.clientX < innerWidth / 2 ? 'l' : 'r', s = sticks[name];
+    if (s.id === null) { s.id = t.identifier; s.ox = t.clientX; s.oy = t.clientY; }
+  }
+  if (e.target.tagName !== 'BUTTON') e.preventDefault();
+}, { passive: false });
+addEventListener('touchmove', e => {
+  for (const t of e.changedTouches) for (const name of ['l', 'r']) {
+    const s = sticks[name];
+    if (s.id === t.identifier) { s.x = Math.max(-1, Math.min(1, (t.clientX - s.ox) / R)); s.y = Math.max(-1, Math.min(1, (t.clientY - s.oy) / R)); knob(name); }
+  }
+  e.preventDefault();
+}, { passive: false });
+const end = e => { for (const t of e.changedTouches) for (const name of ['l', 'r']) { const s = sticks[name]; if (s.id === t.identifier) { s.id = null; s.x = 0; s.y = 0; knob(name); } } };
+addEventListener('touchend', end); addEventListener('touchcancel', end);
+const keys = {};
+addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; if (e.key.toLowerCase() === 'r') worker.postMessage({ type: 'reset' }); });
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+$('reset').onclick = () => worker.postMessage({ type: 'reset' });
+$('top').onclick = () => worker.postMessage({ type: 'reset', top: true });
+$('help').onclick = () => { $('helpbox').style.display = 'block'; };
+$('helpbox').onclick = () => { $('helpbox').style.display = 'none'; };
+document.addEventListener('visibilitychange', () => worker.postMessage({ type: 'pause', on: document.hidden }));
+
+let sent = '';
+function input() {
+  const k = (a, b) => (keys[a] ? 1 : 0) - (keys[b] ? 1 : 0);
+  // Edge: + is the left edges (stick left). Fore: stick up. Skid: + left.
+  const edge = Math.max(-1, Math.min(1, -sticks.l.x + k('arrowleft', 'arrowright')));
+  const fore = Math.max(-1, Math.min(1, -sticks.l.y + k('arrowup', 'arrowdown')));
+  const skid = Math.max(-1, Math.min(1, -sticks.r.x + k('a', 'd')));
+  const press = Math.max(-1, Math.min(1, -sticks.r.y + k('w', 's')));
+  const c = [edge, skid, press, fore], key = c.map(x => x.toFixed(2)).join();
+  if (key !== sent) { sent = key; worker.postMessage({ type: 'input', c }); }
+}
+function loop() { input(); if (last) draw(last); renderer.render(scene, camera); requestAnimationFrame(loop); }
+loop();
+setTimeout(() => { if (!localStorage.edgeSkiHelp) { $('helpbox').style.display = 'block'; localStorage.edgeSkiHelp = 1; } }, 800);
+</script>
+</body>
+</html>
