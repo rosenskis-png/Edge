@@ -68,7 +68,7 @@ pub struct DriverParams {
 
 impl Default for DriverParams {
     fn default() -> Self {
-        Self { max_edge: 60f64.to_radians(), tau_bal: 0.15, max_rotary: 60.0, max_fore: 0.10, l_mid: 0.80, l_range: 0.10, k_centre: 3000.0, edge_rate: 3.0, tau_trim: std::env::var("TRIM").map_or(1e9, |v| v.parse().unwrap()), max_shift: 0.15, k_steer: std::env::var("KSTEER").map_or(1.5, |v| v.parse().unwrap()), tau_steer: 0.2 }
+        Self { max_edge: 60f64.to_radians(), tau_bal: 0.15, max_rotary: 60.0, max_fore: 0.10, l_mid: 0.80, l_range: 0.10, k_centre: 3000.0, edge_rate: 3.0, tau_trim: std::env::var("TRIM").map_or(1e9, |v| v.parse().unwrap()), max_shift: 0.15, k_steer: std::env::var("KSTEER").map_or(0.0, |v| v.parse().unwrap()), tau_steer: 0.2 }
     }
 }
 

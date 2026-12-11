@@ -146,6 +146,13 @@ fn envf(k: &str, d: f64) -> f64 {
 
 impl Session {
     pub fn new(area: Arc<Area>, snow_k: u32, ski: &str, fid: Fidelity) -> Self {
+        let (sx, sy, _) = area.start;
+        let a0 = envf("START_ANGLE", 50.0).to_radians();
+        Self::new_at(area, snow_k, ski, fid, (sx, sy), a0)
+    }
+
+    /// A run started at `(sx, sy)`, `a0` (rad) off the fall line (+ left).
+    pub fn new_at(area: Arc<Area>, snow_k: u32, ski: &str, fid: Fidelity, start: (f64, f64), a0: f64) -> Self {
         let mut world = World::new(fid.h);
         world.newton.tol_velocity = COLUMN_NEWTON_TOL;
         world.newton.tol_residual = COLUMN_NEWTON_TOL;
@@ -153,8 +160,11 @@ impl Session {
         // The flight build's speed settings (opt-in in the core): a looser
         // tolerance, an iteration budget, a looser line search, wider frozen
         // column lists.
-        world.newton.tol_velocity = envf("TOL", COLUMN_NEWTON_TOL);
-        world.newton.tol_residual = envf("TOL", COLUMN_NEWTON_TOL);
+        // The flight build's tolerance (1e-3 m/s): 1.9 Newton iterations a
+        // step against 5.6 at the column benches' 1e-7.
+        let _ = COLUMN_NEWTON_TOL;
+        world.newton.tol_velocity = envf("TOL", 1e-3);
+        world.newton.tol_residual = envf("TOL", 1e-3);
         world.newton.accept_after = envf("ACCEPT", 0.0) as usize;
         world.newton.accept_tol = envf("ACCEPT_TOL", 0.05);
         world.newton.line_c2 = envf("C2", 0.25);
@@ -166,14 +176,14 @@ impl Session {
             world.jump_report = Some(Vec::new());
         }
         let terrain = if std::env::var("PLANE").is_ok() {
-            let (sx, sy, _) = area.start;
+            let (sx, sy) = start;
             let (gx, _) = area.field.gradient(sx, sy);
             Terrain::slope(Vec3::new(sx, sy, area.field.height(sx, sy)), det::atan(gx), vec![])
         } else {
             Terrain::field(Vec3::ZERO, Arc::new(area.field.clone()))
         };
         let plane = terrain.clone();
-        let (sx, sy, _) = area.start;
+        let (sx, sy) = start;
         // The skis' frame: along the fall line at the start, on the snow.
         let (gx, gy) = area.field.gradient(sx, sy);
         let down = Vec3::new(-gx, -gy, 0.0);
@@ -182,7 +192,6 @@ impl Session {
         let n = n * (1.0 / n.norm());
         // Start 50° off the fall line: moving, but slowly.
         let across = n.cross(down);
-        let a0 = std::env::var("START_ANGLE").map_or(50.0_f64, |v| v.parse().unwrap_or(50.0)).to_radians();
         let fwd = down * det::cos(a0) + across * det::sin(a0);
         let fwd = (fwd - n * fwd.dot(n)) * (1.0 / fwd.norm());
         let rot = Mat3::from_cols(fwd, n.cross(fwd), n);
@@ -299,7 +308,7 @@ impl Session {
             world.add_system(Box::new(Width { a, b, pa, pb, w0, k: 4.0e4, c: 1.5e3 }))
         };
         let stance = world.add_system(Box::new(Legs { legs }));
-        let hold = world.add_system(Box::new(Hold { body, up: Vec3::Z, roll_axis: Vec3::new(fwd.x, fwd.y, 0.0) * (1.0 / (fwd.x * fwd.x + fwd.y * fwd.y).sqrt()), pitch_axis: Vec3::Z.cross(Vec3::new(fwd.x, fwd.y, 0.0)) * (1.0 / (fwd.x * fwd.x + fwd.y * fwd.y).sqrt()), k: envf("HOLDK", 1500.0), c: envf("HOLDC", 500.0), cap_roll: envf("HOLDCAP", 100.0), cap_pitch: envf("HOLDCAP", 100.0) }));
+        let hold = world.add_system(Box::new(Hold { body, up: Vec3::Z, roll_axis: Vec3::new(fwd.x, fwd.y, 0.0) * (1.0 / (fwd.x * fwd.x + fwd.y * fwd.y).sqrt()), pitch_axis: Vec3::Z.cross(Vec3::new(fwd.x, fwd.y, 0.0)) * (1.0 / (fwd.x * fwd.x + fwd.y * fwd.y).sqrt()), k: envf("HOLDK", 1500.0), c: envf("HOLDC", 500.0), cap_roll: envf("HOLDCAP", 250.0), cap_pitch: envf("HOLDCAP", 250.0) }));
         let rotary = world.add_system(Box::new(Rotary { platform: body, torso, effort: 0.0, k: 20.0, c: 10.0 }));
         let drag = world.add_system(Box::new(Drag { body, cda: 0.5 }));
         let r_sc = skis[0].profile.sidecut_radius();
@@ -437,7 +446,8 @@ impl Session {
         }
         // The hold stands in for the body's balance: held at its cap for
         // 0.3 s or more, the skier would have fallen.
-        let sat = self.log.hold_raw[0].abs() > 100.0 || self.log.hold_raw[1].abs() > 100.0;
+        let cap = self.world.system::<Hold>(self.hold).cap_roll;
+        let sat = self.log.hold_raw[0].abs() > cap || self.log.hold_raw[1].abs() > cap;
         self.sat_t = if sat { self.sat_t + s.h } else { 0.0 };
         if self.sat_t >= 0.3 && self.world.t > 2.0 {
             self.fallen = Some("off balance");

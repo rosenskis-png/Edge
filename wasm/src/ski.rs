@@ -13,6 +13,7 @@ thread_local! {
     static A: RefCell<Option<Arc<Area>>> = const { RefCell::new(None) };
     static BUF: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
     static BUF32: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    static CFG: RefCell<Option<(u32, u32, Fidelity)>> = const { RefCell::new(None) };
 }
 
 /// Floats in the frame's header.
@@ -48,7 +49,19 @@ pub extern "C" fn edge_ski_len() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn edge_ski_new(seed: u32, snow: u32, ski: u32, cell_mm: f64, ring_mm: f64, elem: f64, h_ms: f64) {
     let a = area(seed);
-    let s = Session::new(a, snow, if ski == 0 { "gs" } else { "ca" }, Fidelity { cell: cell_mm * 1e-3, ring: ring_mm * 1e-3, element: elem, h: h_ms * 1e-3 });
+    let fid = Fidelity { cell: cell_mm * 1e-3, ring: ring_mm * 1e-3, element: elem, h: h_ms * 1e-3 };
+    let s = Session::new_at(a.clone(), snow, if ski == 0 { "gs" } else { "ca" }, fid, (a.start.0, a.start.1), 30f64.to_radians());
+    CFG.with(|c| *c.borrow_mut() = Some((snow, ski, fid)));
+    S.with(|x| *x.borrow_mut() = Some(s));
+}
+
+/// A new run of the last `edge_ski_new`'s settings at (x, y), `angle`
+/// (deg) off the fall line: the respawn after a fall.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_ski_respawn(seed: u32, x: f64, y: f64, angle: f64) {
+    let a = area(seed);
+    let Some((snow, ski, fid)) = CFG.with(|c| *c.borrow()) else { return };
+    let s = Session::new_at(a, snow, if ski == 0 { "gs" } else { "ca" }, fid, (x, y), angle.to_radians());
     S.with(|x| *x.borrow_mut() = Some(s));
 }
 
@@ -98,7 +111,8 @@ pub extern "C" fn edge_ski_frame() -> *const f64 {
             Some("down") => 1.0,
             Some("thrown") => 2.0,
             Some("tree") => 3.0,
-            Some(_) => 4.0,
+            Some("off balance") => 4.0,
+            Some(_) => 5.0,
         };
         let mut f = vec![
             w.t, w.h(), s.speed(), fallen, s.failed as u8 as f64, s.last.iters as f64, s.last.solves as f64, s.last.columns[0] as f64, s.last.columns[1] as f64,
