@@ -4,6 +4,8 @@
 
 **Standing (2026-12-10):** built in another session as an iPhone browser game (WASM), on `claude/bold-faraday-88cxv9` and `claude/functional-game`. Reaching real time there took departures this record rules out (an upright and heading torque on the trunk, coarse cells and steps, Newton accepted early); that branch's `docs/functional-branch.md` lists them. Its snow and ski lessons (curved terrain, airtime, the sweep) are on main in [0014](0014-curved-terrain-and-airtime.md). The skier, rider and client stay on that branch.
 
+**Standing (2026-12-11):** the playable build is now planned in [0018](0018-ski-first-game.md): skis first, offline on an iPhone.
+
 ## Why now
 The physics core has been built and checked on a rig: a carriage that holds the edge angle and drives the speed, with no skier. That rig can no longer find what matters next. Every result is steady state, and the game is all transients: edge changes, linked turns, unweighting, landings, and snow that changes under a live skier. Nobody, including the person building it, has yet watched this physics ski and judged whether it looks and feels like skiing.
 

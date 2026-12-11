@@ -20,4 +20,5 @@ One file per decision: context, the choice, the evidence, what stays open. Recor
 | [0014](0014-curved-terrain-and-airtime.md) | Curved terrain and airtime: height field, wet points from the curvature bound, the sweep over start and end, Newton trust region | in force |
 | [0015](0015-replay-viewer.md) | Watching the physics: a recorder, free-running scenarios and a 3D replay viewer | built; first-watch findings recorded |
 | [0016](0016-behaviour-catalogue.md) | The behaviour catalogue as checks: free scenarios read against the user-supplied catalogue | built; 27 pass, 4 fail (ice skids, soft pistes) |
-| [0017](0017-skier-legs-and-balance.md) | The skier: a body on legs (internal forces only, game-tuned brain), then balance | stage 1 (legs) built; stage 2 (balance) next |
+| [0017](0017-skier-legs-and-balance.md) | The skier: a body on legs (internal forces only, game-tuned brain), then balance | stage 1 (legs) built; stage 2 parked; the skier moves to another thread |
+| [0018](0018-ski-first-game.md) | Ski-first game for the phone: directed skis on a centroidal driver, a lift-served mountain, offline on an iPhone at real time | planned, for a new thread |

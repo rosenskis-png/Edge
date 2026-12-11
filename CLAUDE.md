@@ -1,6 +1,6 @@
 # Edge: notes for Claude sessions
 
-Edge is a ski game built on real ski–snow physics. Read `docs/HANDOFF.md` first: the current state, open items and the next step (decision 0013, the playable prototype). `README.md` holds the vision and the principles every change is judged against.
+Edge is a ski game built on real ski–snow physics. Read `docs/HANDOFF.md` first: the current state, open items and the next step. The game is planned in decision 0018 (ski-first, offline on a phone); it changes some README principles for the skier side, at the user's request. `README.md` holds the vision and the principles every change is judged against.
 
 ## Build and check
 - `cargo build --release` and `cargo test --release --workspace`. A full release build takes ~1–2 min on 4 cores.
