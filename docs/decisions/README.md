@@ -21,4 +21,4 @@ One file per decision: context, the choice, the evidence, what stays open. Recor
 | [0015](0015-replay-viewer.md) | Watching the physics: a recorder, free-running scenarios and a 3D replay viewer | built; first-watch findings recorded |
 | [0016](0016-behaviour-catalogue.md) | The behaviour catalogue as checks: free scenarios read against the user-supplied catalogue | built; 27 pass, 4 fail (ice skids, soft pistes) |
 | [0017](0017-skier-legs-and-balance.md) | The skier: a body on legs (internal forces only, game-tuned brain), then balance | stage 1 (legs) built; stage 2 parked; the skier moves to another thread |
-| [0018](0018-ski-first-game.md) | Ski-first game for the phone: directed skis on a centroidal driver, a lift-served mountain, offline on an iPhone at real time | planned, for a new thread |
+| [0018](0018-ski-first-game.md) | Ski-first game for the phone (a tangent on its own branch): the six forces at the binding, effort-driven skis with goal-pressure legs, a lift-served mountain of soft snow, offline on an iPhone | planned, for a new thread |
