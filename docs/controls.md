@@ -86,7 +86,9 @@ The flight build (branch `claude/flight-game`, 2026-12-10 and 11, not merged; it
      - tolerance 1e-3 (1e-5 here);
      - column lists frozen within 0.3 mm.
    - It then concluded that firm snow gives no shear across the base, so angulation "can't be expressed", and rebuilt the rider around edge = lean.
-   - The carving benches here hold a resultant well inside the base normal (0007, 0008: F = −0.6·tan θ·m·g). That conclusion is likely an artefact of the cell. It has not been checked (HANDOFF Open 2).
+   - Measured since (0018, "The angulation hold, measured"): the column contact holds 20–45° of angulation at 0.25–6 mm cells on firm snow.
+     - At 6 mm the hold is there on average, but the load swings (cv 0.15) and the most extreme case lets go.
+     - What the flight branch saw was chatter from its cells, not missing shear.
    - *Rule:* the snow runs at a converged cell. Cost is found elsewhere.
 8. **Gains were tuned on a wrong structure.**
    - Three rider rewrites and their gains (`lead`, `lat_gain`, the assist's stiffness) traded hops against turning. The version kept held by turning timidly.

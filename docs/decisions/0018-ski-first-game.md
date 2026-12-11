@@ -251,6 +251,10 @@ The recorded binding loads and the centre of mass's path become the body's targe
    - The flight build's deep snow resolved at 24 mm as it did at 6 mm: depth within 0.4 cm, speed within 0.4 m/s.
    - So test raising the clamp for snows that sink centimetres, for example to a fixed number of cells over the sinkage under a ski's weight.
    - **A rough estimate.** The flight build's iPhone logs show 1–4 ms of wall time per 4 ms step. That was at 6 mm cells with 5–400 columns per ski on piste, and Newton accepted early. Soft snow at 10–20 mm cells has a similar column count. Converged Newton costs perhaps 1.5–2× more. So expect roughly 0.5–2× real time on one thread, and less with two. The stage-0 probe replaces this guess.
+   - **Measured on the cornering bench** (one GS ski, one thread, h = 2 ms, 2026-12-11; "The angulation hold, measured"):
+     - **The cell is not the cost.** A step costs 3.0–3.3 ms whatever the cell, from 120 to 8,000 columns in contact. At 26,000 columns it costs 7.4 ms.
+     - **The rings along the ski are the floor.** At 10 mm cells, ring spacing 10 → 40 mm (233 → 100 rings) cuts a step from 2.7 to 1.4 ms, and leaves the carve unchanged (R_path 21.3 → 21.5 m on R_e 20.3 m).
+     - Ring spacing therefore joins the convergence gate.
 2. **One snow per area.** Only one area is loaded at a time, so HANDOFF Open 3 (one snow per world) doesn't bind. Each lift's area has its own snowpack and cell.
 3. **The step size, by snow.** `step_limit` gives soft snows 2 ms, capped by `STEP_MAX`. Test longer steps on soft snows under the gate. The flight build found 4 ms no costlier on average and 6–8 ms worse, but it ran loose Newton, so re-measure.
 4. **Two threads,** a ski on each, through the core's pool (`EDGE_THREADS`).
@@ -271,11 +275,11 @@ The recorded binding loads and the centre of mass's path become the body's targe
 - freeze margins wider than the golden tests allow;
 - any fall decided by cost.
 
-**The convergence gate.** For each snow and candidate setting, the quantities the player feels must stay within 5% of the reference, which is the cell and step halved twice:
+**The convergence gate.** For each snow and candidate setting, the quantities the player feels must stay within 5% of the reference, which is the cell, the step and the ring spacing halved twice:
 - the carve radius at 25° and 45°, in Howe's band;
 - the skid deceleration from 15 m/s;
 - the hockey stop's time;
-- the angulation hold, with the resultant 15° inside the base normal;
+- the angulation hold and the grip cap: the most sideways force per unit of load with R_path ≤ 1.1·R_e, at 45° and 60° ("The angulation hold, measured");
 - the landing's peak load and the air time on the kicker.
 
 Record each setting in `docs/constants.md`.
@@ -441,10 +445,88 @@ It is learning work, on its own branch. Each item goes in the departure ledger u
 1. **A soft snow that sinks 1–5 cm** (S7), and its cell and step convergence. This is the cost plan.
 2. **Columns along the surface normal** (HANDOFF Open 4), or accept the error knowingly: ×1.2 on a 15° slope for a 30° edge on a traverse, ×1.45 on 20° for 45°.
 3. **The binding table** from main's benches (step one).
-4. **The angulation hold** at the chosen cell (HANDOFF Open 2).
+4. **The angulation hold** (HANDOFF Open 2): it holds (measured below). Repeat it with the grip cap at the chosen cell, ring spacing and step.
 5. **Free-yaw stability** of carving skis (Open 1).
 6. **High-speed carving.** Above √(g·R_sc) racers carve wider than Howe's radius. Check that the ski does too, with the body balanced.
 7. **Powder** (Open 6), only if the soft snow needs it. Landings without velocity cuts (Open 8).
+
+## The angulation hold, measured (2026-12-11)
+HANDOFF Open 2 asked whether the column contact holds a snow resultant inside the ski's base normal, that is, an edge greater than the lean, at play cells. The flight branch had concluded it cannot.
+
+**The bench.** `cornering gs` with `DRIVE=path DEMAND=k`:
+- one GS ski on a carriage, 462 N on the snow;
+- 12 m/s, yaw free, edge held, h = 2 ms, 1.5 s.
+
+**The readings.**
+- β is the resultant's angle from the vertical: the snow's side force over its vertical force, averaged over the second half.
+- The angulation is θ − β.
+- A hold means R_path within 10% of R_e.
+- Load cv and the slip spread over the second half measure chatter.
+
+**Angulation holds at every cell tried but one** (20 mm at 60°, sinkage 14–18 mm).
+- The edge is a 90° wedge. The base wall and the inside side face together support any resultant between their two normals, from θ down to −(90° − θ).
+- A resultant inside the base normal loads the side face, and the edge digs in.
+
+The largest angulation tried at each setting:
+
+| Snow (sinkage) | Cell | Angulation, 45° / 60° edge | R_path/R_e | Load cv | Slip spread |
+|---|---|---|---|---|---|
+| Stuben, H_V 0.67 (1.2–1.4 mm) | 0.25 mm | 34° / 45° | 0.99 / 1.00 | 0.01 / 0.00 | 0.01° / 0.00° |
+| | 2 mm | 33° / 42° | 0.99 / 1.01 | 0.10 / 0.07 | 0.07° / 0.13° |
+| | 4 mm | 34° / 37° | 1.00 / 1.01 | 0.07 / 0.06 | 0.28° / 0.20° |
+| | 6 mm | 43° / 60° | 0.95 / let go after 1.2 s | 0.17 / 0.16 | 0.37° / 0.53° |
+| soft, H_V 0.003 (11–18 mm) | 2 mm | 54° / 50° | 1.06 / 1.00 | 0.00 / 0.01 | 0.01° / 0.02° |
+| | 10 mm | 43° / 40° | 1.00 / 1.02 | 0.02 / 0.06 | 0.12° / 0.29° |
+| | 20 mm | 36° / — | 1.02 / runs straight | 0.09 / 0.18–0.29 | 0.31° / 0.6–0.7° |
+| soft, H_V 0.001 (17–25 mm) | 10 mm | 49° / 34° | 1.08 / 1.09 | 0.02 / 0.03 | 0.07° / 0.11° |
+| | 20 mm | 39° / 21° | 1.09 / 1.26 | 0.05 / 0.06 | 0.36° / 0.88° |
+
+- **Low edges.** At 15° and 25° with a near-vertical resultant (12–27° of angulation):
+  - Stuben at 2 mm runs on the edge line.
+  - Soft snow at 10 mm runs 6–9% tighter than the edge line, with a slip of +0.3°.
+- **Static holds.** V = 0 at 45°, with the resultant 17–31° from the vertical. Every cell settles, with no creep:
+  - 0.7–3.2 mm on Stuben at 0.25–6 mm cells;
+  - 2.9–5 mm on soft snow at 10 mm;
+  - 1.2–11 mm at 20 mm cells.
+- **Not run:** a dynamic edge change. The bench holds a fixed edge.
+
+**The flight branch's conclusion came from its cells, not the snow.**
+- At its 6 mm cells on firm snow, the hold is there on average, with 43° of angulation at 45°.
+- The load, though, swings with a cv of 0.15, and the slip by 0.4°. The extreme case (a 60° edge with a vertical resultant) lets go.
+- A rider tuned against that load chatters, as the flight branch's notes say.
+
+**The limit is on the other side: the grip cap.** A resultant on the base normal does not hold.
+- Static, at 45° on Stuben:
+  - 0.8·tan θ (6° inside the normal) settles after 5.5 mm;
+  - 0.9 (3° inside) creeps 98 mm in 1 s;
+  - 1.0 slides away.
+- Moving, the ski holds:
+
+| Snow | 45° edge | 60° edge |
+|---|---|---|
+| Stuben, 0.25 mm | β 29° at 1.08 (angulation ≥ 15°); 33° runs 1.2× wide | β 37° at 1.13 (≥ 23°); 41° runs 1.35–2× wide |
+| soft H_V 0.003, 10 mm | β 19° at 1.05; 30° runs 1.18× wide | β 33° at 1.15 (2 mm cell); 39° runs 1.26× wide |
+| hard H_V 10, 0.25 mm | β 25° already 1.15× wide | β 26° at 1.4× wide, with load cv 0.5 |
+
+- **This is the snow's sideways limit, not a yaw spin-out.** With yaw locked to v/R_e, the ski skids out sideways instead, with slip of −17° to −50°.
+- **The step changes nothing.** At h = 2, 1 and 0.5 ms the 45° Stuben reading moves by under 1°, and R_path stays at 31.3–31.7 m. Soft snow at 10 mm gives the same readings at all three steps.
+- **The mechanism is 0010's "Why a cap".**
+  - A wedge pushed straight into the columns gets no net sideways force.
+  - A sideways force needs the side face to unload.
+  - In a carve, that takes the ski drifting out of its own groove.
+- **These caps are lower than 0010's table.** That table gives 0.79 at 45° on Stuben from FREE runs; this bench gives about 0.56. The benches differ: here the drive carries part of the turn. The two have not been reconciled.
+- Real racers carry more sideways force with less angulation (0010; HANDOFF Open 5).
+
+**What it means for the tangent.**
+- **Angulation is a requirement, not a style.** In this snow the resultant must sit at least about 15° inside the base normal at 45°, and at least 23–27° inside at 60°. Otherwise the ski washes out.
+  - The balance law ("The model") must keep the edge that far above the lean. Its ±35° limit allows it.
+  - The outside ski carries about 0.35–0.75 g sideways per g of load: more at higher edges, and less in soft snow at 45°.
+  - The carved radius is therefore at least about v²/(0.75·g): 20 m at 12 m/s, 54 m at 20 m/s. Tighter turns skid.
+  - That is the model, not a tuning choice. Whether real soft snow carries more is Open 5.
+- **The cell in soft snow should be at most about 0.7× the sinkage.**
+  - 10 mm cells are clean from 11 mm of sinkage.
+  - 20 mm cells lose the 60° carve at 14–18 mm of sinkage, and are noisy at 17–25 mm.
+  - Firm snow holds on average up to 4× its sinkage, but chatters beyond about 1.5×.
 
 ## Reuse from the flight branch
 **Never merge `claude/flight-game`.** Copy specific files only after reading them.
