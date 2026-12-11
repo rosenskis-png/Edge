@@ -1,0 +1,13 @@
+[package]
+name = "edge-ski"
+description = "The ski-first game (decision 0018): a point mass on two collinear legs, skiing a generated area."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+edge-core.workspace = true
+edge-bench = { path = "../bench" }
+
+[lints]
+workspace = true

@@ -7,6 +7,8 @@
 
 pub use edge_bench::golden::identity_run;
 
+pub mod probe;
+pub mod ski;
 pub mod viewer;
 
 /// The Milestone 1 rig ([`identity_run`]): its digest. The same function

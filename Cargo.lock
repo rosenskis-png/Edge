@@ -17,11 +17,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-ski"
+version = "0.1.0"
+dependencies = [
+ "edge-bench",
+ "edge-core",
+]
+
+[[package]]
 name = "edge-wasm"
 version = "0.1.0"
 dependencies = [
  "edge-bench",
  "edge-core",
+ "edge-ski",
 ]
 
 [[package]]

@@ -1,0 +1,56 @@
+//! Headless run of the ski-first session (0018). `T` seconds (default 12);
+//! `SCRIPT`: "turns" (default: linked turns from 2 s, edge ±`EDGE`, period
+//! `PER` s), "straight", "skid" (a hockey stop at 6 s); `SNOW`, `CELL` (mm),
+//! `RING` (mm), `ELEM` (m), `H` (ms). Prints a line every 0.5 s.
+use std::sync::Arc;
+use std::time::Instant;
+
+use edge_ski::session::{Fidelity, Session};
+use edge_ski::terrain::meadow;
+
+fn env(k: &str, d: f64) -> f64 {
+    std::env::var(k).map_or(d, |v| v.parse().unwrap())
+}
+
+fn main() {
+    let area = Arc::new(meadow(env("SEED", 1.0) as u64));
+    let fid = Fidelity { cell: env("CELL", 10.0) * 1e-3, ring: env("RING", 40.0) * 1e-3, element: env("ELEM", 0.3), h: env("H", 2.0) * 1e-3 };
+    let mut s = Session::new(area, env("SNOW", 0.0) as u32, "ca", fid);
+    let script = std::env::var("SCRIPT").unwrap_or("turns".into());
+    let (t_end, edge, per) = (env("T", 12.0), env("EDGE", 0.5), env("PER", 3.0));
+    let wall = Instant::now();
+    let mut next = 0.0;
+    let mut its = 0u64;
+    let mut n = 0u64;
+    while s.world.t < t_end {
+        let t = s.world.t;
+        s.input.edge = 0.0;
+        s.input.skid = 0.0;
+        match script.as_str() {
+            "turns" if t > 2.0 => s.input.edge = if ((t - 2.0) / per) as i64 % 2 == 0 { edge } else { -edge },
+            "skid" if t > 6.0 => { s.input.skid = 1.0; s.input.edge = if t > 6.4 { -0.6 } else { 0.0 } }
+            _ => {}
+        }
+        if !s.step() {
+            println!("step failed at t {:.3}", s.world.t);
+            break;
+        }
+        its += s.last.iters as u64;
+        n += 1;
+        if s.world.t >= next {
+            next += env("DT", 0.5);
+            let o = &s.brain.out;
+            let b = &s.world.bodies[s.body];
+            let hz = |p: edge_core::math::Vec3| p.z - s.area.field.height(p.x, p.y);
+            let (b0, b1) = (s.world.bodies[s.boots[0]].x, s.world.bodies[s.boots[1]].x);
+            let st = s.world.system::<edge_core::stance::Stance>(s.stance);
+            let rl: Vec<String> = st.legs.iter().map(|l| format!("{:+.1}", l.roll.to_degrees())).collect();
+            println!("   body {:+.3} boots {:+.3} {:+.3} vz {:+.2} sep {:.3} roll_t {}", hz(b.x), hz(b0), hz(b1), b.v.z, (b0 - b1).norm(), rl.join("/"));
+            println!("t {:5.2} v {:5.2} x {:6.1} y {:6.1} θ {:+5.1} θeq {:+5.1} φcmd {:+5.1} edge {:+5.1}/{:+5.1} ang {:+5.1} load {:4.0}/{:4.0} goal {:4.0}/{:4.0} cols {}/{} it {:.1}{}",
+                s.world.t, s.speed(), b.x.x, b.x.y, o.theta.to_degrees(), o.theta_eq.to_degrees(), o.phi_cmd.to_degrees(), o.edge[0].to_degrees(), o.edge[1].to_degrees(), o.angulation.to_degrees(), s.load(0), s.load(1), o.goal[0], o.goal[1], s.last.columns[0], s.last.columns[1], its as f64 / n as f64,
+                s.fallen.map_or(String::new(), |f| format!("  FALLEN {f}")));
+        }
+    }
+    let w = wall.elapsed().as_secs_f64();
+    println!("game {:.2} s in {:.2} s wall: {:.0} ms per game s, {:.2} iters/step", s.world.t, w, w * 1e3 / s.world.t.max(1e-9), its as f64 / n.max(1) as f64);
+}

@@ -10,6 +10,7 @@ pub mod body;
 pub mod joint;
 pub mod ski;
 pub mod skier;
+pub mod stance;
 pub mod snow;
 pub mod solver;
 pub mod system;
