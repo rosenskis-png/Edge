@@ -552,3 +552,114 @@ The user asked me to critique the approach, think about better ones, and keep bu
 - Inertia per column instead of per node.
 - Variable snow.
 - Sloped starts.
+
+**Standing (rider v2, next section):** the rider's `edge_from_snow`, `lat_gain` and `pre_extend` are removed. Edge = lean again, the lean comes from the turn asked for, and the air posture is the snow's normal below without pre-extension.
+
+## Flight rider v2: rewriting the trained skier (2026-12-11)
+
+The user's play log (level 7 face, seed 39769; level 8 GS; level 0) showed edges swinging 35°↔62° at ~3 Hz in step with the airborne flag on the face. In the GS it showed 4 Hz hops at 10–14 kN per ski, and windows up to 72× real time. The ask was to rip out and replace whatever needs it. All values below are judgement for the flight build.
+
+**Measuring.** `run` gains wobble metrics, counted from 1 s after launch:
+- hops (both skis without columns > 20 ms, then contact);
+- peak g, and the share of time above 3 g;
+- RMS rate of the mean edge angle;
+- RMS trunk roll rate about the velocity.
+
+`linked` takes `T0`, `PERIOD`, `TIP` and `ROT`. There are four scenarios, all one thread at effort 2:
+- **face:** `SEED=39769 LEVEL=7 SNOW=7 T=11 TIP=1 PERIOD=1.5 T0=5`;
+- **GS:** `LEVEL=8 V=12 T=10 TIP=1`;
+- **piste:** `LEVEL=0 SNOW=3 V=12 T=12 TIP=1`;
+- **powder:** `LEVEL=0 SNOW=7 V=12 T=8 TIP=1`.
+
+**Baseline (step-3 rider):**
+
+| Scenario | Hops/s | Peak g | Edge rate rms | Other |
+|---|---|---|---|---|
+| Face | 0 | 24.1 | 229°/s | right ski spun 180° at 6.2 s; worst window 9.4× RT |
+| GS | 1.05 | 10.3 | 115°/s | edges 54° at ~1 g |
+| Piste | 0.66 | 8.4 | 121°/s | |
+| Powder | – | – | – | stopped from 12 m/s in 3 s, the skis in an A-frame (edges ±50°), one spun 180° |
+
+On the face the skis spun with the buried terms off too (`BURIED=0`). Edges sat at 55–62° while the skier felt ~1 g with a 35–45° felt lean: the body was nowhere near balanced over its edges.
+
+**1. Hill force–velocity in the leg (core, opt-in).**
+- `LegMuscle::v_max`: with it set, each axis's force cap follows Hill's hyperbola.
+  - Concentric: (1 − u)/(1 + 4u) of the cap, u = shortening speed / v_max.
+  - Eccentric: 1.5 − 0.5/(1 − 10u). This asymptote is 1.5× (Zajac 1989), and its slope matches the concentric branch at u = 0.
+- The flight build sets v_max = 3.5 m/s on leg length only (`HILL=0` turns it off).
+- A saturated leg used to be a force source, a pogo. Now it pushes less the faster it extends.
+- Face peak: 24.1 → 4.9 g (edge rate unchanged at 225°/s). GS hops: 1.05 → 0.93/s.
+- Off (v_max 0), the arithmetic is unchanged: golden digests and the native/WASM identity are identical.
+
+**2. The rider, rewritten (`rider/src/lib.rs`).** Three cuts failed before the fourth held, and each failure is part of the result.
+
+| Cut | Law | Outcome |
+|---|---|---|
+| a | One posture law weighted by load (no air/ground switch). Body line along the felt force. Edge = lean + angulation, with angulation from turn-intent feedback. | Face edge rate 229 → 135°/s. Powder fell at 2.2 s with the edges at 92°: the lean ran away. |
+| b | Lean from the turn asked for, plus an integrating trim. Cross-under legs at 0.72 m ride height. | GS: 0.9 s of air at each transition (22 g peak). Face: a ski spin and a fall at 6.5 s. |
+| c | Feet first: boots tipped from the snow toward the wanted lean, the body following. | GS: edges at −60° with ~0 turn felt, loads chattering 0–2 kN at ~20 Hz. |
+| d (kept) | Edge = lean. Lean wanted from the turn, held within a `lead` of the lean the felt turn supports. Cross-under at 0.60 m. Absorb 0.08 m/g. | Below. |
+
+What the failures showed:
+- **(a) The felt force's direction is not a balance cue here.** The column contact pushes along the ski base's normal, so on firm snow the felt force leans exactly as far as the edges. A body line that follows it, plus a lean into the turn, integrates without bound.
+- **(b) The lean can't be driven faster than the physics lets go.** The upright assist is an external torque. Driving the lean quickly rotates the whole body about the pinned feet and throws the centre of mass up. A trim that adds lean when the turn doesn't come makes it worse.
+- **(c) An edge ahead of the body can't hold in this contact model.** The base-normal force at 60° shoves the ski out from under a trunk the assist is holding. Real skiers carry edge > lean because the edge cuts a platform square to the resultant. Here the force is along the base, so it is the same chatter as step 3's `edge_from_snow`.
+
+**The kept law (d), per step:**
+- **Contact weight** w = clamp((|F|/W − 0.15)/0.2, 0, 1), from the felt force delayed 50 ms and smoothed over 40 ms. `airborne` is w < 0.5. Every law blends by w; nothing switches.
+- **Turn asked for:** a* = tip · min(2 g, v²/8 m).
+- **Lean:** the lean a turn needs is φ = atan2(a + g·(r̂·ẑ), g·(n̂·ẑ)): sideways force over gravity's push into the snow, where r̂ is "right" in the snow's plane.
+  - The rider wants φ(a*). It holds the lean within `lead` = 15° of φ(a_felt), the lean the measured turn supports.
+  - A turn the snow does not give is not leaned into.
+  - Through a transition, the body crosses over as the old turn's force lets go.
+  - When the carve bites harder than the lean holds, φ(a_felt) rises and pulls the body in.
+- **Fore-aft:** the felt force's lean along the skis, bounded at ±0.35 rad, plus `fore_aft`. Along the skis this is not circular: it is drag over load.
+- **In the air:** the body line goes to the snow's normal below.
+- **Body line:** follows its target with τ 0.15 s, at most 3 rad/s. The upright assist holds the trunk along it.
+- **Boots:** square to the body line (edge = lean), turned by `rotary`.
+- **Snow normal:** in the trunk frame, carried a reflex forward by the delayed rotation rate, a forward model of the delay.
+- **Legs (cross-under):** they hold the centre of mass at 0.60 m above the ankles, leg = 0.60/cos(lean) − hip_below, within 0.40–0.76 m. This keeps the body level through transitions up to ~50° lean.
+  - They yield 0.08 m per g of load beyond what the present lean balances: 30 ms in, 150 ms out.
+  - `flex` moves the whole range.
+- **Removed:** the air/ground mode switch, `lat_gain`, `edge_from_snow`, pre-extension, and the old absorb reflex.
+
+**3. The GS level runs on GS skis** (`Run::ski`, like `Run::snow`).
+- A balanced carve needs tan φ = v²/(g·R_sc·cos φ), i.e. sin φ = v²/(g·R_sc).
+- Above √(g·R_sc) no lean balances a carve: at any edge angle the ski pulls harder than the lean supports, and each turn ends in a high-side kick.
+- That's ~12.5 m/s for the carver (R_sc ≈ 16 m) and ~18 m/s for the GS ski (≈ 33 m). The race runs at 20–28 m/s.
+- On the carver the GS level hopped 0.35–0.70/s whatever the rider's gains. On GS skis it hops 0/s. Real GS is raced on ~30 m skis for this reason.
+
+**Results (kept law; GS on GS skis):**
+
+| Scenario | Hops/s | Peak g | >3 g | Edge rate rms | Roll rate rms | Edges, turn rms | Mean / worst RT |
+|---|---|---|---|---|---|---|---|
+| Face | 0 | 1.0 | 0 % | 28°/s (was 229) | 28°/s | ±27–32°, 1.2 m/s²; speed runs to 35 m/s | 1.01 / 1.26 (was 1.84 / 9.4) |
+| GS | 0 (was 1.05) | 5.2 | 0.1 % | 62°/s | 62°/s | ±45–49°, 3.8 m/s² | 1.00 / 2.29 |
+| Piste | 0.38 | 16.5 | 2.0 % | 58°/s | 54°/s | ±40–46°, 3.7 m/s² | 0.89 / 2.05 |
+| Powder | 0 | 1.2 | 0 % | 27°/s | 26°/s | 0–34°; slows 12 → 2 m/s and stays up | 1.37 / 1.70 |
+
+- The piste's remaining hops are partly terrain: the same run held straight hops 0.28/s, peaking at 19.6 g at 26 m/s. The rest are carver kicks above 12.5 m/s.
+- No ski spun in any kept-law run. A moderate piste run (`V=10 TIP=0.6 PERIOD=2`) hopped 0.57/s at up to 18 m/s, with edges ±50° and a turn rms of 6.3 m/s².
+
+**Sweeps (piste and GS on the carver, unless noted):**
+
+| Change | Outcome |
+|---|---|
+| `lead` 8° | 0.1 hops/s, but edges ±20° and a turn rms of 1.4 m/s²: a rider that barely turns |
+| `lead` 25° | hops 0.46–0.66/s. Face edges ±50°, turn rms 2.0, still 33 m/s. |
+| `lead` 35° (face) | edges past 65°. The skier bogs down and both skis spin 180°. |
+| Line τ 0.08 s, 5 rad/s | ~1 hop/s |
+| Ride height 0.52 m | GS 0.12 hops/s, piste 0.47 |
+| Absorb 0 / 0.08 / 0.15 | no consistent change (GS 0.35/0.58/0.70, piste 0.38/0.38/0.28). Kept at 0.08 for landings; a jump-park check at 8 m/s did not exercise a jump. |
+
+**What this found about the physics (open, task for the powder pass):**
+1. **In deep snow the force does not follow the base.** On the face at 12 m/s with the edges at 60°, the force leans ~35° from the snow normal, and the support is ~0.5 g against gravity's 0.62 g into the slope. The lean the felt turn supports then sits ~25° under the edge, so `lead` sets the powder lean: 15° → ~±30°, 25° → ~±50°, 35° → past what the snow carries.
+   - A real tilted planing ski deflects snow sideways at about its tilt. Whether the column law plus sweep under-delivers this, or the snow should in fact do less, is the next question.
+2. **The face skims.** At 20–35 m/s the skis plane 4–6 cm deep, and the turns never cross the fall line far enough to hold speed (`lead` 35° did, at 11.7 m/s, by bogging).
+3. **Firm snow gives no shear across the base.** Real angulation (edge > lean, the edge cutting a platform square to the resultant) can't be expressed. Every attempt at it chattered.
+4. Powder at 12 m/s on level 0 now turns without falling, but the buried skis slow it to ~2 m/s within 6 s.
+
+**Still open:**
+- The physics items 1–3 above.
+- Hops from terrain rolls at 25+ m/s.
+- The upright assist is still what holds the trunk. A balance law without it (foot placement under a free trunk) is the real-game version of this rider.

@@ -19,9 +19,13 @@ fn script(name: &str, t: f64) -> Commands {
     match name {
         "carve" => c.tip = if t > 0.6 { 0.6 } else { 0.0 },
         "linked" => {
-            if t > 0.6 {
-                let k = ((t - 0.6) / 1.6).floor() as i64;
-                c.tip = if k % 2 == 0 { 0.7 } else { -0.7 };
+            let t0 = env("T0").unwrap_or(0.6);
+            if t > t0 {
+                let per = env("PERIOD").unwrap_or(1.6);
+                let k = ((t - t0) / per).floor() as i64;
+                let a = env("TIP").unwrap_or(0.7);
+                c.tip = if k % 2 == 0 { a } else { -a };
+                c.rotary = env("ROT").unwrap_or(0.0) * c.tip;
             }
         }
         "flex" => c.flex = if (t * 1.5).floor() as i64 % 2 == 0 { -1.0 } else { 1.0 },
@@ -67,6 +71,9 @@ fn main() {
         s.world.retry_log = Some(Vec::new());
     }
     let (mut win, mut worst) = ((0.0, 0.0), 0.0f64);
+    // Wobble metrics (flight build): after 1 s, hops (both skis off the
+    // snow for over 20 ms), peak and >3 g time, RMS edge and trunk roll rates.
+    let (mut hops, mut off_t, mut peak_g, mut hi_g, mut e_prev, mut e_rate2, mut roll2, mut nm, mut mt) = (0u32, 0.0f64, 0.0f64, 0.0f64, f64::NAN, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
     // GOV=1: the client's effort governor (clients/play/worker.js).
     let gov = std::env::var("GOV").is_ok();
     let (mut gw, mut gg, mut level, mut levels) = (0.0, 0.0, 2u32, [0.0f64; 3]);
@@ -133,6 +140,30 @@ fn main() {
             win = (0.0, 0.0);
         }
         tot_game += row.h;
+        if row.t > 1.0 + launch_t {
+            mt += row.h;
+            if row.columns == [0, 0] {
+                off_t += row.h;
+            } else {
+                if off_t > 0.02 {
+                    hops += 1;
+                }
+                off_t = 0.0;
+            }
+            peak_g = peak_g.max(row.g);
+            if row.g > 3.0 {
+                hi_g += row.h;
+            }
+            let e = 0.5 * (row.edge[0] + row.edge[1]);
+            if e_prev.is_finite() {
+                e_rate2 += ((e - e_prev) / row.h) * ((e - e_prev) / row.h);
+            }
+            e_prev = e;
+            let tr = &s.world.bodies[s.skier.trunk];
+            let vh = tr.v * (1.0 / tr.v.norm().max(1e-6));
+            roll2 += tr.w.dot(vh) * tr.w.dot(vh);
+            nm += 1.0;
+        }
         if row.t >= next {
             next += every;
             let st = &s.rider.state;
@@ -143,7 +174,7 @@ fn main() {
                 println!("        trunk z-ground {:.3} vz {:+.2} landings {}", tr.x.z - th, tr.v.z, s.landings);
             }
             let d = s.ski_depth();
-            println!("        depth L {:5.1} R {:5.1} cm, cols {:?}", d[0] * 100.0, d[1] * 100.0, row.columns);
+            println!("        depth L {:5.1} R {:5.1} cm, cols {:?}; rider w {:.2} lean want {:+5.1} felt {:+5.1} lean {:+5.1} turn {:+5.1}/{:+5.1}", d[0] * 100.0, d[1] * 100.0, row.columns, st.contact, st.lean_want.to_degrees(), st.lean_felt.to_degrees(), st.lean.to_degrees(), st.turn_want, st.turn_felt);
             wall = 0.0;
             if std::env::var("MEMSTAT").is_ok() {
                 let c = &s.world.snow.columns;
@@ -172,6 +203,7 @@ fn main() {
             println!("RETRY {}", m.lines().take(14).collect::<Vec<_>>().join("\n      "));
         }
     }
+    println!("WOBBLE over {mt:.1} s: hops {:.2}/s, peak g {peak_g:.1}, >3 g {:.1}%, edge rate rms {:.0} deg/s, trunk roll rate rms {:.0} deg/s", hops as f64 / mt.max(1e-9), 100.0 * hi_g / mt.max(1e-9), (e_rate2 / nm.max(1.0)).sqrt(), (roll2 / nm.max(1.0)).sqrt().to_degrees());
     println!("worst 0.25 s window RT {worst:.2}");
     if gov {
         println!("game s at effort 0-2: {levels:.1?}");

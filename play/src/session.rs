@@ -135,6 +135,9 @@ pub fn body_spec(rider: &RiderParams) -> BodySpec {
             k: [2.5e4, 2.5e4, 2.5e4, 8.0e3, 8.0e3, 1.5e3],
             c: [3.5e3, 3.5e3, 3.5e3, 9.0e2, 9.0e2, 120.0],
             cap: [1.5 * w, 1.5 * w, 4.0 * w, 400.0, 400.0, 60.0],
+            // Hill force–velocity on leg length (HILL=0: off): extension
+            // speed limit 3.5 m/s, a jump's take-off speed at no load.
+            v_max: if std::env::var("HILL").map_or(true, |v| v != "0") { [0.0, 0.0, 3.5, 0.0, 0.0, 0.0] } else { [0.0; 6] },
         },
         binding: BindingSpec { k: BINDING_K, k_heel_long: HEEL_K_LONG, kr: BINDING_KR, beta: BINDING_BETA, sole: BOOT_SOLE },
     }
@@ -345,8 +348,10 @@ impl Session {
         let fx = hv - n * n.dot(hv);
         let fx = fx * (1.0 / fx.norm());
         let rot = Mat3::from_cols(fx, n.cross(fx), n);
-        let rp = RiderParams { absorb: std::env::var("ABSORB").ok().and_then(|v| v.parse().ok()).unwrap_or(0.08), lat_gain: std::env::var("LATGAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5), edge_from_snow: std::env::var("EDGESNOW").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), pre_extend: std::env::var("PREEXT").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), ..RiderParams::default() };
-        let design = mossner_ski(cfg.ski);
+        let envf = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+        let d = RiderParams::default();
+        let rp = RiderParams { absorb: envf("ABSORB").unwrap_or(d.absorb), lead: envf("LEAD").map_or(d.lead, f64::to_radians), ride_height: envf("RIDEH").unwrap_or(d.ride_height), line_tau: envf("LINETAU").unwrap_or(d.line_tau), turn_g: envf("TURNG").unwrap_or(d.turn_g), line_rate: envf("LINERATE").unwrap_or(d.line_rate), ..d };
+        let design = mossner_ski(run.ski.unwrap_or(cfg.ski));
         let mut skis = Vec::new();
         let mut contacts = Vec::new();
         for side in [1.0, -1.0] {

@@ -99,6 +99,10 @@ pub struct Run {
     /// The snow this level is skied on (index into `session::SNOWS`), if
     /// it sets one (a race is on hard snow).
     pub snow: Option<u32>,
+    /// The skis this level is skied on (`mossner_ski`), if it sets them (a
+    /// giant slalom on GS skis: at race speed a carver's ~16 m sidecut
+    /// carves tighter than any lean balances, above √(g·R_sc) ≈ 12.5 m/s).
+    pub ski: Option<&'static str>,
 }
 
 /// The mountain for `seed` (flight build): a peak at the field's centre,
@@ -265,7 +269,7 @@ fn peak(seed: u64) -> Run {
         }
     }
     let mask = slope_mask(&field, 52.0);
-    Run { field, centre: vec![0.0; nx], half_width: vec![r_max; nx], start: START, heading: 0.0, mask, cornices: Vec::new(), trees, rollers: arcs.iter().map(|a| a.r).collect(), gates: Vec::new(), decor: Vec::new(), snow: None }
+    Run { field, centre: vec![0.0; nx], half_width: vec![r_max; nx], start: START, heading: 0.0, mask, cornices: Vec::new(), trees, rollers: arcs.iter().map(|a| a.r).collect(), gates: Vec::new(), decor: Vec::new(), snow: None, ski: None }
 }
 
 
@@ -510,7 +514,7 @@ fn themed(seed: u64, level: u32) -> Run {
     }
     let centre: Vec<f64> = (0..nx).map(|i| yc(i as f64 * SPACING) - yc0).collect();
     let mask = slope_mask(&field, 52.0);
-    Run { field, centre, half_width: vec![0.5 * wid - 40.0; nx], start: (12.0, yc(12.0)), heading: 0.0, mask, cornices: Vec::new(), trees, rollers: bands.iter().map(|b| b.0).collect(), gates: Vec::new(), decor: Vec::new(), snow: None }
+    Run { field, centre, half_width: vec![0.5 * wid - 40.0; nx], start: (12.0, yc(12.0)), heading: 0.0, mask, cornices: Vec::new(), trees, rollers: bands.iter().map(|b| b.0).collect(), gates: Vec::new(), decor: Vec::new(), snow: None, ski: None }
 }
 
 #[cfg(test)]

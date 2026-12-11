@@ -245,7 +245,7 @@ pub(crate) fn plant(f: &HeightField, m: &[u8], rng: &mut Rng, tries: usize, max_
 pub(crate) fn run(f: HeightField, m: Vec<u8>, start: (f64, f64), heading: f64, trees: Vec<[f64; 3]>, cornices: Vec<[f64; 6]>) -> Run {
     let nx = f.nx;
     let half = 0.5 * (f.ny - 1) as f64 * f.spacing;
-    Run { field: f, centre: vec![0.0; nx], half_width: vec![half; nx], start, heading, mask: m, cornices, trees, rollers: Vec::new(), gates: Vec::new(), decor: Vec::new(), snow: None }
+    Run { field: f, centre: vec![0.0; nx], half_width: vec![half; nx], start, heading, mask: m, cornices, trees, rollers: Vec::new(), gates: Vec::new(), decor: Vec::new(), snow: None, ski: None }
 }
 
 /// Rock walls at the field's sides (y), holding the skier in.

@@ -101,6 +101,7 @@ pub fn giant_slalom(seed: u64) -> Run {
     r.gates = gates;
     r.decor = decor;
     r.snow = Some(4);
+    r.ski = Some("gs");
     r
 }
 

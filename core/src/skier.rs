@@ -37,6 +37,14 @@ pub struct LegMuscle {
     /// approaches as it saturates, smoothly (σ/√(1 + (σ/cap)²)) so the
     /// solver keeps a continuous Jacobian.
     pub cap: [f64; 6],
+    /// Hill force–velocity (0: off, the plain saturating spring–damper):
+    /// the largest shortening speed (m/s, rad/s) of the muscle along each
+    /// axis. Shortening (the leg pushing while it extends: positive work)
+    /// the strength falls as (1 − u)/(1 + 4u), u = speed/v_max; lengthening
+    /// (yielding while it pushes: negative work) it rises toward 1.5×.
+    /// A saturated leg then absorbs a landing and cannot throw the body
+    /// back up at full strength (A. V. Hill 1938; Zajac 1989).
+    pub v_max: [f64; 6],
 }
 
 /// What a leg holds: the ankle's place relative to the hip (m) and the
@@ -83,12 +91,28 @@ impl Leg {
         let delta_dot = rj.tmul_vec(vpb - vpa - st.w.cross(d));
         let phi_dot = jli.mul_vec(rj.tmul_vec(sb.w - st.w));
         let m = &self.muscle;
-        let sat = |x: T, k: usize| {
-            let u = x * (1.0 / m.cap[k]);
+        // `rate`: the strain rate along the axis. The trunk is pushed along
+        // +x when the boot is; the muscle shortens (does work) when the
+        // output and the strain rate have opposite signs.
+        let sat = |x: T, rate: T, k: usize| {
+            let cap = if m.v_max[k] > 0.0 {
+                let e = 0.05 * m.cap[k];
+                let sgn = x / (x * x + e * e).sqrt();
+                let u = -(rate * sgn) * (1.0 / m.v_max[k]);
+                if u.val() >= 0.0 {
+                    let u = u.min_r(T::cst(0.95));
+                    (-u + 1.0) / (u * 4.0 + 1.0) * m.cap[k]
+                } else {
+                    (-(T::cst(0.5) / (-u * 10.0 + 1.0)) + 1.5) * m.cap[k]
+                }
+            } else {
+                T::cst(m.cap[k])
+            };
+            let u = x / cap;
             x / (u * u + 1.0).sqrt()
         };
-        let sf = Vec3::new(sat(delta.x * m.k[0] + delta_dot.x * m.c[0], 0), sat(delta.y * m.k[1] + delta_dot.y * m.c[1], 1), sat(delta.z * m.k[2] + delta_dot.z * m.c[2], 2));
-        let sm = Vec3::new(sat(phi.x * m.k[3] + phi_dot.x * m.c[3], 3), sat(phi.y * m.k[4] + phi_dot.y * m.c[4], 4), sat(phi.z * m.k[5] + phi_dot.z * m.c[5], 5));
+        let sf = Vec3::new(sat(delta.x * m.k[0] + delta_dot.x * m.c[0], delta_dot.x, 0), sat(delta.y * m.k[1] + delta_dot.y * m.c[1], delta_dot.y, 1), sat(delta.z * m.k[2] + delta_dot.z * m.c[2], delta_dot.z, 2));
+        let sm = Vec3::new(sat(phi.x * m.k[3] + phi_dot.x * m.c[3], phi_dot.x, 3), sat(phi.y * m.k[4] + phi_dot.y * m.c[4], phi_dot.y, 4), sat(phi.z * m.k[5] + phi_dot.z * m.c[5], phi_dot.z, 5));
         let fa = rj.mul_vec(sf);
         let ma = rj.mul_vec(jli.tmul_vec(sm));
         let wa = Wrench { f: fa, t: (ra + d).cross(fa) + ma };
