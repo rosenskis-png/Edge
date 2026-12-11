@@ -71,6 +71,13 @@ pub struct RiderParams {
     pub air: f64,
     /// Time constant (s) the wanted body line follows the felt force with.
     pub line_tau: f64,
+    /// Deep-snow prototype, absorption reflex: the legs shorten by this
+    /// much (m) per body weight felt above one (and lengthen below it),
+    /// within the flex range, following over `absorb_tau` (s). 0: off.
+    pub absorb: f64,
+    pub absorb_tau: f64,
+    /// Scale on the felt sideways acceleration in the body line (1).
+    pub lat_gain: f64,
 }
 
 impl Default for RiderParams {
@@ -91,6 +98,9 @@ impl Default for RiderParams {
             rotary: 90f64.to_radians(),
             air: 0.3,
             line_tau: 0.30,
+            absorb: 0.0,
+            absorb_tau: 0.10,
+            lat_gain: 1.0,
         }
     }
 }
@@ -121,6 +131,8 @@ pub struct Rider {
     normal: Vec3,
     cmd: Commands,
     last_t: f64,
+    /// The absorption reflex's current leg offset (m).
+    absorb: f64,
     pub state: RiderState,
 }
 
@@ -135,7 +147,7 @@ fn rot(u: Vec3, a: f64) -> Mat3 {
 
 impl Rider {
     pub fn new(params: RiderParams) -> Self {
-        Self { params, hist: VecDeque::new(), feel: None, vf: None, af: Vec3::ZERO, up: Vec3::Z, normal: Vec3::Z, cmd: Commands::default(), last_t: f64::NAN, state: RiderState { up_world: Vec3::Z, ..RiderState::default() } }
+        Self { params, hist: VecDeque::new(), feel: None, vf: None, af: Vec3::ZERO, up: Vec3::Z, normal: Vec3::Z, cmd: Commands::default(), last_t: f64::NAN, absorb: 0.0, state: RiderState { up_world: Vec3::Z, ..RiderState::default() } }
     }
 
     /// The commands as the body carries them out (smoothed toward the
@@ -177,6 +189,11 @@ impl Rider {
             self.up = unit(d.trunk_rot.tmul_vec(ff));
             self.normal = unit(d.trunk_rot.tmul_vec(d.snow_normal));
         }
+        // Absorption reflex: give under load above body weight, reach
+        // back toward neutral when the load falls away (the air included).
+        let want = if self.state.airborne { 0.0 } else { (-p.absorb * (ff.norm() / weight - 1.0)).clamp(-p.crouch, p.extend) };
+        let k = if dt > 0.0 { dt / (p.absorb_tau + dt) } else { 1.0 };
+        self.absorb += (want - self.absorb) * k;
         let tg = self.targets();
         // This branch: the body line is set from the trunk's path, not the
         // felt foot force (which chatters): the snow normal leaned by the
@@ -210,7 +227,7 @@ impl Rider {
             let lon = unit(vt);
             let f = self.af + Vec3::Z * 9.81;
             let f_n = f.dot(n).max(1.0);
-            let r = (det::atan2(f.dot(lat), f_n) - self.cmd.tip * p.lean).clamp(-1.05, 1.05);
+            let r = (det::atan2(f.dot(lat) * p.lat_gain, f_n) - self.cmd.tip * p.lean).clamp(-1.05, 1.05);
             let q = det::atan2(f.dot(lon), f_n).clamp(-0.6, 0.6);
             unit(n + lat * det::tan(r) + lon * det::tan(q))
         } else {
@@ -238,7 +255,7 @@ impl Rider {
         // Along and across the snow, in T.
         let e_fa = unit(Vec3::X - n * n.x);
         let e_lat = n.cross(e_fa);
-        let leg = p.leg + if c.flex < 0.0 { c.flex * p.crouch } else { c.flex * p.extend };
+        let leg = (p.leg + if c.flex < 0.0 { c.flex * p.crouch } else { c.flex * p.extend } + self.absorb).clamp(p.leg - p.crouch, p.leg + p.extend);
         // Ankles' midpoint: on the body line, `leg` below the hips, shifted
         // fore or aft along the snow.
         let mid = Vec3::new(0.0, 0.0, -(p.hip_below + leg)) + e_fa * (c.fore_aft * p.fore_aft);

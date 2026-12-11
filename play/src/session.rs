@@ -309,7 +309,13 @@ impl Session {
         let (x0, y0) = cfg.start.map_or(run.start, |s| (s.0, s.1));
         let z0 = field.height(x0, y0);
         let terrain = Terrain::field(Vec3::new(-x0, -y0, -z0), field.clone());
-        let fid = cfg.fid;
+        // Deep-snow prototype: the cell follows the snow, eight cells over
+        // the sinkage under a standing skier's ~5 kPa, 6–24 mm (6 mm, the
+        // default, on piste). A set CELL wins.
+        let mut fid = cfg.fid;
+        if std::env::var("CELL").is_err() {
+            fid.cell = (pack.column.sinkage(5.0e3).0 / 8.0).clamp(6e-3, 24e-3);
+        }
         let _ = COLUMN_NEWTON_TOL;
         let mut world = World::new(fid.h);
         world.newton.tol_velocity = fid.tol;
@@ -338,7 +344,7 @@ impl Session {
         let fx = hv - n * n.dot(hv);
         let fx = fx * (1.0 / fx.norm());
         let rot = Mat3::from_cols(fx, n.cross(fx), n);
-        let rp = RiderParams::default();
+        let rp = RiderParams { absorb: std::env::var("ABSORB").ok().and_then(|v| v.parse().ok()).unwrap_or(0.08), lat_gain: std::env::var("LATGAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5), ..RiderParams::default() };
         let design = mossner_ski(cfg.ski);
         let mut skis = Vec::new();
         let mut contacts = Vec::new();
@@ -374,6 +380,17 @@ impl Session {
         let rock_push = skier.boots.map(|b| world.add_system(Box::new(Push { body: b, f: Vec3::ZERO })));
         let upright = world.add_system(Box::new(Upright { body: skier.trunk, up: n, fwd: Vec3::X, k: UPRIGHT_K, k_yaw: UPRIGHT_K_YAW, c: UPRIGHT_C }));
         let contacts: Vec<SystemId> = contacts.into_iter().map(|c| world.add_system(Box::new(c))).collect();
+        // Deep-snow prototype: the snow above a buried ski's top (powder.rs).
+        let mut nodes = Vec::new();
+        for ski in &skis {
+            let xs: Vec<Vec3> = ski.bodies.iter().map(|&b| world.bodies[b].x).collect();
+            for k in 0..xs.len() {
+                let back = if k > 0 { (xs[k] - xs[k - 1]).norm() } else { 0.0 };
+                let fwd = if k + 1 < xs.len() { (xs[k + 1] - xs[k]).norm() } else { 0.0 };
+                nodes.push((ski.bodies[k], 0.5 * (back + fwd)));
+            }
+        }
+        if pack.name.contains("powder") && std::env::var("BURIED").map_or(true, |v| v != "0") { world.add_system(Box::new(crate::powder::BuriedSki { pack: pack.clone(), nodes, rho: crate::powder::RHO_NEW, inertia: std::env::var("INERTIA").map_or(true, |v| v != "0"), faces: std::env::var("FACES").map_or(true, |v| v != "0"), top: std::env::var("TOPFACE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), wall: std::env::var("WALL").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), v0: std::env::var("V0").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::powder::V0) })); }
         world.snow = Snow::new(terrain, pack.clone());
         world.snow.columns = Columns::new(fid.cell);
         let carried = skier.mass(&world) + skis.iter().map(|s| s.mass(&world)).sum::<f64>();
@@ -600,7 +617,7 @@ impl Session {
         self.last_landing = [impact, tilt, pitch, yaw];
         // Play notes: "can't take hard enough landings"; raised from 11,
         // 7/25°, 50°, 40°, 50°@4 m/s.
-        if impact > 14.0 || (impact > 9.0 && (tilt > 30.0 || pitch > 30.0)) || tilt > 60.0 || pitch > 45.0 || (yaw > 55.0 && impact > 6.0) {
+        if std::env::var("NOJUDGE").is_err() && (impact > 14.0 || (impact > 9.0 && (tilt > 30.0 || pitch > 30.0)) || tilt > 60.0 || pitch > 45.0 || (yaw > 55.0 && impact > 6.0)) {
             self.crash = 5;
         }
         for b in self.world.bodies.iter_mut().filter(|b| b.is_dynamic()) {

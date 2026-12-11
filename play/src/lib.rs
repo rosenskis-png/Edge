@@ -6,5 +6,6 @@ pub mod session;
 pub mod events;
 pub mod levels;
 pub mod terrain;
+pub mod powder;
 
 pub use session::{Config, Session, StepRow};

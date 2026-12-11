@@ -414,3 +414,60 @@ What this says:
 5. Every gentle level start stops dead in this snow. That is plausible (you push in flat powder), but the levels' starts will need a slope if powder becomes the default.
 
 Not yet tested here: the steep-face hop cycle and the absorption reflex (they need a start position on a steep face), pivot and hockey-stop resistance (blocked until the buried side faces carry load), and chunky or variable snow.
+
+## Deep snow, step 2: the whole pipeline on best guesses, to find the road bumps (2026-12-11)
+
+The user asked: "The real game will continue to be evidence and data driven. But let's go through the process here making up your best guesses so we can find any likely road bumps." Every value below is a guess. Nothing here is fitted to data, and none of it is on `main`. All runs use diagnostic powder (`SNOW=6`), seed 1 and one thread.
+
+**Pieces built (flight branch):**
+- **`play/src/powder.rs` (`BuriedSki`), per ski node, powder only:**
+  1. Snow inertia on the base: ρ₀·v_n² (ρ₀ = 100 kg/m³) over the buried base (width 0.10 m × node length), along the base normal, when the base drives into snow (v_n > 0).
+  2. Side faces: the edge face (2 cm) always. The top face is added only when the top leads (a caught edge), over its projected height, at most the burial. Each face takes p_v(d)·`WALL` + ρ₀·v⊥², against the motion across the ski.
+
+  Env switches for comparison: `BURIED`, `INERTIA`, `FACES`, `TOPFACE`, `WALL` and `V0` (the speed over which the force's direction is smoothed).
+- **Cell size follows the snow:** eight cells over the sinkage under 5 kPa, clamped to 6–24 mm. That gives 24 mm in powder and 6 mm on piste (unchanged). A set `CELL` still wins.
+- **Absorption reflex in the rider (`RiderParams::absorb`, `absorb_tau`):**
+  - The leg shortens by `absorb` metres per body weight felt above one, and lengthens when the load falls below it. It stays within the flex range, returns to neutral in the air, and follows over 0.1 s, behind the 50 ms reflex delay.
+  - The rider crate default is 0, so other skiers are unchanged. The flight build uses 0.08 m (`ABSORB`).
+- **The rider's sideways lean (`RiderParams::lat_gain`):** a scale on the felt sideways acceleration in the body line. The rider default is 1; the flight build uses 0.5 (`LATGAIN`).
+- **Other additions:** the `popstop` script in `run` (crouch, then extend and pivot at once), and the `NOJUDGE` env, which turns off the judged landing.
+
+**Road bumps found, in the order hit:**
+1. **Without a side term, a sideways ski in powder hardly brakes.** A full 90° skid at 11 m/s on the cliff-band face lost only 2 m/s in 1.25 s. The columns push only along the base normal, and their pressure doesn't depend on speed. The base-first plough therefore balances the slope's pull and no more.
+2. **The first guess for the snow above the ski was wrong in mechanism.**
+   - The guess: a wall of the full height above the top surface, d_top × length, with p_v(d_top) + ρ₀v⊥².
+   - Its static resistance was about 200 N·m per ski, against the leg's 60 N·m yaw strength. A planted ski could not be pivoted at all. A pop that lifted the skis to about 2 cm pivoted them 31° in 0.15 s, but the wall snapped them straight again within 0.2 s of re-sinking.
+   - The physics: snow above a ski moving sideways mostly flows over the top surface. Overburden friction is about 10 N under 0.5 m. What resists is the cross-section the ski presents against the motion: the base through the columns plus inertia, the top only when it leads.
+3. **The rewrite stops the skier.** With inertia and faces, the scripted skid at about 10.6 m/s stops to 2 m/s in about 1.25 s (≈ 7 m/s² on a steep face). Inertia alone does little (speed 10.1 → 9.8 at a full 90°). The rider pitches 30–35° forward during the stop: the over-the-front a powder hockey stop risks. Below 2 m/s a held `rotary` spins the skier, because the trunk heading then follows the skis (a flight-build control rule, not snow).
+4. **Any lateral hold at the side faces made the straight run unstable through the rider's lean rule.**
+   - With the static wall on, an uncommanded straight run grew its edge angle exponentially (doubling about every 0.4 s) from about 6 s, and spun out by about 10 s. This happened with the edge face alone (so it isn't one-sided rectification), at 0.2× the wall pressure, and with a soft hold (smoothing speed 1 m/s instead of 0.1). The drift's direction flipped with tiny asymmetries.
+   - With the sideways-acceleration lean set to zero, the same snow ran straight with no drift.
+   - The loop: the flight build leans the body line by the felt sideways acceleration. Once the feet are held, a small edge makes a small turn, which leans the line, which adds edge. On piste the loop gain stays below one.
+   - Linked turns work at every gain:
+
+     | Lean gain | Powder edges | Piste edges |
+     |---|---|---|
+     | 1 | overshoot to 50–60°, speed bled to 4 m/s | overshoot to 50°, plus a 3 kN spike and lost contact at 7.5 s |
+     | 0.5 | between | between |
+     | 0 | steady 25–27° | steady 25–27° |
+
+   - The flight build now uses 0.5. The skier on legs (`main`) has the same structure, so this needs checking there once powder reaches it.
+5. **The judged landing is a piste rule.** The first cliff-band landing in powder, 10.2 m/s into the snow with the skis 31° off the slope, is judged a crash (the rule allows 30° above 9 m/s). In powder that's a tip-first dive, which physics should decide. Off for the tests below (`NOJUDGE=1`).
+6. **A load reflex can't cut the landing peak; it does kill the rebound.**
+
+   | Absorption gain | Peak g | Rebound after landing |
+   |---|---|---|
+   | 0 | 8.3 | skis 35 cm up, 0.35 s in the air (the leg spring returns what the plastic snow didn't) |
+   | 0.08 m per body weight | 10.8 | ≈ 5 cm |
+   | 0.16 m per body weight | 9.0 | ≈ 4 cm |
+
+   The impact lasts about 60 ms, about as long as the reflex delay before the felt-force smoothing and the response lag. Cutting the peak needs anticipation, a sense of the approaching snow (vision or time-to-contact), not proprioception alone.
+
+**Still open, guessed and not built:**
+- Trench memory: a ski moving back into its own trench should meet nothing.
+- A sideways-crush law for the walls: p_v(d) borrows the vertical law and overstates the initial yield, by roughly 5× on a guess.
+- The ski's real width and sidecut in place of one constant.
+- Inertia inside the column law itself (per column, instead of per node).
+- Deeper (about 1 m) and variable snow.
+- Sloped level starts.
+- Phone cost: 24 mm powder runs 1.4–2.1× real time mean on one desktop core, with worst windows of 3–17×.

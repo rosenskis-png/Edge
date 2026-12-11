@@ -33,6 +33,8 @@ fn script(name: &str, t: f64) -> Commands {
         // Flight branch: CMD="tip,fore_aft,flex,rotary" held from 0.6 s;
         // "stop" skids the skis 90° across the motion from 1.5 s.
         "stop" if t > 1.5 => c.rotary = 1.0,
+        // "popstop": crouch, then extend (unweight) and pivot at once.
+        "popstop" if t > 0.9 => { c.flex = if t < 1.5 { -1.0 } else { 1.0 }; if t > 1.5 { c.rotary = 1.0; } }
         // Flight branch: the browser check's keys, right 2.5 s then left.
         "keys" if t > 0.6 => {
             c.tip = if t < 3.1 { 1.0 } else { -1.0 };
