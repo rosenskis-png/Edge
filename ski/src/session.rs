@@ -57,8 +57,6 @@ pub fn snow(k: u32) -> Snowpack {
         2 => Snowpack::federolf_soft(),
         3 => Snowpack::mossner("Stuben (Mössner 2014 Table 1)", 0.670e9),
         4 => Snowpack::mossner("Soft H_V 0.003 (ski-first, unsourced)", 3.0e6),
-        3 => Snowpack::mossner("Stuben (Mössner 2014 Table 1)", 0.670e9),
-        4 => Snowpack::mossner("Soft H_V 0.003 (ski-first, unsourced)", 3.0e6),
         _ => edge_bench::probe::soft_snow(0),
     }
 }
