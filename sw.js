@@ -1,7 +1,7 @@
 // Edge flight build: keeps the game on the device, so that once added to
 // the Home Screen (iPhone) it plays offline. Cache first; a new build gets
 // a new stamp from build.sh, and the new cache replaces the old one.
-const V = 'edge-4060136cace4';
+const V = 'edge-e2eedca241ac';
 const FILES = ['./', 'index.html', 'worker.js', 'edge_wasm.wasm', 'three.module.min.js', 'scenery.js', 'venue.js', 'ragdoll.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())));
