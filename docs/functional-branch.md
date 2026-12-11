@@ -383,3 +383,34 @@ Every spike is again a touchdown or a split solve during one. Read from the rows
 Steady edging on the steep face (level 8, 9–14 s and 31–33 s, edges at 42–76°, 6–12 m/s) costs 6–16 ms per step with a split every 50–100 ms. The columns per ski swing between about 5 and about 400 from one step to the next, and the load jumps with them. That is edge chatter on a stiff platform.
 
 Render spikes: 878 ms at the level 9 start (0.99 M triangles) and 365 ms at a level 8 restart. Both are load-time stalls, likely shader compilation. Warming the renderer up before the first frame would remove them.
+
+## Deep snow, step 1: what the existing column law does with a buried ski (2026-12-11)
+
+Diagnostic snow `SNOW=6` ("deep powder (diagnostic)", `Snowpack::deep_powder_diagnostic`):
+- 0.40 m of new snow at ρ₀ ≈ 100 kg/m³, compacting to ρ_f ≈ 350, so a capacity of D = 0.29 m;
+- hardness H = 15 kPa/m, chosen so one ski under full weight (≈ 5 kPa) sinks ≈ 0.20 m;
+- over settled snow at 5 MPa/m.
+
+These values are provisional and not yet from data. `run` now prints each ski's depth below the undisturbed surface and its column count. All runs are seed 1, one thread.
+
+| Run | Average piste (3) | Diagnostic powder (6) |
+|---|---|---|
+| Ski depth, at rest / at 10–28 m/s | ≈ 0 | 17–18 cm / 8–14 cm (float rises a little with speed) |
+| Gentle level starts (levels 0, 4, 6, launch 3 m/s) | glide on | stop within 3–5 s and stand |
+| Cliff-band approach, speed at 5 / 10 / 15 s | 11.6 / 29.0 / 37.6 m/s | 7.2 / 21.7 / 34.8 m/s |
+| Cliff-band landing after 1.9 s in the air (normal impact 10.6 m/s) | 4–12 g on the various bands | 16 g, ski reaches 19 cm (the 0.29 m layer bottoms out) |
+| Linked turns, Open peak, launch 10 m/s, 10 s | loads drop to 0 every turn; speed 9 → 17 m/s; worst window 48× RT | contact never lost, loads 300–1500 N; turns hold speed at 7–10 m/s; worst window 7.5× RT |
+| Columns per ski, 6 mm cell | 5–400 | 2,000–3,200 (the whole buried base): 7–25× RT even standing |
+| Same run, 12 / 24 mm cell | – | 700 / 180 columns, 2.6 / 1.2× RT; depth within 0.4 cm and speed within 0.4 m/s of the 6 mm run |
+
+What this says:
+1. **Cost is a resolution choice, not a deep-snow problem.** A ski sinking 10–20 cm is resolved at 24 mm as well as at 6 mm. That agrees with the existing rule of a sixteenth of the depth to reach 1 MPa (`column_cell`), whose 2 mm clamp was set for piste. The cell must follow the snow. In layered or mixed snow the field needs one cell size, or a cell per snow region.
+2. **Contact and control already change as hoped.** Turns stay in contact with smooth loads, and turning brakes the skier instead of accelerating. That comes from vertical columns under an inclined, buried base.
+3. **The straight-line speed is barely limited.** Compaction drag is roughly constant: it costs about 3 m/s by 5 s and nothing measurable at 30 m/s. Whether real powder limits straight-line speed is an open question that needs data. Freeriders do straight-line powder faces at 60–80 km/h, so the "chutes too fast" note may be about braking in turns more than about drag. The candidate mechanisms each need numbers before code:
+   - inertia of the compacted snow at the shovel (p = ρ₀v_n²/(1 − ρ₀/ρ_f); estimated at only ~30 N per ski at 20 m/s);
+   - snow flowing over the ski's top surface;
+   - boots wading where sinkage exceeds the strip the ski has already compacted.
+4. **Landings are limited by stroke, and the law is right to say so.** Stopping a normal impact of 10.6 m/s in 0.29 m takes about 19 g, and the run gave 16 g. Soft landings need deep snow, about 1 m or more, and steep landing slopes. They are not a property of soft snow alone. The real depth and capacity distribution therefore matters as much as the hardness.
+5. Every gentle level start stops dead in this snow. That is plausible (you push in flat powder), but the levels' starts will need a slope if powder becomes the default.
+
+Not yet tested here: the steep-face hop cycle and the absorption reflex (they need a start position on a steep face), pivot and hockey-stop resistance (blocked until the buried side faces carry load), and chunky or variable snow.

@@ -102,6 +102,18 @@ impl Snowpack {
         Self::crush("Federolf, plate-scale k_e = C", b, h, c)
     }
 
+    /// Diagnostic deep powder, provisional (decision record pending): 0.40 m
+    /// of new snow at ρ₀ ≈ 100 kg/m³ that compacts to ρ_f ≈ 350 kg/m³ under
+    /// ski pressures, so capacity D = 0.40·(1 − 100/350) ≈ 0.29 m; hardness
+    /// H set so one ski under full weight (≈ 5 kPa) sinks ≈ 0.20 m (the
+    /// field "ski penetration" range for new snow); over settled snow with
+    /// H = 5 MPa/m. Not yet from data: it exists to see what the existing
+    /// column law does when the ski is buried.
+    pub fn deep_powder_diagnostic() -> Self {
+        let column = ColumnLaw::new(vec![Layer { hardness: 1.5e4, capacity: 0.29 }, Layer { hardness: 5.0e6, capacity: f64::INFINITY }]);
+        Self::new("Deep powder (diagnostic)", column, KE_FACTOR * 5.0e6, MU_STATIC, MU_KINETIC, Z_REF)
+    }
+
     /// Elastic limit δ_e = σ_b / k_e.
     pub fn elastic_limit(&self) -> f64 {
         self.onset / self.ke

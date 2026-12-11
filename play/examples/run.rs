@@ -57,7 +57,7 @@ fn main() {
     let t0 = Instant::now();
     let mut s = Session::new(cfg.clone());
     println!("script {name}, snow {}, ski {ski}, cell {:.2} mm, build {:.2} s, curvature bound {:.3} /m", SNOWS[cfg.snow as usize], s.world.snow.columns.cell() * 1e3, t0.elapsed().as_secs_f64(), s.field.curvature_bound());
-    println!("{:>6} {:>5} {:>6} {:>7} {:>7} {:>6} {:>6} {:>5} {:>4} {:>4} {:>5} {:>6} {:>6} {:>6} {:>5}", "t", "h ms", "v m/s", "edgeL", "edgeR", "loadL", "loadR", "g", "its", "slv", "trH", "RT", "roll", "pitch", "air");
+    println!("{:>6} {:>5} {:>6} {:>7} {:>7} {:>6} {:>6} {:>5} {:>4} {:>4} {:>5} {:>6} {:>6} {:>6} {:>5} {:>5} {:>5}", "t", "h ms", "v m/s", "edgeL", "edgeR", "loadL", "loadR", "g", "its", "slv", "trH", "RT", "roll", "pitch", "air", "dL cm", "dR cm");
     let (mut next, mut wall, mut game) = (0.0, 0.0, 0.0);
     let (mut tot_wall, mut tot_game) = (0.0, 0.0);
     let launch_t = 0.4;
@@ -135,6 +135,8 @@ fn main() {
             next += every;
             let st = &s.rider.state;
             println!("{:6.2} {:5.2} {:6.2} {:7.1} {:7.1} {:6.0} {:6.0} {:5.2} {:4} {:4} {:5.2} {:6.2} {:6.1} {:6.1} {:>5} skid {:6.1}", row.t, row.h * 1e3, row.speed, row.edge[0], row.edge[1], row.load[0], row.load[1], row.g, row.iters, row.solves, s.trunk_height(), wall / game, st.felt_roll.to_degrees(), st.felt_pitch.to_degrees(), if row.airborne { "air" } else { "" }, s.skid_deg());
+            let d = s.ski_depth();
+            println!("        depth L {:5.1} R {:5.1} cm, cols {:?}", d[0] * 100.0, d[1] * 100.0, row.columns);
             wall = 0.0;
             if std::env::var("MEMSTAT").is_ok() {
                 let c = &s.world.snow.columns;

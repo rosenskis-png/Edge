@@ -29,7 +29,7 @@ use edge_rider::{Commands, Rider, RiderParams};
 use crate::terrain::{self, Run};
 
 /// The snows on offer (one per run: HANDOFF open item 3).
-pub const SNOWS: [&str; 6] = ["groomed (Mössner H_V 1)", "Stuben piste (Mössner)", "soft piste (Federolf)", "average piste (Federolf)", "hard piste (Federolf)", "hard (Mössner H_V 10)"];
+pub const SNOWS: [&str; 7] = ["groomed (Mössner H_V 1)", "Stuben piste (Mössner)", "soft piste (Federolf)", "average piste (Federolf)", "hard piste (Federolf)", "hard (Mössner H_V 10)", "deep powder (diagnostic)"];
 
 pub fn snowpack(k: u32) -> Snowpack {
     match k {
@@ -38,6 +38,7 @@ pub fn snowpack(k: u32) -> Snowpack {
         3 => Snowpack::federolf_average(),
         4 => Snowpack::federolf_hard(),
         5 => Snowpack::hard_piste(),
+        6 => Snowpack::deep_powder_diagnostic(),
         _ => Snowpack::groomed(),
     }
 }
@@ -715,6 +716,18 @@ impl Session {
     }
 
     /// The trunk's height (m) above the undisturbed snow, along the normal.
+    /// Mean depth (m) of each ski's nodes below the undisturbed snow
+    /// surface, along its normal (positive = buried). Diagnostic.
+    pub fn ski_depth(&self) -> [f64; 2] {
+        let t = &self.world.snow.terrain;
+        let mut d = [0.0; 2];
+        for (k, ski) in self.skis.iter().enumerate() {
+            let n = ski.bodies.len().max(1) as f64;
+            d[k] = ski.bodies.iter().map(|&b| { let p = self.world.bodies[b].x; (t.height(p.x, p.y) - p.z) * t.normal(p.x, p.y).z }).sum::<f64>() / n;
+        }
+        d
+    }
+
     pub fn trunk_height(&self) -> f64 {
         let p = self.world.bodies[self.skier.trunk].x;
         let t = &self.world.snow.terrain;
