@@ -29,7 +29,7 @@ use edge_rider::{Commands, Rider, RiderParams};
 use crate::terrain::{self, Run};
 
 /// The snows on offer (one per run: HANDOFF open item 3).
-pub const SNOWS: [&str; 7] = ["groomed (Mössner H_V 1)", "Stuben piste (Mössner)", "soft piste (Federolf)", "average piste (Federolf)", "hard piste (Federolf)", "hard (Mössner H_V 10)", "deep powder (diagnostic)"];
+pub const SNOWS: [&str; 8] = ["groomed (Mössner H_V 1)", "Stuben piste (Mössner)", "soft piste (Federolf)", "average piste (Federolf)", "hard piste (Federolf)", "hard (Mössner H_V 10)", "deep powder (diagnostic)", "bottomless powder (guess)"];
 
 pub fn snowpack(k: u32) -> Snowpack {
     match k {
@@ -39,6 +39,7 @@ pub fn snowpack(k: u32) -> Snowpack {
         4 => Snowpack::federolf_hard(),
         5 => Snowpack::hard_piste(),
         6 => Snowpack::deep_powder_diagnostic(),
+        7 => Snowpack::bottomless_powder_guess(),
         _ => Snowpack::groomed(),
     }
 }
@@ -344,7 +345,7 @@ impl Session {
         let fx = hv - n * n.dot(hv);
         let fx = fx * (1.0 / fx.norm());
         let rot = Mat3::from_cols(fx, n.cross(fx), n);
-        let rp = RiderParams { absorb: std::env::var("ABSORB").ok().and_then(|v| v.parse().ok()).unwrap_or(0.08), lat_gain: std::env::var("LATGAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5), ..RiderParams::default() };
+        let rp = RiderParams { absorb: std::env::var("ABSORB").ok().and_then(|v| v.parse().ok()).unwrap_or(0.08), lat_gain: std::env::var("LATGAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5), edge_from_snow: std::env::var("EDGESNOW").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), pre_extend: std::env::var("PREEXT").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), ..RiderParams::default() };
         let design = mossner_ski(cfg.ski);
         let mut skis = Vec::new();
         let mut contacts = Vec::new();
@@ -390,7 +391,7 @@ impl Session {
                 nodes.push((ski.bodies[k], 0.5 * (back + fwd)));
             }
         }
-        if pack.name.contains("powder") && std::env::var("BURIED").map_or(true, |v| v != "0") { world.add_system(Box::new(crate::powder::BuriedSki { pack: pack.clone(), nodes, rho: crate::powder::RHO_NEW, inertia: std::env::var("INERTIA").map_or(true, |v| v != "0"), faces: std::env::var("FACES").map_or(true, |v| v != "0"), top: std::env::var("TOPFACE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), wall: std::env::var("WALL").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), v0: std::env::var("V0").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::powder::V0) })); }
+        if pack.name.contains("powder") && std::env::var("BURIED").map_or(true, |v| v != "0") { world.add_system(Box::new(crate::powder::BuriedSki { pack: pack.clone(), nodes, rho: crate::powder::RHO_NEW, inertia: std::env::var("INERTIA").map_or(true, |v| v != "0"), sweep: std::env::var("SWEEP").map_or(true, |v| v != "0"), memory: std::env::var("MEMORY").map_or(true, |v| v != "0"), v0: std::env::var("V0").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::powder::V0), trench: Vec::new(), cap: 0.8 * pack.column.layers().iter().filter(|l| l.capacity.is_finite()).map(|l| l.capacity).sum::<f64>() })); }
         world.snow = Snow::new(terrain, pack.clone());
         world.snow.columns = Columns::new(fid.cell);
         let carried = skier.mass(&world) + skis.iter().map(|s| s.mass(&world)).sum::<f64>();
@@ -617,10 +618,16 @@ impl Session {
         self.last_landing = [impact, tilt, pitch, yaw];
         // Play notes: "can't take hard enough landings"; raised from 11,
         // 7/25°, 50°, 40°, 50°@4 m/s.
-        if std::env::var("NOJUDGE").is_err() && (impact > 14.0 || (impact > 9.0 && (tilt > 30.0 || pitch > 30.0)) || tilt > 60.0 || pitch > 45.0 || (yaw > 55.0 && impact > 6.0)) {
+        // Deep snow adds its compaction capacity D to the legs' stroke
+        // (crouch + extend, 0.36 m): at the same deceleration the
+        // survivable impact speed grows by √(1 + D/stroke) (1 on piste).
+        let stroke = self.rider.params.crouch + self.rider.params.extend;
+        let k = (1.0 + self.pack.column.layers().iter().filter(|l| l.capacity.is_finite()).map(|l| l.capacity).sum::<f64>() / stroke).sqrt();
+        if std::env::var("NOJUDGE").is_err() && (impact > 14.0 * k || (impact > 9.0 * k && (tilt > 30.0 || pitch > 30.0)) || tilt > 60.0 || pitch > 45.0 || (yaw > 55.0 && impact > 6.0 * k)) {
             self.crash = 5;
         }
-        for b in self.world.bodies.iter_mut().filter(|b| b.is_dynamic()) {
+        let cheat = std::env::var("NOCHEAT").is_err();
+        for b in self.world.bodies.iter_mut().filter(|b| cheat && b.is_dynamic()) {
             let vn = b.v.dot(n);
             if vn < 0.0 {
                 b.v -= n * (0.85 * vn);

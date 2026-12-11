@@ -137,6 +137,11 @@ fn main() {
             next += every;
             let st = &s.rider.state;
             println!("{:6.2} {:5.2} {:6.2} {:7.1} {:7.1} {:6.0} {:6.0} {:5.2} {:4} {:4} {:5.2} {:6.2} {:6.1} {:6.1} {:>5} skid {:6.1}", row.t, row.h * 1e3, row.speed, row.edge[0], row.edge[1], row.load[0], row.load[1], row.g, row.iters, row.solves, s.trunk_height(), wall / game, st.felt_roll.to_degrees(), st.felt_pitch.to_degrees(), if row.airborne { "air" } else { "" }, s.skid_deg());
+            if std::env::var("DBG_TRUNK").is_ok() {
+                let tr = &s.world.bodies[s.skier.trunk];
+                let th = s.world.snow.terrain.height(tr.x.x, tr.x.y);
+                println!("        trunk z-ground {:.3} vz {:+.2} landings {}", tr.x.z - th, tr.v.z, s.landings);
+            }
             let d = s.ski_depth();
             println!("        depth L {:5.1} R {:5.1} cm, cols {:?}", d[0] * 100.0, d[1] * 100.0, row.columns);
             wall = 0.0;

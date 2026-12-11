@@ -114,6 +114,15 @@ impl Snowpack {
         Self::new("Deep powder (diagnostic)", column, KE_FACTOR * 5.0e6, MU_STATIC, MU_KINETIC, Z_REF)
     }
 
+    /// Flight-branch guess, "bottomless" powder: 1.2 m of new snow at
+    /// ρ₀ ≈ 100 kg/m³ compacting to ≈ 350 (D = 1.2·(1 − 100/350) ≈ 0.86 m),
+    /// H set so one ski under full weight (≈ 5 kPa) sinks ≈ 0.30 m; over
+    /// settled snow at 5 MPa/m. Not from data.
+    pub fn bottomless_powder_guess() -> Self {
+        let column = ColumnLaw::new(vec![Layer { hardness: 1.35e4, capacity: 0.86 }, Layer { hardness: 5.0e6, capacity: f64::INFINITY }]);
+        Self::new("Bottomless powder (guess)", column, KE_FACTOR * 5.0e6, MU_STATIC, MU_KINETIC, Z_REF)
+    }
+
     /// Elastic limit δ_e = σ_b / k_e.
     pub fn elastic_limit(&self) -> f64 {
         self.onset / self.ke
@@ -143,7 +152,7 @@ impl Snowpack {
         }
     }
     /// Virgin work Ψ_v(δ) = ∫₀^δ p_v (f64).
-    fn virgin_energy_f64(&self, delta: f64) -> f64 {
+    pub fn virgin_energy_f64(&self, delta: f64) -> f64 {
         let de = self.elastic_limit();
         if delta <= 0.0 {
             0.0
@@ -153,7 +162,7 @@ impl Snowpack {
             0.5 * self.onset * de + self.onset * (delta - de) + self.column.energy_f64(delta - de)
         }
     }
-    fn virgin_energy<T: Real>(&self, delta: T) -> T {
+    pub fn virgin_energy<T: Real>(&self, delta: T) -> T {
         let de = self.elastic_limit();
         let v = delta.val();
         if v <= 0.0 {

@@ -471,3 +471,84 @@ The user asked: "The real game will continue to be evidence and data driven. But
 - Deeper (about 1 m) and variable snow.
 - Sloped level starts.
 - Phone cost: 24 mm powder runs 1.4–2.1× real time mean on one desktop core, with worst windows of 3–17×.
+
+## Deep snow, step 3: critique of step 2, and a rebuild (2026-12-11)
+
+The user asked me to critique the approach, think about better ones, and keep building. All values are still guesses, and all runs are seed 1 on one thread.
+
+**Critique of step 2:**
+1. **The side term was an ad hoc pressure × face area,** with a borrowed wall pressure and a `WALL` knob: the kind of term the README rules out. The precise statement of the gap: the column law does work only through faces inclined to a column, and a column entered sideways at depth δ, through the ski's vertical edge, is crushed to δ with no work done.
+2. **The roll instability was patched with a gain** (`lat_gain` 0.5) instead of removing its cause. The cause is structural: the boot targets live in the trunk frame, so leaning the body sets the edge angle.
+3. **The landing results were misread, twice.** I read the 8.3 g as "at the stroke limit", but every landing in steps 1–2 passed through the soft-landing cheat. The cheat cuts all velocity into the snow to 15% just before touchdown, so those numbers measured the cheat, not the snow or the legs.
+4. **The judged landing was switched off** instead of given a derived limit.
+
+**Rebuilt:**
+- **`powder.rs`, side sweep from energy.**
+  - The force is (Ψ_v(δ_lead) − Ψ_v(δ_p)) × length, against the motion across the ski, plus ρ₀·(δ_lead − δ_p)·v⊥² × length for the snow set moving.
+  - δ_lead is the leading bottom edge's depth below the undisturbed surface.
+  - Ψ_v = ∫p_v is the column's crush work per area (`Snowpack::virgin_energy`, now `pub`).
+  - δ_p is the column memory one cell outside each edge, i.e. trench memory, blended by which edge leads.
+  - A ski edged base-first raises its leading edge, so the base and columns do the work. A caught edge lowers it, so the separate edge and top faces of step 2 are gone.
+  - The base-inertia term gains the compaction-shock factor 1/(1 − ρ₀/ρ_f) (p = ρ₀v_n²/(1 − ρ₀/ρ_f)).
+- **Rider `edge_from_snow`:** the boots' base normal comes from the felt snow normal, rolled by `tip`·`edge_max` (50°). The legs angulate against the lean; leaning no longer edges the skis. Flight default 1 (`EDGESNOW`).
+- **Rider `pre_extend`:** in the air the legs reach for full extension, the most stroke for the landing. Flight default 1 (`PREEXT`).
+- **Judged landing:** the impact limits scale by √(1 + D/(crouch + extend)), with D the snow's finite compaction capacity. That's 1 on piste and 1.34 in diagnostic powder.
+- **`Snowpack::bottomless_powder_guess` (`SNOW=7`):** 1.2 m of new snow, D = 0.86 m, H = 13.5 kPa/m, so a ski sinks ≈ 0.30 m under ≈ 5 kPa.
+- **Test switches:** `NOCHEAT` (keep the judge, skip the velocity cut), `SWEEP`, `MEMORY`; and in `run`, `DBG_TRUNK`.
+
+**Results and the road bumps they hit:**
+1. **The trench lookup broke Newton.** Read at the ski's position during the iteration, the memory jumps from cell to cell, and the solve failed at 1.9 s. Read once per step in `begin_step` from the solver's guess and held through the iteration, it converges. That's the same discipline as the column contact's frozen lists. Anything that reads the snow field's state from a force term needs it.
+2. **A planted pivot in powder needs more than the legs have,** and an unweighted one doesn't. At 12 cm depth, Ψ_v ≈ 126 J/m², so pivoting a ski about its centre takes ΨL²/4 ≈ 90 N·m against the leg's 60 N·m yaw strength. At 5 cm it takes about 14 N·m. On Open peak at 12 m/s:
+
+   | Script | Outcome |
+   |---|---|
+   | Planted pivot (`stop`) | skid stays ≤ 0.6°, memory on or off |
+   | Pop-pivot (`popstop`), memory on | pivots to −20°, then holds a 5–10° skid in its own trench, braking 9.3 → 6.5 m/s in 1 s |
+   | Pop-pivot, memory off | snaps straight within 0.2 s: the step-2 snap-back, here from re-sinking into virgin snow on both sides |
+
+   Trench memory is what lets a pivoted ski stay pivoted.
+3. **Decoupling the edge from the lean removes the roll instability at its root.** Uncommanded straight run in powder, 14 s on the cliff-band face:
+
+   | Rider | Edge angle |
+   |---|---|
+   | Coupled (step 2), gain 0.5 | climbs to 24° |
+   | Decoupled, gain 0.5 | stays within 1° |
+
+   Linked turns (tip 0.7), decoupled:
+   - piste: steady ±35–40° edges, loads about 1 kN;
+   - powder: the same edges, braking 10 → 4–5 m/s.
+
+   At the physical balance lean (gain 1), piste is fine but powder spins out at the first turn: a residual yaw coupling, not chased. The flight build keeps gain 0.5.
+4. **I added a bug with the decoupling, and found it through a solver failure.**
+   - The symptom: the bottomless cliff-band run failed Newton at 16.8 s, landing at 30 m/s with the skis 54–68° sideways. At that speed the inertia term alone is ρ₀·d·v⊥²·L ≈ 34 kN per ski.
+   - The cause: in the air the rider held the take-off slope's normal, so the edge, now set from the snow, was set against the wrong slope.
+   - The fix: the snow normal under the feet in the air (the landing the rider looks at). Landings then came in at 0.2° pitch and 0.1° yaw, where step 2 had 31° pitch.
+   - Along the way I capped the swept depth at 80% of the soft layers' capacity. Below that the hard base takes over, the column law's own edges carry it, and Ψ_v climbs too steeply for the solver.
+5. **What the column law can't express: snow pushed aside instead of compacted.**
+   - Charging the sweep as crushing assumes the snow ahead of the edge is compacted.
+   - The alternative is that snow above the leading edge flows over the ski's top, and the column below restarts virgin. The ski would lose its free support and sink while side-slipping, with little lateral force.
+   - The column law has no state for that; it would need a per-column cut depth beside the crush depth.
+   - Field experience fits "crush" better (skis locked sideways in deep snow, pivots needing unweighting, big spray on a hockey stop), so the prototype charges it. Which one real snow does, and when, is a question for data.
+6. **Landings, measured without the cheat** (`NOCHEAT=1 NOJUDGE=1`, cliff band):
+
+   | Snow | Landing | Peak | Ski depth |
+   |---|---|---|---|
+   | Piste | 4.7–4.9 g, then a hop train | 11 g at 17.2 s | – |
+   | Diagnostic powder, pre-extended | 5–7.7 g over 0.16 s, normal impact 10.5 m/s | 7.7 g | 15 cm |
+   | Same, not pre-extended | one 20 ms sample at 29.7 g, then 3–8 g | 29.7 g | 14 cm |
+   | Bottomless (lands later, at 29.9 m/s) | one sample at 15.9 g, then 6–7.5 g for 0.12 s | 15.9 g | 56 cm |
+
+   - The compaction shock gives ≈ 14 kPa at 10 m/s, against 2–5 kPa of static compaction. Inertia carries most of a powder landing.
+   - Stopping 10 m/s over ≈ 0.85 m of legs plus snow is ≈ 6 g. Flat cliff-band landings at 10 m/s normal impact are hard landings by physics; real riders choose steep landings.
+   - So the levels, not the snow, decide whether landings need the cheat.
+   - The cost decides the deployed build: cheat-free powder runs worst windows of 6.9× (diagnostic) and 13.3× (bottomless) real time, against 2.4× and 2.0× with the cheat. The cheat stays on in the game.
+   - With the cheat and the judge, the diagnostic-powder run lands cleanly and then hits rock at 16.4 s. Bottomless runs the full 24 s at 0.99× real time on average.
+
+**Still open:**
+- Cut versus crush (5).
+- The residual yaw coupling at full lean (3).
+- Steep landings in the level design.
+- One ski width, no sidecut, in the powder term.
+- Inertia per column instead of per node.
+- Variable snow.
+- Sloped starts.

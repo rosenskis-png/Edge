@@ -78,6 +78,17 @@ pub struct RiderParams {
     pub absorb_tau: f64,
     /// Scale on the felt sideways acceleration in the body line (1).
     pub lat_gain: f64,
+    /// Where the boots' roll is set from: 0, the trunk (the edge angle is
+    /// the body line's lean plus the angulation, so leaning edges the
+    /// skis); 1, the snow (the edge angle is `tip`·`edge_max` from the
+    /// felt snow normal, the legs angulating against the lean).
+    pub edge_from_snow: f64,
+    /// Largest edge angle (rad) under `tip` when the edge is set from the
+    /// snow.
+    pub edge_max: f64,
+    /// Share of the extension range the legs reach for in the air (0: back
+    /// to neutral; 1: fully extended, the most stroke for the landing).
+    pub pre_extend: f64,
 }
 
 impl Default for RiderParams {
@@ -101,6 +112,9 @@ impl Default for RiderParams {
             absorb: 0.0,
             absorb_tau: 0.10,
             lat_gain: 1.0,
+            edge_from_snow: 0.0,
+            edge_max: 50f64.to_radians(),
+            pre_extend: 0.0,
         }
     }
 }
@@ -188,10 +202,15 @@ impl Rider {
         if !self.state.airborne {
             self.up = unit(d.trunk_rot.tmul_vec(ff));
             self.normal = unit(d.trunk_rot.tmul_vec(d.snow_normal));
+        } else if p.edge_from_snow > 0.0 {
+            // With the edge set from the snow, in the air it is set from
+            // the snow below (the landing the rider looks at), not the
+            // slope it left.
+            self.normal = unit(d.trunk_rot.tmul_vec(d.snow_normal));
         }
         // Absorption reflex: give under load above body weight, reach
         // back toward neutral when the load falls away (the air included).
-        let want = if self.state.airborne { 0.0 } else { (-p.absorb * (ff.norm() / weight - 1.0)).clamp(-p.crouch, p.extend) };
+        let want = if self.state.airborne { p.pre_extend * p.extend } else { (-p.absorb * (ff.norm() / weight - 1.0)).clamp(-p.crouch, p.extend) };
         let k = if dt > 0.0 { dt / (p.absorb_tau + dt) } else { 1.0 };
         self.absorb += (want - self.absorb) * k;
         let tg = self.targets();
@@ -259,7 +278,8 @@ impl Rider {
         // Ankles' midpoint: on the body line, `leg` below the hips, shifted
         // fore or aft along the snow.
         let mid = Vec3::new(0.0, 0.0, -(p.hip_below + leg)) + e_fa * (c.fore_aft * p.fore_aft);
-        let tip = c.tip * p.angulation;
+        let k = p.edge_from_snow.clamp(0.0, 1.0);
+        let tip = c.tip * (p.angulation + k * (p.edge_max - p.angulation));
         let yaw = c.rotary * p.rotary;
         [1.0, -1.0].map(|side| {
             let ankle = mid + e_lat * (0.5 * side * p.stance);
@@ -267,7 +287,8 @@ impl Rider {
             // Boot: along the snow, turned by `yaw` about the normal, its
             // base normal the body line's, rolled by the angulation.
             let bx = rot(n, -yaw).mul_vec(e_fa);
-            let bz = unit(Vec3::Z - bx * bx.z);
+            let up = unit(Vec3::Z * (1.0 - k) + n * k);
+            let bz = unit(up - bx * bx.dot(up));
             let boot = Mat3::from_cols(bx, bz.cross(bx), bz).mul(&rot(Vec3::X, tip));
             // From T to the trunk's own frame (the hip is a trunk point).
             LegTarget { pos: t.mul_vec(ankle) - hip, rot: t.mul(&boot) }
