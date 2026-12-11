@@ -663,3 +663,57 @@ What the failures showed:
 - The physics items 1–3 above.
 - Hops from terrain rolls at 25+ m/s.
 - The upright assist is still what holds the trunk. A balance law without it (foot placement under a free trunk) is the real-game version of this rider.
+
+### Rider v2, second pass: the hopping (2026-12-11)
+
+The user: "the hopping is a little better but still game breaking awful." The first pass had missed the hops, for two reasons:
+- **The tests didn't drive the skier the way the game does.** The client sends rotary = 0.2·tip (`AUTO_SKID`), so a full turn yaws the feet 18° against the trunk. Every test above had rotary 0.
+- **The hop count only saw long airs.**
+
+**New measures in `run`:**
+- `BOUNCE`: contact breaks per second, the share of time with both skis off, with one ski off, and the trunk height's RMS rate.
+- A `player` script: tip held at a random level for 0.4–1.5 s at a time, with the game's auto-skid (`PSEED`, `ROT`).
+- A per-level matrix.
+- `DBG_TRUNK` now prints leg strain and leg force.
+
+**What the hops were, by test:**
+1. **Not the solver.** Effort 0 hops as much as effort 2 (piste 0.57/s against 0.38/s).
+2. **Level 0's terrain at speed (a level feature).** Its rock bands are cubic smoothstep drops, with lips of about 2.5 m radius. Above √(g·R) ≈ 5 m/s every lip launches, and a 12 m crest at 13.6 m/s showed up as the trunk's velocity along the normal climbing 4 m/s with no force on it. Held straight, level 0 is off the snow 26% of the time at 18–26 m/s. That's "pick your drop", not a bug.
+3. **The upright assist (the cause on smooth snow).** At 30,000 N·m/rad it is an external torque about 50× gravity's at a 30° lean. At each turn's end it swung the leaned body upright about its pinned feet faster than the legs could follow, driving the feet into the snow: 2–3 g, then off the snow.
+   - The cross-under legs can't keep up: the leg's damper acts on its absolute strain rate, so a leg chasing a moving target lags by c/k = 0.14 s × the target's speed.
+   - With the game's skid, the GS hopped 0.58/s (1.28 contact breaks/s). The player-like piste run was off the snow 12.7–29.5% of the time.
+4. **Pivoting an edged ski.** The auto-skid flips the feet from −17° to +11° at each transition, while the skis are still on a 45° edge. The swept edge digs in: 2.3 g, off, a 3.2 g landing, then one ski off for 0.3 s.
+
+**Tried and rejected:**
+- **Target velocities in the leg** (`LegTarget::vel` and `w`, so the damper acts on the tracking error). Hops went to 2.6–2.9/s: the targets are computed from the sensed state (the lean, the load-driven yield), so feeding their rate forward cancelled the damping that held the vertical. Reverted from the core.
+- **Capping the assist torque** (`UPCAP` 800 / 400 N·m): GS 0.23 / 0 hops, but piste turns still 0.47/s.
+- **A slower body line** (τ 0.25 s, 1.5 rad/s): GS 0, piste turns 0.09/s, but the player-like run was off the snow 13.8% of the time.
+- **Absorb 0:** the GS run fell at 9 s. Kept at 0.08.
+
+**Kept:**
+- **Upright assist** 30,000 / 3,000 → 6,000 N·m/rad / 1,340 N·m·s/rad (same damping ratio; `UPK` scales it for tests).
+- **`lead`** 15° → 20°.
+- **The feet pivot as the edges allow:** τ 0.12 s on flat skis, slowing linearly to 10% of that rate at a 25° edge. Real skiers pivot at the transition, where the skis are flat.
+- **Balance kept in a frame that follows the skis once they're thrown sideways.** Along the motion up to a 20° skid, turning to the skis' axis by 60°, with the skis' heading kept from flipping as a skid passes 90°.
+  - In a hockey stop, the felt braking is across the skis, so the body leans back against it and edges them.
+  - The edge-gated pivot alone had broken the stop: the skis went to 90°, stayed flat, and sped up 9.4 → 11.3 m/s. Now `stop` with lean brakes 9.5 → 3.8 m/s in 3 s. Without lean it brakes only slowly (9.5 → 9.1 m/s, edges creeping to 16°).
+
+**Results, with the game's auto-skid (rotary 0.2·tip):**
+
+| Run | Hops/s | Both skis off | One ski off | Peak g | Edge rate rms |
+|---|---|---|---|---|---|
+| GS, linked (was) | 0.58 | 4.5 % | 7.5 % | 8.8 | 63°/s |
+| GS, linked | 0 | 0 % | 0.8 % | 3.4 | 40°/s |
+| Piste, player-like (was) | 0.27 | 12.7 % | 5.4 % | 10.4 | 45°/s |
+| Piste, player-like | 0 | 1.0 % | 1.5 % | 4.8 | 35°/s |
+| Piste, linked (was) | 0.57 | 11.5 % | 7.5 % | 15.2 | 65°/s |
+| Piste, linked | 0 | 0 % | 0.8 % | 3.6 | 43°/s |
+| Face, linked | 0 | 0 % | – | 1.2 | 21°/s |
+
+- **Turning is kept:** piste linked edges −28…42° (turn rms 3.9 m/s²), player-like −47…48° (4.4 m/s²).
+- **The GS slows to 6–8 m/s:** at full tip the auto-skid's 18° brakes.
+
+**Still open:**
+- **Pure carving** (the skid held off) on level 0 still hops 0.22–0.28/s and is off the snow 24–27% of the time: speed builds to 20+ m/s, and the drops launch it.
+- **On the face** the player-like run reached 40 m/s skimming at 0.2 g, rolled one ski 70° in the air and fell. Speed control there is the powder-physics item.
+- **Level 0 powder** at 12 m/s now comes to a stop.

@@ -28,6 +28,20 @@ fn script(name: &str, t: f64) -> Commands {
                 c.rotary = env("ROT").unwrap_or(0.0) * c.tip;
             }
         }
+        // A player-like stick: tip held at a random level for 0.4–1.5 s at
+        // a time (deterministic, PSEED).
+        "player" if t > 0.6 => {
+            let mut x = env("PSEED").unwrap_or(1.0) as u64 * 2654435761 + 12345;
+            let mut lcg = || { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (x >> 33) as f64 / (1u64 << 31) as f64 };
+            let mut t1 = 0.6;
+            let mut tip = 0.0;
+            while t1 <= t {
+                tip = [-1.0, -0.5, 0.0, 0.5, 1.0][(lcg() * 5.0) as usize % 5];
+                t1 += 0.4 + 1.1 * lcg();
+            }
+            c.tip = tip;
+            c.rotary = env("ROT").unwrap_or(0.2) * tip;
+        }
         "flex" => c.flex = if (t * 1.5).floor() as i64 % 2 == 0 { -1.0 } else { 1.0 },
         "rotary" if t > 0.6 => {
             c.rotary = 1.0;
@@ -36,7 +50,7 @@ fn script(name: &str, t: f64) -> Commands {
         // Flight branch: "skate" pushes are taken in main().
         // Flight branch: CMD="tip,fore_aft,flex,rotary" held from 0.6 s;
         // "stop" skids the skis 90° across the motion from 1.5 s.
-        "stop" if t > 1.5 => c.rotary = 1.0,
+        "stop" if t > 1.5 => { c.rotary = 1.0; c.tip = env("STOPTIP").unwrap_or(0.0); }
         // "popstop": crouch, then extend (unweight) and pivot at once.
         "popstop" if t > 0.9 => { c.flex = if t < 1.5 { -1.0 } else { 1.0 }; if t > 1.5 { c.rotary = 1.0; } }
         // Flight branch: the browser check's keys, right 2.5 s then left.
@@ -73,6 +87,7 @@ fn main() {
     let (mut win, mut worst) = ((0.0, 0.0), 0.0f64);
     // Wobble metrics (flight build): after 1 s, hops (both skis off the
     // snow for over 20 ms), peak and >3 g time, RMS edge and trunk roll rates.
+    let (mut breaks, mut air_t, mut one_t, mut h_prev, mut bounce2) = (0u32, 0.0f64, 0.0f64, f64::NAN, 0.0f64);
     let (mut hops, mut off_t, mut peak_g, mut hi_g, mut e_prev, mut e_rate2, mut roll2, mut nm, mut mt) = (0u32, 0.0f64, 0.0f64, 0.0f64, f64::NAN, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
     // GOV=1: the client's effort governor (clients/play/worker.js).
     let gov = std::env::var("GOV").is_ok();
@@ -143,8 +158,15 @@ fn main() {
         if row.t > 1.0 + launch_t {
             mt += row.h;
             if row.columns == [0, 0] {
+                if off_t == 0.0 {
+                    breaks += 1;
+                }
                 off_t += row.h;
+                air_t += row.h;
             } else {
+                if row.columns[0] == 0 || row.columns[1] == 0 {
+                    one_t += row.h;
+                }
                 if off_t > 0.02 {
                     hops += 1;
                 }
@@ -162,6 +184,11 @@ fn main() {
             let tr = &s.world.bodies[s.skier.trunk];
             let vh = tr.v * (1.0 / tr.v.norm().max(1e-6));
             roll2 += tr.w.dot(vh) * tr.w.dot(vh);
+            let hh = s.trunk_height();
+            if h_prev.is_finite() {
+                bounce2 += ((hh - h_prev) / row.h) * ((hh - h_prev) / row.h);
+            }
+            h_prev = hh;
             nm += 1.0;
         }
         if row.t >= next {
@@ -171,7 +198,11 @@ fn main() {
             if std::env::var("DBG_TRUNK").is_ok() {
                 let tr = &s.world.bodies[s.skier.trunk];
                 let th = s.world.snow.terrain.height(tr.x.x, tr.x.y);
-                println!("        trunk z-ground {:.3} vz {:+.2} landings {}", tr.x.z - th, tr.v.z, s.landings);
+                let n = s.world.snow.terrain.normal(tr.x.x, tr.x.y);
+                let legs = s.skier.legs(&s.world);
+                let rd = [0, 1].map(|k| legs.legs[k].reading(&s.world.bodies[s.skier.trunk].state(), &s.world.bodies[s.skier.boots[k]].state()));
+                let bm: f64 = s.skier.boots.iter().map(|&b| s.world.bodies[b].mass).sum();
+                println!("        trunk z-ground {:.3} vn {:+.2} | leg dz cm {:+5.1} {:+5.1}, leg Fz {:6.0} {:6.0} | tgt z {:.3} | trunk mass {:.0} boots+skis? {:.0} landings {}", tr.x.z - th, tr.v.dot(n), rd[0].delta.z * 100.0, rd[1].delta.z * 100.0, -rd[0].force.z, -rd[1].force.z, legs.legs[0].target.pos.z, tr.mass, bm, s.landings);
             }
             let d = s.ski_depth();
             println!("        depth L {:5.1} R {:5.1} cm, cols {:?}; rider w {:.2} lean want {:+5.1} felt {:+5.1} lean {:+5.1} turn {:+5.1}/{:+5.1}", d[0] * 100.0, d[1] * 100.0, row.columns, st.contact, st.lean_want.to_degrees(), st.lean_felt.to_degrees(), st.lean.to_degrees(), st.turn_want, st.turn_felt);
@@ -203,6 +234,7 @@ fn main() {
             println!("RETRY {}", m.lines().take(14).collect::<Vec<_>>().join("\n      "));
         }
     }
+    println!("BOUNCE: contact breaks {:.2}/s, both off {:.1}%, one off {:.1}%, trunk height rate rms {:.2} m/s", breaks as f64 / mt.max(1e-9), 100.0 * air_t / mt.max(1e-9), 100.0 * one_t / mt.max(1e-9), (bounce2 / nm.max(1.0)).sqrt());
     println!("WOBBLE over {mt:.1} s: hops {:.2}/s, peak g {peak_g:.1}, >3 g {:.1}%, edge rate rms {:.0} deg/s, trunk roll rate rms {:.0} deg/s", hops as f64 / mt.max(1e-9), 100.0 * hi_g / mt.max(1e-9), (e_rate2 / nm.max(1.0)).sqrt(), (roll2 / nm.max(1.0)).sqrt().to_degrees());
     println!("worst 0.25 s window RT {worst:.2}");
     if gov {

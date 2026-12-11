@@ -106,6 +106,14 @@ pub struct RiderParams {
     pub fore_aft: f64,
     /// Largest foot rotation against the trunk (rad) under `rotary`.
     pub rotary: f64,
+    /// Pivoting: the feet turn toward `rotary` with this time constant (s)
+    /// on flat skis, ever slower as the edges rise, down to `pivot_min` of
+    /// that rate at `pivot_edge` (rad) and above. An edged ski swept across
+    /// hard snow digs in (2–3 g, then off the snow), so the feet pivot at
+    /// the transition, where the skis are flat, as real skiers do.
+    pub pivot_tau: f64,
+    pub pivot_edge: f64,
+    pub pivot_min: f64,
     /// Felt load (share of body weight) at which the feet count as off
     /// the snow, and fully on it.
     pub load_off: f64,
@@ -132,13 +140,16 @@ impl Default for RiderParams {
             stance: 0.22,
             hip_below: 0.20,
             hip_half: 0.10,
-            lead: 15f64.to_radians(),
+            lead: 20f64.to_radians(),
             ride_height: 0.60,
             absorb: 0.08,
             turn_g: 2.0,
             turn_radius: 8.0,
             fore_aft: 0.10,
             rotary: 90f64.to_radians(),
+            pivot_tau: 0.12,
+            pivot_edge: 25f64.to_radians(),
+            pivot_min: 0.1,
             load_off: 0.15,
             load_on: 0.35,
             line_tau: 0.15,
@@ -180,6 +191,8 @@ pub struct Rider {
     last_t: f64,
     /// The body line (world), and the legs' yield (m).
     up: Option<Vec3>,
+    /// The skis' heading on the snow (world, unit).
+    heading: Option<Vec3>,
     give: f64,
     /// The snow normal in the trunk frame, carried to the present.
     normal: Vec3,
@@ -197,7 +210,7 @@ fn rot(u: Vec3, a: f64) -> Mat3 {
 
 impl Rider {
     pub fn new(params: RiderParams) -> Self {
-        Self { params, hist: VecDeque::new(), feel: None, cmd: Commands::default(), last_t: f64::NAN, give: 0.0, up: None, normal: Vec3::Z, state: RiderState { up_world: Vec3::Z, contact: 1.0, ..RiderState::default() } }
+        Self { params, hist: VecDeque::new(), feel: None, cmd: Commands::default(), last_t: f64::NAN, give: 0.0, heading: None, up: None, normal: Vec3::Z, state: RiderState { up_world: Vec3::Z, contact: 1.0, ..RiderState::default() } }
     }
 
     /// The commands as the body carries them out (smoothed toward the
@@ -213,9 +226,10 @@ impl Rider {
         let dt = if self.last_t.is_finite() { (s.t - self.last_t).max(0.0) } else { 0.0 };
         self.last_t = s.t;
         let lp = |tau: f64| if dt > 0.0 { dt / (tau + dt) } else { 1.0 };
-        // Voluntary movement toward the commands; the feet turn slower
-        // than the body tips (0.35 s, flight build).
-        let (a, ar) = (lp(p.move_tau), lp(0.35));
+        // Voluntary movement toward the commands; the feet pivot as the
+        // edges allow (the body's lean from the snow, as last felt).
+        let edge_now = det::atan2(self.normal.y, self.normal.z).abs();
+        let (a, ar) = (lp(p.move_tau), lp(p.pivot_tau) * (1.0 - edge_now / p.pivot_edge).clamp(p.pivot_min, 1.0));
         let c = &mut self.cmd;
         c.tip += (cmd.tip.clamp(-1.0, 1.0) - c.tip) * a;
         c.fore_aft += (cmd.fore_aft.clamp(-1.0, 1.0) - c.fore_aft) * a;
@@ -241,8 +255,21 @@ impl Rider {
         let n = d.snow_normal;
         let vt = d.trunk_v - n * d.trunk_v.dot(n);
         let speed = vt.norm();
-        let tx = d.trunk_rot.col(0);
-        let fwd = if speed > 0.5 { vt * (1.0 / speed) } else { unit(tx - n * tx.dot(n)) };
+        // The frame balance is kept in: along the motion while the skis run
+        // roughly along it, turning to the skis' own axis as they are
+        // thrown across it (20° to 60° of skid): in a hockey stop, leaning
+        // back against the braking is leaning across the skis, and edges
+        // them. The skis' mean heading is kept pointing the way it last did
+        // (it does not flip as a skid passes 90°).
+        let hx = d.trunk_rot.mul_vec(d.boot_rel[0].col(0) + d.boot_rel[1].col(0));
+        let hx = hx - n * hx.dot(n);
+        let along = if speed > 0.5 { vt * (1.0 / speed) } else { unit(d.trunk_rot.col(0) - n * d.trunk_rot.col(0).dot(n)) };
+        let prev = self.heading.unwrap_or(along);
+        let ski = if hx.norm() > 1e-3 { let h = unit(hx); if h.dot(prev) < 0.0 { -h } else { h } } else { along };
+        self.heading = Some(ski);
+        let skid = det::acos(ski.dot(along).abs().min(1.0));
+        let b = ((skid - 20f64.to_radians()) / 40f64.to_radians()).clamp(0.0, 1.0);
+        let fwd = if speed > 0.5 { unit(along * (1.0 - b) + (if ski.dot(along) < 0.0 { -ski } else { ski }) * b + ski * 1e-6) } else { ski };
         let right = fwd.cross(n);
         // Turn: asked (tip) and felt (the path's sideways acceleration,
         // from the felt force: a = F/m + g).

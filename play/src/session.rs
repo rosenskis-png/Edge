@@ -155,6 +155,8 @@ pub struct Upright {
     pub k: f64,
     pub k_yaw: f64,
     pub c: f64,
+    /// Largest torque (N·m; 0, none), approached smoothly.
+    pub cap: f64,
 }
 
 impl Upright {
@@ -168,7 +170,9 @@ impl Upright {
         let f = f - up * f.dot(up);
         let e = z.cross(up) + st.r.col(0).cross(f) * T::cst(self.k_yaw / self.k);
         let w = st.w;
-        out[0] = edge_core::body::Wrench { f: Vec3::<T>::zero(), t: e * T::cst(self.k) - w * T::cst(self.c) };
+        let t = e * T::cst(self.k) - w * T::cst(self.c);
+        let t = if self.cap > 0.0 { let u = t.norm() * (1.0 / self.cap); t * (T::cst(1.0) / (u * u + 1.0).sqrt()) } else { t };
+        out[0] = edge_core::body::Wrench { f: Vec3::<T>::zero(), t };
     }
 }
 
@@ -350,7 +354,7 @@ impl Session {
         let rot = Mat3::from_cols(fx, n.cross(fx), n);
         let envf = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
         let d = RiderParams::default();
-        let rp = RiderParams { absorb: envf("ABSORB").unwrap_or(d.absorb), lead: envf("LEAD").map_or(d.lead, f64::to_radians), ride_height: envf("RIDEH").unwrap_or(d.ride_height), line_tau: envf("LINETAU").unwrap_or(d.line_tau), turn_g: envf("TURNG").unwrap_or(d.turn_g), line_rate: envf("LINERATE").unwrap_or(d.line_rate), ..d };
+        let rp = RiderParams { pivot_min: envf("PIVMIN").unwrap_or(d.pivot_min), pivot_edge: envf("PIVEDGE").map_or(d.pivot_edge, f64::to_radians), absorb: envf("ABSORB").unwrap_or(d.absorb), lead: envf("LEAD").map_or(d.lead, f64::to_radians), ride_height: envf("RIDEH").unwrap_or(d.ride_height), line_tau: envf("LINETAU").unwrap_or(d.line_tau), turn_g: envf("TURNG").unwrap_or(d.turn_g), line_rate: envf("LINERATE").unwrap_or(d.line_rate), ..d };
         let design = mossner_ski(run.ski.unwrap_or(cfg.ski));
         let mut skis = Vec::new();
         let mut contacts = Vec::new();
@@ -384,7 +388,7 @@ impl Session {
         let drag = world.add_system(Box::new(AirDrag { body: skier.trunk, k: AIR_K }));
         let push = world.add_system(Box::new(Push { body: skier.trunk, f: Vec3::ZERO }));
         let rock_push = skier.boots.map(|b| world.add_system(Box::new(Push { body: b, f: Vec3::ZERO })));
-        let upright = world.add_system(Box::new(Upright { body: skier.trunk, up: n, fwd: Vec3::X, k: UPRIGHT_K, k_yaw: UPRIGHT_K_YAW, c: UPRIGHT_C }));
+        let upright = world.add_system(Box::new(Upright { body: skier.trunk, up: n, fwd: Vec3::X, k: UPRIGHT_K * std::env::var("UPK").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0), k_yaw: UPRIGHT_K_YAW, c: UPRIGHT_C * std::env::var("UPK").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0).sqrt(), cap: std::env::var("UPCAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0) }));
         let contacts: Vec<SystemId> = contacts.into_iter().map(|c| world.add_system(Box::new(c))).collect();
         // Deep-snow prototype: the snow above a buried ski's top (powder.rs).
         let mut nodes = Vec::new();
@@ -825,9 +829,15 @@ pub const AIR_K: f64 = 0.25;
 /// Effort levels: (iteration budget, accept tolerance m/s).
 pub const EFFORT: [(usize, f64); 3] = [(6, 0.05), (4, 1.0), (3, 3.0)];
 
-/// Upright assist stiffness (N·m/rad) and damping (N·m·s/rad).
-pub const UPRIGHT_K: f64 = 30000.0;
-pub const UPRIGHT_C: f64 = 3000.0;
+/// Upright assist stiffness (N·m/rad) and damping (N·m·s/rad). Rider v2
+/// (2026-12-11): 30000/3000 → 6000/1340 (same damping ratio). At 30000 the
+/// assist, an external torque ~50× gravity's at a 30° lean, swung a leaned
+/// body upright over its pinned feet faster than the legs could follow:
+/// the feet were driven into the snow (2–3 g) and the skier launched at
+/// the end of every turn. `UPK` scales both (c by its root), `UPCAP` caps
+/// the torque, for tests.
+pub const UPRIGHT_K: f64 = 6000.0;
+pub const UPRIGHT_C: f64 = 1340.0;
 /// Heading hold (N·m/rad): the trunk turns with the skis.
 pub const UPRIGHT_K_YAW: f64 = 3000.0;
 
