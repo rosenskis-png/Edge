@@ -17,6 +17,7 @@ use edge_core::system::{EvalCtx, ForceSystem, TermBodies};
 use edge_core::world::{SystemId, World};
 
 use crate::brain::{Brain, Input, Sense};
+use crate::platform::{Hold, Rotary};
 use crate::terrain::Area;
 
 /// Air drag on the body: ½ρ·C_dA·|v|·v, C_dA 0.5 m² (an upright skier;
@@ -84,14 +85,28 @@ pub struct StepInfo {
     pub columns: [u32; 2],
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Log {
+    pub hold: [f64; 2],
+    pub hold_raw: [f64; 2],
+    pub roll: [f64; 2],
+    pub side: [f64; 2],
+    pub pitch: [f64; 2],
+}
+
 pub struct Session {
     pub world: World,
     pub area: Arc<Area>,
     pub skis: [SkiModel; 2],
     pub contacts: [SystemId; 2],
     pub boots: [BodyId; 2],
+    /// The platform (the skier's mass, the legs' hips) and the upper body
+    /// (its yaw inertia, the rotary effort's reaction).
     pub body: BodyId,
+    pub torso: BodyId,
     pub stance: SystemId,
+    pub hold: SystemId,
+    pub rotary: SystemId,
     pub drag: SystemId,
     pub brain: Brain,
     pub input: Input,
@@ -101,18 +116,30 @@ pub struct Session {
     pub failed: bool,
     pub last: StepInfo,
     pub steps: u64,
-    /// Seconds a fall condition has held.
+    /// Seconds a fall condition has held, and the hold saturated.
     fall_t: f64,
+    sat_t: f64,
+    /// The hold's work and the logs (0018 platform): hold roll and pitch
+    /// torque (N·m), each foot's roll torque against the platform (N·m) and
+    /// sideways force (the adductor demand, N).
+    pub hold_work: f64,
+    pub log: Log,
 }
 
-/// Hip to ankle (the boot's centre) at mid-stroke; the hips below the
-/// centre of mass and half their spacing (m).
-const LEG: f64 = 0.72;
-const HIP_BELOW: f64 = 0.15;
-const HIP_HALF: f64 = 0.10;
+/// The platform's layout: hips beside its centre of mass, hip to ankle
+/// (the boot's centre) at mid-stroke, half the skis' spacing (m); the
+/// platform and the upper body's yaw inertia (kg, kg·m²).
+const HIP_HALF: f64 = 0.11;
+const LEG: f64 = 0.80;
 const HALF_STANCE: f64 = 0.11;
-const BODY_MASS: f64 = 67.0;
-const BOOT_MASS: f64 = 6.7;
+const PLATFORM_MASS: f64 = 57.0;
+const TORSO_MASS: f64 = 10.0;
+const TORSO_YAW: f64 = 1.8;
+const BOOT_MASS: f64 = 7.0;
+
+fn envf(k: &str, d: f64) -> f64 {
+    std::env::var(k).map_or(d, |v| v.parse().unwrap())
+}
 
 impl Session {
     pub fn new(area: Arc<Area>, snow_k: u32, ski: &str, fid: Fidelity) -> Self {
@@ -186,45 +213,75 @@ impl Session {
         let mut joints = Vec::new();
         let kb = |kx: f64| [kx, BINDING_K, BINDING_K, BINDING_KR, BINDING_KR, BINDING_KR];
         let cb = |k: [f64; 6]| k.map(|x| x * BINDING_BETA);
-        let mut knee_mid = Vec3::ZERO;
+        let mut mid = Vec3::ZERO;
+        let mut ankles = Vec::new();
+        let noboot = std::env::var("BOOTS").is_err();
         for s in &skis {
             let (toe, heel) = (s.toe.expect("binding"), s.heel.expect("binding"));
             let (bt, bh) = (s.bodies[toe.node], s.bodies[heel.node]);
             let (tw, hw) = (world.bodies[bt].point(toe.local), world.bodies[bh].point(heel.local));
             let centre = (tw + hw) * 0.5 + rot.mul_vec(Vec3::new(0.0, 0.0, 0.1));
+            mid += centre * 0.5;
+            if noboot {
+                // No boot body: the leg ends on the rod's body under the toe
+                // piece, at the boot's centre (the stiff bindings and the
+                // light boot were the solve's stiffest part).
+                let st = &world.bodies[bt];
+                ankles.push(st.q.to_mat().tmul_vec(centre - st.x));
+                boots.push(bt);
+                continue;
+            }
+            ankles.push(Vec3::ZERO);
             let b = world.add_body(Body::new("boot", BOOT_MASS, box_inertia(BOOT_MASS, [0.3, 0.12, 0.2]), centre, q));
             let states = world.states();
             joints.push(Joint6::at_rest(b, &states[b], bt, &states[bt], tw, &rot, kb(BINDING_K), cb(kb(BINDING_K))));
             joints.push(Joint6::at_rest(b, &states[b], bh, &states[bh], hw, &rot, kb(HEEL_K_LONG), cb(kb(HEEL_K_LONG))));
-            knee_mid += centre * 0.5;
             boots.push(b);
         }
-        world.add_system(Box::new(Joints::new("binding", joints)));
-        // The trunk: a rigid body with hips either side below the centre of
-        // mass (option 2: 0018's upgrade brought forward); each leg a capped
-        // impedance from its hip to its boot (`skier::Legs`, 0017), every
-        // force internal.
-        let com = knee_mid + n * (LEG + HIP_BELOW);
-        let body = world.add_body(Body::new("skier", BODY_MASS, box_inertia(BODY_MASS, [0.25, 0.35, 0.9]), com, q));
-        let mass = BODY_MASS + 2.0 * BOOT_MASS + skis.iter().map(|s| s.bodies.iter().map(|&b| world.bodies[b].mass).sum::<f64>()).sum::<f64>();
-        let mut lp = LegParams::expert(BODY_MASS + 2.0 * BOOT_MASS);
-        // The vertical axis is a goal force (the preload, set by the brain)
-        // over a soft spring and a damper.
-        lp.k[2] = 1500.0;
-        lp.c[2] = 600.0;
+        if !joints.is_empty() {
+            world.add_system(Box::new(Joints::new("binding", joints)));
+        }
+        // The platform (the user's picture): one body carrying the skier's
+        // mass, hips either side of its centre of mass; each foot (the boot)
+        // on a capped six-axis impedance (`skier::Legs`, exact Jacobians):
+        // stiff fore-aft and sideways (locked width), stiff yaw, a capped
+        // edging roll, a compliant capped pitch, and a goal force over a soft
+        // spring along the platform's z.
+        let com = mid + Vec3::Z * LEG;
+        let qp = Quat::from_mat(&Mat3::from_cols(Vec3::new(fwd.x, fwd.y, 0.0) * (1.0 / (fwd.x * fwd.x + fwd.y * fwd.y).sqrt()), Vec3::Z.cross(Vec3::new(fwd.x, fwd.y, 0.0)) * (1.0 / (fwd.x * fwd.x + fwd.y * fwd.y).sqrt()), Vec3::Z));
+        let body = world.add_body(Body::new("platform", PLATFORM_MASS, box_inertia(PLATFORM_MASS, [0.25, 0.35, 0.9]), com, qp));
+        let torso = world.add_body(Body::new("upper body", TORSO_MASS, Mat3::diag(Vec3::new(0.3, 0.3, TORSO_YAW)), com, qp));
+        {
+            let states = world.states();
+            let pr = states[body].r;
+            let kt = [1e5, 1e5, 1e5, 1e4, 1e4, 0.0];
+            let ct = [2e3, 2e3, 2e3, 100.0, 100.0, 0.0];
+            world.add_system(Box::new(Joints::new("waist", vec![Joint6::at_rest(body, &states[body], torso, &states[torso], com, &pr, kt, ct)])));
+        }
+        let carried = PLATFORM_MASS + TORSO_MASS;
+        let mass = carried + 2.0 * BOOT_MASS + skis.iter().map(|s| s.bodies.iter().map(|&b| world.bodies[b].mass).sum::<f64>()).sum::<f64>();
+        let mut lp = LegParams::expert(carried);
+        lp.k = [4.0e4, 4.0e4, 1500.0, 1500.0, 300.0, 3.0e3];
+        lp.c = [1.5e3, 1.5e3, 600.0, 30.0, 40.0, 60.0];
+        lp.limit = [3000.0, 3000.0, 15.0 * carried, 120.0, 150.0, 300.0];
+        lp.len_min = 0.55;
+        lp.len_max = 0.95;
         let states = world.states();
         let legs: Vec<Leg> = boots
             .iter()
             .enumerate()
             .map(|(k, &b)| {
                 let side = if k == 0 { 1.0 } else { -1.0 };
-                let hip = Vec3::new(0.0, side * HIP_HALF, -HIP_BELOW);
+                let hip = Vec3::new(0.0, side * HIP_HALF, 0.0);
                 let (sa, sb) = (&states[body], &states[b]);
-                let target_pos = sa.r.tmul_vec(sb.x - (sa.x + sa.r.mul_vec(hip)));
-                Leg { body, boot: b, hip, ankle: Vec3::ZERO, target_pos, target_rot: sa.r.transpose().mul(&sb.r), preload: 0.5 * BODY_MASS * 9.81, p: lp }
+                let ankle = ankles[k];
+                let target_pos = sa.r.tmul_vec(sb.x + sb.r.mul_vec(ankle) - (sa.x + sa.r.mul_vec(hip)));
+                Leg { body, boot: b, hip, ankle, target_pos, target_rot: sa.r.transpose().mul(&sb.r), preload: 0.5 * carried * 9.81, p: lp }
             })
             .collect();
         let stance = world.add_system(Box::new(Legs { legs }));
+        let hold = world.add_system(Box::new(Hold { body, up: Vec3::Z, roll_axis: Vec3::new(fwd.x, fwd.y, 0.0) * (1.0 / (fwd.x * fwd.x + fwd.y * fwd.y).sqrt()), pitch_axis: Vec3::Z.cross(Vec3::new(fwd.x, fwd.y, 0.0)) * (1.0 / (fwd.x * fwd.x + fwd.y * fwd.y).sqrt()), k: envf("HOLDK", 1500.0), c: envf("HOLDC", 500.0), cap_roll: envf("HOLDCAP", 100.0), cap_pitch: envf("HOLDCAP", 100.0) }));
+        let rotary = world.add_system(Box::new(Rotary { platform: body, torso, effort: 0.0, k: 20.0, c: 10.0 }));
         let drag = world.add_system(Box::new(Drag { body, cda: 0.5 }));
         let r_sc = skis[0].profile.sidecut_radius();
         let mut cs = contacts.into_iter();
@@ -232,7 +289,7 @@ impl Session {
         let c1 = world.add_system(Box::new(cs.next().unwrap()));
         let mut it = skis.into_iter();
         let skis = [it.next().unwrap(), it.next().unwrap()];
-        Self { world, area, skis, contacts: [c0, c1], boots: [boots[0], boots[1]], body, stance, drag, brain: { let mut b = Brain::new(); b.p.half_stance = HALF_STANCE; b }, input: Input::default(), mass, r_sc, fallen: None, failed: false, last: StepInfo::default(), steps: 0, fall_t: 0.0 }
+        Self { world, area, skis, contacts: [c0, c1], boots: [boots[0], boots[1]], body, torso, stance, hold, rotary, drag, brain: Brain::new(), input: Input::default(), mass, r_sc, fallen: None, failed: false, last: StepInfo::default(), steps: 0, fall_t: 0.0, sat_t: 0.0, hold_work: 0.0, log: Log::default() }
     }
 
     pub fn contact(&self, k: usize) -> &ColumnContact {
@@ -259,33 +316,36 @@ impl Session {
             return false;
         }
         let states = self.world.states();
-        let soles: Vec<(Vec3, Vec3)> = self.boots.iter().map(|&b| {
-            let s = &states[b];
-            let r = s.r.mul_vec(Vec3::new(0.0, 0.0, -0.1));
-            (s.x + r, s.v + s.w.cross(r))
-        }).collect();
         let body = &states[self.body];
+        let legs_now = self.world.system::<Legs>(self.stance).legs.clone();
+        let stroke = [0, 1].map(|k| {
+            let l = &legs_now[k];
+            let (h, a) = l.ends(body, &states[l.boot]);
+            -body.r.tmul_vec(a - h).z
+        });
         let sense = Sense {
             h: self.world.h(),
-            com: body.x,
-            com_v: body.v,
-            body_rot: body.r,
+            v: body.v,
+            w: body.w,
+            support_v: (states[self.boots[0]].v + states[self.boots[1]].v) * 0.5,
+            rot: body.r,
             n: self.normal(),
-            support: (soles[0].0 + soles[1].0) * 0.5,
-            support_v: (soles[0].1 + soles[1].1) * 0.5,
+            stroke,
             boot_rot: [states[self.boots[0]].r, states[self.boots[1]].r],
-            feet: [soles[0].0, soles[1].0],
-            load: [self.load(0), self.load(1)],
             columns: [self.contact(0).last_columns as u32, self.contact(1).last_columns as u32],
-            r_sc: self.r_sc,
-            mass: BODY_MASS,
+            hold: self.log.hold_raw,
+            mass: PLATFORM_MASS + TORSO_MASS,
         };
         let inp = self.input;
-        let mut legs_now = self.world.system::<Legs>(self.stance).legs.clone();
+        let mut legs_now = legs_now;
+        let mut hold = self.world.system::<Hold>(self.hold).clone();
+        let mut rotary = self.world.system::<Rotary>(self.rotary).clone();
         if std::env::var("NOBRAIN").is_err() {
-            self.brain.control(&sense, &inp, &mut legs_now);
+            self.brain.control(&sense, &inp, &mut legs_now, &mut hold, &mut rotary);
         }
         self.world.system_mut::<Legs>(self.stance).legs = legs_now;
+        *self.world.system_mut::<Hold>(self.hold) = hold;
+        *self.world.system_mut::<Rotary>(self.rotary) = rotary;
         match self.world.step_retry(RETRY_DEPTH) {
             Ok((s, solves)) => {
                 self.last = StepInfo { iters: s.iterations as u32, solves: solves as u32, columns: [self.contact(0).last_columns as u32, self.contact(1).last_columns as u32] };
@@ -306,8 +366,33 @@ impl Session {
             }
         }
         self.steps += 1;
+        self.record();
         self.observe_fall(&sense);
         true
+    }
+
+    /// The logs after a step: the hold's torques and work, each foot's roll
+    /// torque and sideways force against the platform.
+    fn record(&mut self) {
+        let states = self.world.states();
+        let b = &states[self.body];
+        let hold = self.world.system::<Hold>(self.hold);
+        let (rr, rp, tr, tp) = hold.torques(b);
+        self.hold_work += (tr * b.w.dot(hold.roll_axis) + tp * b.w.dot(hold.pitch_axis)).abs() * self.world.h();
+        let legs = &self.world.system::<Legs>(self.stance).legs;
+        let mut roll = [0.0; 2];
+        let mut side = [0.0; 2];
+        let mut pitch = [0.0; 2];
+        for (k, l) in legs.iter().enumerate() {
+            let (wa, _) = l.wrench(b, &states[l.boot]);
+            // The torque on the boot about the platform's x, and the force
+            // along its y (on the boot).
+            let (_, wb) = l.wrench(b, &states[l.boot]);
+            roll[k] = wb.t.dot(b.r.col(0));
+            pitch[k] = wb.t.dot(b.r.col(1));
+            side[k] = -wa.f.dot(b.r.col(1));
+        }
+        self.log = Log { hold: [tr, tp], hold_raw: [rr, rp], roll, side, pitch };
     }
 
     /// Falls are only observed (0018): the centre of mass near the snow, or
@@ -318,11 +403,16 @@ impl Session {
         }
         let b = &self.world.bodies[self.body];
         let above = (b.x.z - self.world.snow.terrain.height(b.x.x, b.x.y)) * s.n.z;
-        let tilt = (self.brain.out.theta - 0.5 * (self.brain.out.edge[0] + self.brain.out.edge[1])).abs();
-        let bad = above < 0.35 || tilt > 1.1;
-        self.fall_t = if bad { self.fall_t + s.h } else { 0.0 };
+        self.fall_t = if above < 0.35 { self.fall_t + s.h } else { 0.0 };
         if self.fall_t > 0.15 {
-            self.fallen = Some(if above < 0.35 { "down" } else { "thrown" });
+            self.fallen = Some("down");
+        }
+        // The hold stands in for the body's balance: held at its cap for
+        // 0.3 s or more, the skier would have fallen.
+        let sat = self.log.hold_raw[0].abs() > 100.0 || self.log.hold_raw[1].abs() > 100.0;
+        self.sat_t = if sat { self.sat_t + s.h } else { 0.0 };
+        if self.sat_t >= 0.3 && self.world.t > 2.0 {
+            self.fallen = Some("off balance");
         }
         let (x0, x1) = self.area.field.extent();
         if b.x.x < x0[0] + 5.0 || b.x.x > x0[1] - 5.0 || b.x.y < x1[0] + 5.0 || b.x.y > x1[1] - 5.0 {

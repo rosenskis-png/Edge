@@ -44,11 +44,12 @@ fn main() {
             let b = &s.world.bodies[s.body];
             let hz = |p: edge_core::math::Vec3| p.z - s.area.field.height(p.x, p.y);
             let (b0, b1) = (s.world.bodies[s.boots[0]].x, s.world.bodies[s.boots[1]].x);
-            let st = s.world.system::<edge_core::skier::Legs>(s.stance);
-            let rl: Vec<String> = st.legs.iter().map(|l| format!("{:.0}", l.preload)).collect();
-            println!("   body {:+.3} boots {:+.3} {:+.3} vz {:+.2} sep {:.3} roll_t {}", hz(b.x), hz(b0), hz(b1), b.v.z, (b0 - b1).norm(), rl.join("/"));
-            println!("t {:5.2} v {:5.2} x {:6.1} y {:6.1} θ {:+5.1} θeq {:+5.1} φcmd {:+5.1} edge {:+5.1}/{:+5.1} ang {:+5.1} load {:4.0}/{:4.0} goal {:4.0}/{:4.0} cols {}/{} it {:.1}{}",
-                s.world.t, s.speed(), b.x.x, b.x.y, o.theta.to_degrees(), o.theta_eq.to_degrees(), o.phi_cmd.to_degrees(), o.edge[0].to_degrees(), o.edge[1].to_degrees(), o.angulation.to_degrees(), s.load(0), s.load(1), o.goal[0], o.goal[1], s.last.columns[0], s.last.columns[1], its as f64 / n as f64,
+            let lg = &s.log;
+            let tilt = { let z = s.world.states()[s.body].r.col(2); z.y.atan2(z.z).to_degrees() };
+            println!("   body {:+.3} boots {:+.3} {:+.3} sep {:.3} tilt {:+5.1} hold {:+4.0}/{:+4.0} (raw {:+5.0}) work {:.0} J  roll {:+4.0}/{:+4.0} side {:+5.0}/{:+5.0} pitch {:+4.0}/{:+4.0}",
+                hz(b.x), hz(b0), hz(b1), (b0 - b1).norm(), tilt, lg.hold[0], lg.hold[1], lg.hold_raw[0], s.hold_work, lg.roll[0], lg.roll[1], lg.side[0], lg.side[1], lg.pitch[0], lg.pitch[1]);
+            println!("t {:5.2} v {:5.2} x {:6.1} y {:6.1} φbal {:+5.1} φcmd {:+5.1} edge {:+5.1}/{:+5.1} load {:4.0}/{:4.0} goal {:4.0}/{:4.0} cols {}/{} it {:.1}{}",
+                s.world.t, s.speed(), b.x.x, b.x.y, o.phi_bal.to_degrees(), o.phi_cmd.to_degrees(), o.edge[0].to_degrees(), o.edge[1].to_degrees(), s.load(0), s.load(1), o.goal[0], o.goal[1], s.last.columns[0], s.last.columns[1], its as f64 / n as f64,
                 s.fallen.map_or(String::new(), |f| format!("  FALLEN {f}")));
         }
     }

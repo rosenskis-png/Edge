@@ -52,12 +52,12 @@ pub extern "C" fn edge_ski_new(seed: u32, snow: u32, ski: u32, cell_mm: f64, rin
     S.with(|x| *x.borrow_mut() = Some(s));
 }
 
-/// The player's intent, each −1…1 (plough 0…1).
+/// The player's intent, each −1…1: edge, rotary effort, pressure, fore–aft.
 #[unsafe(no_mangle)]
-pub extern "C" fn edge_ski_input(edge: f64, skid: f64, press: f64, plough: f64) {
+pub extern "C" fn edge_ski_input(edge: f64, skid: f64, press: f64, fore: f64) {
     S.with(|x| {
         if let Some(s) = x.borrow_mut().as_mut() {
-            s.input = edge_ski::brain::Input { edge, skid, press, plough };
+            s.input = edge_ski::brain::Input { edge, skid, press, fore };
         }
     });
 }
@@ -82,7 +82,7 @@ fn push_pose(f: &mut Vec<f64>, x: Vec3, r: &Mat3) {
     }
 }
 
-/// The frame: header, body and boots (position, rotation columns), knees,
+/// The frame: header, platform and feet (position, rotation columns), ankles,
 /// then each ski's station count and stations (position, y, z, half
 /// width, load).
 #[unsafe(no_mangle)]
@@ -102,7 +102,7 @@ pub extern "C" fn edge_ski_frame() -> *const f64 {
         };
         let mut f = vec![
             w.t, w.h(), s.speed(), fallen, s.failed as u8 as f64, s.last.iters as f64, s.last.solves as f64, s.last.columns[0] as f64, s.last.columns[1] as f64,
-            o.theta, o.theta_eq, o.phi_cmd, o.edge[0], o.edge[1], o.angulation, s.load(0), s.load(1), o.goal[0], o.goal[1], o.contact, bd.v.x, bd.v.y, bd.v.z, w.snow.columns.cell(),
+            o.phi_bal, s.log.hold[0], o.phi_cmd, o.edge[0], o.edge[1], s.log.hold[1], s.load(0), s.load(1), o.goal[0], o.goal[1], o.contact, bd.v.x, bd.v.y, bd.v.z, w.snow.columns.cell(),
         ];
         debug_assert_eq!(f.len(), HEADER);
         push_pose(&mut f, bd.x, &bd.rot());
@@ -110,9 +110,9 @@ pub extern "C" fn edge_ski_frame() -> *const f64 {
             let b = &w.bodies[bt];
             push_pose(&mut f, b.x, &b.rot());
         }
-        let st = w.system::<edge_core::stance::Stance>(s.stance);
+        let st = w.system::<edge_core::skier::Legs>(s.stance);
         for leg in &st.legs {
-            let p = w.bodies[leg.boot].point(leg.knee);
+            let p = w.bodies[leg.boot].point(leg.ankle);
             f.extend_from_slice(&[p.x, p.y, p.z]);
         }
         let states = w.states();
