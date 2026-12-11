@@ -15,7 +15,8 @@ fn env(k: &str, d: f64) -> f64 {
 fn main() {
     let area = Arc::new(meadow(env("SEED", 1.0) as u64));
     let fid = Fidelity { cell: env("CELL", 10.0) * 1e-3, ring: env("RING", 40.0) * 1e-3, element: env("ELEM", 0.3), h: env("H", 2.0) * 1e-3 };
-    let mut s = Session::new(area, env("SNOW", 0.0) as u32, "ca", fid);
+    let ski = std::env::var("SKI").unwrap_or("ca".into());
+    let mut s = Session::new(area, env("SNOW", 0.0) as u32, &ski, fid);
     let script = std::env::var("SCRIPT").unwrap_or("turns".into());
     let (t_end, edge, per) = (env("T", 12.0), env("EDGE", 0.5), env("PER", 3.0));
     let wall = Instant::now();
@@ -43,8 +44,8 @@ fn main() {
             let b = &s.world.bodies[s.body];
             let hz = |p: edge_core::math::Vec3| p.z - s.area.field.height(p.x, p.y);
             let (b0, b1) = (s.world.bodies[s.boots[0]].x, s.world.bodies[s.boots[1]].x);
-            let st = s.world.system::<edge_core::stance::Stance>(s.stance);
-            let rl: Vec<String> = st.legs.iter().map(|l| format!("{:+.1}", l.roll.to_degrees())).collect();
+            let st = s.world.system::<edge_core::skier::Legs>(s.stance);
+            let rl: Vec<String> = st.legs.iter().map(|l| format!("{:.0}", l.preload)).collect();
             println!("   body {:+.3} boots {:+.3} {:+.3} vz {:+.2} sep {:.3} roll_t {}", hz(b.x), hz(b0), hz(b1), b.v.z, (b0 - b1).norm(), rl.join("/"));
             println!("t {:5.2} v {:5.2} x {:6.1} y {:6.1} θ {:+5.1} θeq {:+5.1} φcmd {:+5.1} edge {:+5.1}/{:+5.1} ang {:+5.1} load {:4.0}/{:4.0} goal {:4.0}/{:4.0} cols {}/{} it {:.1}{}",
                 s.world.t, s.speed(), b.x.x, b.x.y, o.theta.to_degrees(), o.theta_eq.to_degrees(), o.phi_cmd.to_degrees(), o.edge[0].to_degrees(), o.edge[1].to_degrees(), o.angulation.to_degrees(), s.load(0), s.load(1), o.goal[0], o.goal[1], s.last.columns[0], s.last.columns[1], its as f64 / n as f64,
