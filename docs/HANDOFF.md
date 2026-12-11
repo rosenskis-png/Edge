@@ -1,5 +1,8 @@
 # Handoff: state at 2026-12-10
 
+> **Ski-first build (2026-12-11, branch `claude/stoic-allen-7311eq`):** the playable prototype is at `/ski/` on Pages. See 0018 "Build results" for the platform, the hold's departure (250 N·m), the cost split, and what is open: the crossover, the convergence gate at the game's settings, threads.
+
+
 Edge is a ski game built on real ski–snow physics ([README](../README.md): the vision and the rules). The physics core runs on test benches; there is no game yet. The next step is a dev-playable prototype: [decision 0013](decisions/0013-playable-prototype.md).
 
 This file is the current state only. History lives in the decision records ([index](decisions/README.md)) and in git. Earlier versions of this file were a running log; it was rewritten on 2026-12-09 when the replaced station contact was removed from the code.

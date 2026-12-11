@@ -123,3 +123,12 @@ Fixture properties of the testing machine, not of the ski or the snow. No source
 | `BINDING_BETA` | 2·10⁻⁴ s | provisional | Binding damping c/k |
 | `GUIDE_KR` / `GUIDE_BETA` | 2·10⁵ N·m/rad / 2·10⁻³ s | provisional | Rotational guide holding the carriage's attitude; translation free |
 | Carriage | 40 kg, 0.3×0.12×0.2 m box | fixture | Load on one ski |
+
+## Ski-first game (0018, unsourced: game feel)
+| Value | Where | Source |
+|---|---|---|
+| Platform 57 kg, upper body 10 kg (yaw 1.8 kg·m²), hips ±0.11 m, leg 0.80 m | `ski/src/session.rs` | Main-thread spec; unsourced |
+| Leg impedance: x 4e4 N/m; y 3000 N/m, capped at 600 N; z 1500 N/m plus goal force; roll 1500 N·m/rad, capped at 120; pitch 300, capped at 150; yaw 3000 | `ski/src/session.rs` | Main-thread spec; unsourced |
+| Width bar 4e4 N/m, 1500 N·s/m | `ski/src/session.rs` | Unsourced |
+| Hold 1500 N·m/rad, 500 N·m·s, cap 250 N·m (specified 80–100) | `ski/src/session.rs` | Departure: see 0018 Build results |
+| Newton tolerance 1e-3 m/s | `ski/src/session.rs` | Flight build's game setting |

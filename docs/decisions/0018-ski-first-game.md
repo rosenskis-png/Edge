@@ -556,3 +556,21 @@ The largest angulation tried at each setting:
 - **Moguls and cliffs strain the height field.**
 - **Offline play** must be checked on the device before the flight.
 - **The six-axis estimates may be off.** Source them before tuning caps to them.
+
+## Build results (2026-12-11, branch `claude/stoic-allen-7311eq`)
+
+The prototype is played at `/ski/` on GitHub Pages (`clients/ski`). Measured, native, on the 4-core VM unless stated.
+
+- **Body: the two-ski platform** (the user's picture). One body carries the skier's mass. Each foot is the ski rod's body under the toe piece, on `skier::Legs`. An upper-body yaw inertia (1.8 kg·m²) takes the rotary effort's reaction.
+  - The boot bodies and their bindings were the solve's stiffest part: dropping them took Newton iterations from about 7 to about 5.5 a step and halved the cost.
+- **Balance hold (departure):** a capped torque on the platform, aimed at the specific force from the motion (yaw rate times speed across, the support's change of speed along).
+  - Reading it from the platform's own acceleration fed its tipping back (lesson 3), and reading it from the boots' velocity was too noisy.
+  - At the specified cap of 100 N·m the platform falls at turn changes at 7 m/s or more: the lean reaches 9° or more, and gravity's moment there equals the cap.
+  - The game ships with 250 N·m. This is a help from outside, logged as the hold's work.
+- **Crossover (in progress):** a width bar between the feet, with each leg's sideways axis a capped 600 N actuator aimed by the driver at the balance line. Not yet stable under a square-wave script.
+  - The steer-into-the-fall edge term pumped the edge to 48° and is off (`KSTEER`).
+- **Cost:** split per phase (`ski/examples/run.rs`). At default fidelity, line search was 2.3 s and residual plus Jacobian 2.4 s of 5.8 s per game second; retried steps were 121 of 3000. So the cost was solver work, not the contact.
+  - The flight build's opt-in solver settings were ported to the core (off by default; golden identical): iteration budget, line-search c2, guess without extrapolation, frozen-column margins.
+  - At tolerance 1e-3 (the flight build's), iterations fell from 5.6 to 1.9 a step and the cost to 2.5–3.0 s per game second on one core.
+  - c2 = 0.9 broke the solve. Station spacing 150 mm cost more.
+- **Not yet done:** the convergence gate at the game's settings against the reference (runner `SCRIPT=carve|stop`). WebAssembly threads (`coi-serviceworker`). Real-time play on the phone: the game runs in slow motion, and its HUD shows the factor.
