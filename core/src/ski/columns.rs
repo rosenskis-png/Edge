@@ -579,11 +579,33 @@ fn crease_band() -> f64 {
     2.0 * freeze_move()
 }
 
+/// Overrides of [`FREEZE_MOVE`] and [`FREEZE_MARGIN`] (f64 bits; NaN: none),
+/// set by [`set_freeze`]. Ported from the flight build.
+static FREEZE_SET: [std::sync::atomic::AtomicU64; 2] = [std::sync::atomic::AtomicU64::new(0x7ff8_0000_0000_0000), std::sync::atomic::AtomicU64::new(0x7ff8_0000_0000_0000)];
+
+/// Sets, for every column contact in the process, how far (m) a pose may
+/// move from the recording pose before the frozen lists are recorded anew,
+/// and their depth margin (m). A game may trade the column lists' reach
+/// for fewer recording passes (wider values); the defaults keep every pass
+/// within [`FREEZE_MOVE`] of its lists.
+pub fn set_freeze(move_m: f64, margin_m: f64) {
+    FREEZE_SET[0].store(move_m.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    FREEZE_SET[1].store(margin_m.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 fn freeze_move() -> f64 {
+    let o = f64::from_bits(FREEZE_SET[0].load(std::sync::atomic::Ordering::Relaxed));
+    if !o.is_nan() {
+        return o;
+    }
     static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var("FREEZE_MOVE").ok().and_then(|v| v.parse::<f64>().ok()).map_or(FREEZE_MOVE, |v| v * 1e-6))
 }
 fn freeze_margin() -> f64 {
+    let o = f64::from_bits(FREEZE_SET[1].load(std::sync::atomic::Ordering::Relaxed));
+    if !o.is_nan() {
+        return o;
+    }
     static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var("FREEZE_MARGIN").ok().and_then(|v| v.parse::<f64>().ok()).map_or(FREEZE_MARGIN, |v| v * 1e-6))
 }

@@ -17,7 +17,7 @@ use edge_core::system::{EvalCtx, ForceSystem, TermBodies};
 use edge_core::world::{SystemId, World};
 
 use crate::brain::{Brain, Input, Sense};
-use crate::platform::{Hold, Rotary};
+use crate::platform::{Hold, Rotary, Width};
 use crate::terrain::Area;
 
 /// Air drag on the body: ½ρ·C_dA·|v|·v, C_dA 0.5 m² (an upright skier;
@@ -92,6 +92,8 @@ pub struct Log {
     pub roll: [f64; 2],
     pub side: [f64; 2],
     pub pitch: [f64; 2],
+    /// The width bar's tension (N, + pulling the feet together).
+    pub width: f64,
 }
 
 pub struct Session {
@@ -107,6 +109,7 @@ pub struct Session {
     pub stance: SystemId,
     pub hold: SystemId,
     pub rotary: SystemId,
+    pub width: SystemId,
     pub drag: SystemId,
     pub brain: Brain,
     pub input: Input,
@@ -147,9 +150,17 @@ impl Session {
         world.newton.tol_velocity = COLUMN_NEWTON_TOL;
         world.newton.tol_residual = COLUMN_NEWTON_TOL;
         world.newton.chord = COLUMN_CHORD && std::env::var("NOCHORD").is_err();
-        if let Ok(t) = std::env::var("TOL") {
-            world.newton.tol_velocity = t.parse().unwrap();
-            world.newton.tol_residual = t.parse().unwrap();
+        // The flight build's speed settings (opt-in in the core): a looser
+        // tolerance, an iteration budget, a looser line search, wider frozen
+        // column lists.
+        world.newton.tol_velocity = envf("TOL", COLUMN_NEWTON_TOL);
+        world.newton.tol_residual = envf("TOL", COLUMN_NEWTON_TOL);
+        world.newton.accept_after = envf("ACCEPT", 0.0) as usize;
+        world.newton.accept_tol = envf("ACCEPT_TOL", 0.05);
+        world.newton.line_c2 = envf("C2", 0.25);
+        if let Ok(f) = std::env::var("FREEZE") {
+            let m: f64 = f.parse().unwrap();
+            edge_core::ski::columns::set_freeze(m * 1e-6, 3.0 * m * 1e-6);
         }
         if std::env::var("DEBUG").is_ok() {
             world.jump_report = Some(Vec::new());
@@ -176,7 +187,7 @@ impl Session {
         let fwd = (fwd - n * fwd.dot(n)) * (1.0 / fwd.norm());
         let rot = Mat3::from_cols(fwd, n.cross(fwd), n);
         let base = Vec3::new(sx, sy, area.field.height(sx, sy));
-        let disc = Discretization { element_length: fid.element, max_turn: std::env::var("TURN").map_or(0.08, |v| v.parse().unwrap()), station_spacing: 0.04 };
+        let disc = Discretization { element_length: fid.element, max_turn: std::env::var("TURN").map_or(0.08, |v| v.parse().unwrap()), station_spacing: envf("STATION", 40.0) * 1e-3 };
         let cs = ColumnSettings { ring_spacing: fid.ring, ..ColumnSettings::default() };
         let mut skis = Vec::new();
         let mut contacts = Vec::new();
@@ -261,9 +272,11 @@ impl Session {
         let carried = PLATFORM_MASS + TORSO_MASS;
         let mass = carried + 2.0 * BOOT_MASS + skis.iter().map(|s| s.bodies.iter().map(|&b| world.bodies[b].mass).sum::<f64>()).sum::<f64>();
         let mut lp = LegParams::expert(carried);
-        lp.k = [4.0e4, 4.0e4, 1500.0, 1500.0, 300.0, 3.0e3];
-        lp.c = [1.5e3, 1.5e3, 600.0, 30.0, 40.0, 60.0];
-        lp.limit = [3000.0, 3000.0, 15.0 * carried, 120.0, 150.0, 300.0];
+        // Sideways: a soft capped actuator the driver aims (the crossover,
+        // 0018's long leg / short leg); the width is held by the bar.
+        lp.k = [4.0e4, envf("KY", 3000.0), 1500.0, 1500.0, 300.0, 3.0e3];
+        lp.c = [1.5e3, envf("CY", 600.0), 600.0, 30.0, 40.0, 60.0];
+        lp.limit = [3000.0, envf("FY", 600.0), 15.0 * carried, 120.0, 150.0, 300.0];
         lp.len_min = 0.55;
         lp.len_max = 0.95;
         let states = world.states();
@@ -279,6 +292,12 @@ impl Session {
                 Leg { body, boot: b, hip, ankle, target_pos, target_rot: sa.r.transpose().mul(&sb.r), preload: 0.5 * carried * 9.81, p: lp }
             })
             .collect();
+        let width = {
+            let (a, b) = (boots[0], boots[1]);
+            let (pa, pb) = (ankles[0], ankles[1]);
+            let w0 = ((states[b].x + states[b].r.mul_vec(pb)) - (states[a].x + states[a].r.mul_vec(pa))).norm();
+            world.add_system(Box::new(Width { a, b, pa, pb, w0, k: 4.0e4, c: 1.5e3 }))
+        };
         let stance = world.add_system(Box::new(Legs { legs }));
         let hold = world.add_system(Box::new(Hold { body, up: Vec3::Z, roll_axis: Vec3::new(fwd.x, fwd.y, 0.0) * (1.0 / (fwd.x * fwd.x + fwd.y * fwd.y).sqrt()), pitch_axis: Vec3::Z.cross(Vec3::new(fwd.x, fwd.y, 0.0)) * (1.0 / (fwd.x * fwd.x + fwd.y * fwd.y).sqrt()), k: envf("HOLDK", 1500.0), c: envf("HOLDC", 500.0), cap_roll: envf("HOLDCAP", 100.0), cap_pitch: envf("HOLDCAP", 100.0) }));
         let rotary = world.add_system(Box::new(Rotary { platform: body, torso, effort: 0.0, k: 20.0, c: 10.0 }));
@@ -289,7 +308,7 @@ impl Session {
         let c1 = world.add_system(Box::new(cs.next().unwrap()));
         let mut it = skis.into_iter();
         let skis = [it.next().unwrap(), it.next().unwrap()];
-        Self { world, area, skis, contacts: [c0, c1], boots: [boots[0], boots[1]], body, torso, stance, hold, rotary, drag, brain: Brain::new(), input: Input::default(), mass, r_sc, fallen: None, failed: false, last: StepInfo::default(), steps: 0, fall_t: 0.0, sat_t: 0.0, hold_work: 0.0, log: Log::default() }
+        Self { world, area, skis, contacts: [c0, c1], boots: [boots[0], boots[1]], body, torso, stance, hold, rotary, width, drag, brain: Brain::new(), input: Input::default(), mass, r_sc, fallen: None, failed: false, last: StepInfo::default(), steps: 0, fall_t: 0.0, sat_t: 0.0, hold_work: 0.0, log: Log::default() }
     }
 
     pub fn contact(&self, k: usize) -> &ColumnContact {
@@ -328,6 +347,15 @@ impl Session {
             v: body.v,
             w: body.w,
             support_v: (states[self.boots[0]].v + states[self.boots[1]].v) * 0.5,
+            com: body.x,
+            support: {
+                let base = |k: usize| {
+                    let l = &legs_now[k];
+                    let sb = &states[l.boot];
+                    sb.x + sb.r.mul_vec(l.ankle) + sb.r.col(2) * (-crate::brain::BASE_BELOW)
+                };
+                (base(0) + base(1)) * 0.5
+            },
             rot: body.r,
             n: self.normal(),
             stroke,
@@ -392,7 +420,7 @@ impl Session {
             pitch[k] = wb.t.dot(b.r.col(1));
             side[k] = -wa.f.dot(b.r.col(1));
         }
-        self.log = Log { hold: [tr, tp], hold_raw: [rr, rp], roll, side, pitch };
+        self.log = Log { hold: [tr, tp], hold_raw: [rr, rp], roll, side, pitch, width: { let w = self.world.system::<Width>(self.width); w.tension(&states[w.a], &states[w.b]) } };
     }
 
     /// Falls are only observed (0018): the centre of mass near the snow, or

@@ -11,7 +11,7 @@ use edge_core::skier::Leg;
 use crate::platform::{Hold, Rotary};
 
 /// The boot's centre (the ankle) above the ski's base (m).
-const BASE_BELOW: f64 = 0.13;
+pub const BASE_BELOW: f64 = 0.13;
 
 /// What the player asks, each in −1…1 (left positive for edge and skid).
 #[derive(Clone, Copy, Debug, Default)]
@@ -34,6 +34,10 @@ pub struct Sense {
     /// The boots' mean velocity: the support's motion, where the balance
     /// direction is read (the platform's own tipping never feeds it).
     pub support_v: Vec3,
+    /// The centre of mass (the platform's) and the skis' bases under the
+    /// feet, mean (world).
+    pub com: Vec3,
+    pub support: Vec3,
     pub rot: Mat3,
     pub n: Vec3,
     /// Each leg's hip-to-ankle along the platform's z (m).
@@ -144,8 +148,11 @@ impl Brain {
         // Steer into the fall (0017 lesson 4): a platform leaning past what
         // the turn holds up gets more edge that way, so the turn tightens
         // and rights it; at a transition the old turn finishes first.
-        let zp = s.rot.col(2);
-        let lean = det::asin(zp.cross(hold.up).dot(hold.roll_axis).clamp(-1.0, 1.0));
+        // The lean: the support line (bases to centre of mass) against the
+        // balance direction, about the travel (0017 lesson 1).
+        let sl = s.com - s.support;
+        let sl = sl * (1.0 / sl.norm().max(1e-9));
+        let lean = det::asin(sl.cross(hold.up).dot(hold.roll_axis).clamp(-1.0, 1.0));
         let lean_rate = -s.w.dot(hold.roll_axis);
         let fix = p.k_steer * (lean + p.tau_steer * lean_rate);
         let want = (e.signum() * e.abs().powf(1.3) * p.max_edge + fix).clamp(-p.max_edge, p.max_edge);
@@ -180,6 +187,7 @@ impl Brain {
         let mean = 0.5 * (s.stroke[0] + s.stroke[1]);
         self.centre_mean = (self.centre_mean + p.k_centre * (len - mean) * s.h * contact).clamp(-0.5 * s.mass * g, 0.5 * s.mass * g);
         let np = s.rot.tmul_vec(n);
+        let up_p = s.rot.tmul_vec(hold.up);
         // Steer the support under the fall (0017 lesson 4), slowly: a hold
         // carrying a steady torque means the centre of mass is off the
         // support by about torque/weight, and the feet step that way.
@@ -200,7 +208,12 @@ impl Brain {
             // geometric support): a rolled foot swings its base out from
             // under the ankle, so the ankle is placed the other way.
             let base = target_rot.mul_vec(Vec3::new(0.0, 0.0, -BASE_BELOW * std::env::var("BASEF").map_or(0.6, |v| v.parse().unwrap())));
-            leg.target_pos = Vec3::new(fx, -base.y + self.trim.y, -len - (np.x * fx + np.y * yk) / np.z.max(0.3));
+            // The crossover: both legs' sideways actuators (capped) aim the
+            // support at the balance line through the centre of mass, so the
+            // legs tilt together (long and short) and the width stays
+            // locked by the bar between the feet.
+            let y_des = -(len + BASE_BELOW) * up_p.y / up_p.z.max(0.3);
+            leg.target_pos = Vec3::new(fx, y_des - base.y + self.trim.y, -len - (np.x * fx + np.y * yk) / np.z.max(0.3));
             leg.target_rot = target_rot;
         }
         rotary.effort = inp.skid.clamp(-1.0, 1.0) * p.max_rotary;

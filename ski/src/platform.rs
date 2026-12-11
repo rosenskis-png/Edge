@@ -105,3 +105,56 @@ impl ForceSystem for Rotary {
     }
     forward_terms!();
 }
+
+/// The stance's width, locked between the feet (not each foot's spot under
+/// the platform, which would forbid the crossover's sideways tilt of both
+/// legs): a stiff damped bar between the two ankles. Its force is the
+/// adductors' demand.
+#[derive(Clone, Debug)]
+pub struct Width {
+    pub a: BodyId,
+    pub b: BodyId,
+    pub pa: Vec3,
+    pub pb: Vec3,
+    pub w0: f64,
+    pub k: f64,
+    pub c: f64,
+}
+
+impl Width {
+    fn term<T: Real>(&self, _i: usize, _ctx: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
+        let (sa, sb) = (&s[0], &s[1]);
+        let (ra, rb) = (sa.r.mul_vec_cst(self.pa), sb.r.mul_vec_cst(self.pb));
+        let d = (sb.x + rb) - (sa.x + ra);
+        let len = d.dot(d).sqrt();
+        let u = d * (T::cst(1.0) / len);
+        let rate = u.dot((sb.v + sb.w.cross(rb)) - (sa.v + sa.w.cross(ra)));
+        // Positive: the bar pulls the feet together.
+        let f = (len - T::cst(self.w0)) * self.k + rate * self.c;
+        out[0] = Wrench::at(u * f, ra);
+        out[1] = Wrench::at(u * (-f), rb);
+    }
+
+    /// The bar's tension (N): positive pulling the feet together.
+    pub fn tension(&self, sa: &BodyState<f64>, sb: &BodyState<f64>) -> f64 {
+        let (ra, rb) = (sa.r.mul_vec(self.pa), sb.r.mul_vec(self.pb));
+        let d = (sb.x + rb) - (sa.x + ra);
+        let len = d.norm();
+        let u = d * (1.0 / len);
+        let rate = u.dot((sb.v + sb.w.cross(rb)) - (sa.v + sa.w.cross(ra)));
+        (len - self.w0) * self.k + rate * self.c
+    }
+}
+
+impl ForceSystem for Width {
+    fn name(&self) -> &str {
+        "width"
+    }
+    fn term_count(&self) -> usize {
+        1
+    }
+    fn term_bodies(&self, _i: usize) -> TermBodies {
+        TermBodies::two(self.a, self.b)
+    }
+    forward_terms!();
+}
