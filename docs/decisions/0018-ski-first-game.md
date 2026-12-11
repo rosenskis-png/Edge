@@ -56,7 +56,7 @@
 **The trap this build sits closest to** is the README's first prototype: "the player set the edge angle directly; a balance rig with no delay and unlimited strength held the rider upright; a yaw reflex held the skid angle; with the reflex off, every ski spun out within seconds." What is different here, and must stay different:
 - Each ski is a full body with mass and roll freedom, there are two of them, and the snow has memory.
 - Every effort has human size, rate and compliance, so the snow visibly moves the ski.
-- Linear momentum and yaw are exact. The roll and pitch error is measured every step and can end in a fall.
+- Momentum is conserved. Each leg's force acts along a line through the centre of mass, so no torque is absorbed from nowhere. Falls come from the balance failing.
 - With the triggers released, nothing holds the skis toward the direction of travel.
 
 ## The ski first: the six forces at the binding (the heart of the work)
@@ -92,22 +92,84 @@ These estimates are first principles only. Six-component force plates between sk
 - **That table answers "what forces does the ski need to behave correctly".** Compare it with the estimates above and with measured binding loads.
 - **Do this before designing any control.**
 
-### The model: a centroidal skier driven by effort
-- **The body** is one rigid body carrying the skier's mass less boots and skis: about 72.6 of 86 kg, as in 0017. It sits at the centre of mass.
-  - Its translation is free: gravity, air drag and the legs move it.
-  - Its yaw is free, with a body's yaw inertia of about 1–3 kg·m².
-  - Its roll and pitch are held level: by a very large inertia, or by a kinematic attitude whose constraint torque is measured. Choose whichever Newton tolerates.
-- **The legs** are `edge_core::skier::Legs` (0017), with both hips at the centre of mass.
-  - Each is an internal, collinear 6-DOF impedance, running about 0.45–0.95 m from the centre of mass to the ankle.
-  - **Roll, pitch and yaw are efforts, not servos.** The stick asks for an edge, a fore–aft or a skid. The leg applies the torque a skier would while trying: an impedance toward that intent, with the stiffness of boot and leg, and the caps and rise rates from the table.
-  - The stiffness must be soft enough that the snow's moment visibly moves the ski: chatter, deflection, wash-out. 0017's legs are far too strong and stiff for this (roll 3 kN·m/rad, capped at 300 N·m). With them the cap is never reached, so the edge is in effect set directly. That is what the user does not want.
-  - **The vertical axis is a pressure controller** (next section).
-  - **Across:** the brain places the centre of mass on the resultant's line. It uses the snow force from the last step, smoothed over at most 30 ms, and a feed-forward from the intended edge. The edge stays within lean ± about 35° of angulation (knees and hips).
-- **The balance error becomes an attitude.**
-  - With collinear internal legs and light skis, the torque the roll and pitch hold supplies is the snow's moment about the centre of mass, Σ (pᵢ − c) × Fᵢ. It is zero when a real body would be balanced; the skis' inertia makes it exact.
-  - It is integrated into an attitude, θ̈ = τ / I_b, with I_b about 10–15 kg·m² (judgement). The attitude is drawn on the cosmetic body.
-  - The brain corrects it by placing the centre of mass past the resultant's line, so the snow supplies the restoring moment.
-  - Past about 30° the skier falls. This is the build's one unreal element on the body side, and it is measured every step.
+### The model: a point mass on two collinear legs
+Adopted from a body-model design the user supplied (2026-12-11), with the changes noted below.
+
+**Mass and state.**
+- **The split is at the knee.** Everything below it moves with the ski: ski, binding, boot, shank and foot, about 9.5 kg per side (0017's 6.7 kg boot bodies plus the ski).
+- **Everything above the knee is the body:** one point mass at the centre of mass, about 66–72 kg.
+- **The body's state** is its position and velocity, free under gravity, drag and the legs. It also has an upper-body heading, with a yaw inertia of about 1.8 kg·m², which exists so that rotary torque has something to push against. There is no roll or pitch state.
+
+**The leg's force acts along a line through the centre of mass.**
+- Each leg is a massless link from the hip to its binding. In the first version the hip sits at the centre of mass.
+- It is an impedance toward a target hip position in its ski's frame, along three axes:
+  - fore: fore–aft lean;
+  - length: extension;
+  - lateral: angulation plus stance.
+- **What a leg can do, split in two:**
+  - The axial part is extension. It is clamped to [−pull, push]. Push falls when the leg is deeply flexed, and as it extends faster (0017's force–velocity limit).
+  - The transverse part exists only through joint moments, M = d × F⊥. Its pitch component is clamped to [−M_back, M_fwd] and its roll component to ±M_roll. These stand for the boot-leveraged ankle, and knee and hip angulation.
+- **Rebuild the force** as F = F_a·u + (M × d)/|d|², so that d × F = M.
+  - The body gets +F, and the ski gets −F along the line through the hip.
+  - Angular momentum is conserved, and nothing absorbs a free torque.
+- **What follows:**
+  - Balance is a real inverted pendulum. The centre of mass falls sideways relative to the ski when the capped moments can't hold it.
+  - Tip and tail pressure comes from the pitch moment.
+  - The edge is inclination plus angulation, both geometric.
+
+**Implement it in the core.**
+- Write it as a force system inside the implicit solve, like `skier::Legs`, which is already internal and collinear. Use `det` maths.
+- The supplied design's explicit split (the snow step, then the body) and its TypeScript skeleton are pseudo-code here.
+
+**Angulation compliance.**
+- The hip target in the ski's frame gives a roll stiffness of about K_l·L².
+- The supplied 8 kN/m gives about 6.5 kN·m/rad. A 100 N·m moment from the snow would then move the ski by less than 1°, so the angulation would in effect be set directly.
+- Use the compliance of boot and knee instead (source the boots' lateral stiffness), so that the snow's 30–120 N·m moves the ski by degrees.
+
+**Balance by steering into the fall,** like a bicycle.
+- **The player's edge intent φ_cmd sets the steady state.** The brain balances by steering around it: φ = φ_cmd + k_θ·(θ − θ_eq) + d_θ·θ̇.
+  - θ is the measured inclination. θ_eq is the lean the turn at φ_cmd needs.
+  - In steady state θ = θ_eq, and the edge is the player's.
+  - Leaning in too far raises the edge, and the tighter turn pushes the centre of mass back out.
+  - The angulation sent to the legs is φ − θ, within ±35°.
+- **No delay:** the brain has perfect state. The supplied design's 40 and 100 ms delays are dropped.
+- **The internal model is the skis' own measured behaviour.**
+  - θ_eq comes from the radius the ski actually carves at each edge, speed and snow, tabulated in step one. An expert knows their skis.
+  - It is not Howe's acos(R/R_sc). That gives zero edge whenever v² > g·R_sc·tan θ, which at 25 m/s on a 30 m ski means any lean below 65°. That is where racing happens.
+- **A quasi-static check.** With Howe's radius, and edge = lean plus a fixed angulation, a carve corrects itself only when tan φ > 2/sin 2θ, i.e. φ ≥ 63.4°. Below that, balance needs the steering.
+
+**Fore–aft, rotary, the vertical axis and falls.**
+- **Fore–aft:** a capture-point reflex along the ski, x_cp = d_t + ḋ_t/√(g/L).
+  - It shifts the fore target back when the snow grabs and the body pitches forward, with a low gain and no delay.
+  - The player's toe pressure comes through the order table: stick, then the opposite trigger.
+- **Rotary:** a torque about the ski's normal drives the ski's heading, relative to the upper body, toward the trigger's intent.
+  - The intent is the skid against the travel, converted into a heading against the body, within ±40°.
+  - The upper body takes −τ.
+- **The vertical axis is the goal-pressure controller** (next section). It replaces the supplied design's lagged feedforward. Absorption by lag is a damped pogo: a 10 cm compression at 15 kN/m adds 1.5 kN.
+- **Falls are only observed:** the centre of mass comes within about 0.3 m of the snow, or a moment cap stays saturated for 200 ms or more while the centre of mass keeps diverging.
+
+**Starting parameters** (judgement, to source):
+
+| Parameter | Value | Note |
+|---|---|---|
+| Body mass | 66–72 kg | above the knee |
+| Ski assembly | about 9.5 kg each | ski, binding, boot, shank, foot |
+| Upper-body yaw inertia | 1.8 kg·m² | the rotary reaction |
+| Leg length, binding to centre of mass | 0.55–1.00 m | |
+| Half stance | 0.12 m | |
+| Push | 0017's force–velocity law (F0 about 30 N/kg for both legs, v0 3 m/s, eccentric up to 1.6×), falling to 40% at full flex | The supplied 2,500 N per leg, with no speed dependence, is about 2.5× Samozino's F0. |
+| Pull | 300 N | |
+| Pitch moment caps, forward / back | 250 / 150 N·m | |
+| Roll moment cap | 200 N·m | with boot-and-knee compliance |
+| Rotary stiffness / damping / cap | 120 N·m/rad / 10 N·m·s/rad / 60 N·m | |
+| Slew limits | 1.5 m/s on length, lateral and fore; 5 rad/s on rotary | human joint speed |
+| Delays | none | the user's call (2026-12-10) |
+
+**Known limits** (from the supplied design):
+- **The body has no roll or pitch inertia,** so in the air the legs tilt the skis with nothing to react against. Upgrade to a full rigid body when jumps and spins matter.
+- **The hips sit at the centre of mass.** Real hips are about 20 cm apart and below it.
+- **Rotary acts about the ski's normal,** not the leg's axis. Switching it would couple rotation into edging (knee steering).
+- **There are no poles.**
 
 ### The legs as shock absorbers: a goal pressure for each ski
 The user has said this several times. An elite skier uses the legs as shock absorbers, passively and actively, pulling a ski up over a bump and pushing it down into a hollow to keep each ski near a goal pressure. That is the vertical axis's whole job.
@@ -131,13 +193,13 @@ The user has said this several times. An elite skier uses the legs as shock abso
   - A yaw effort on flat skis counter-rotates the body, and the pivot stops at the end of the hip's range.
   - Edged skis anchor the yaw, and the body unwinds against them.
   - A pop frees the pivot.
-- **Catching an edge:** a sudden side force swings the resultant faster than the centre of mass can follow, so the attitude grows and the skier falls. Order 4 of the order table should come from here.
-- **The balance limit at low speed:** the edge saturates at the lean plus the angulation range.
+- **Catching an edge:** a sudden side force saturates the roll or pitch moment, and the body is thrown. Order 4 of the order table should come from here.
+- **No hard carve at low speed:** there isn't enough turn to balance the lean, so the centre of mass falls inward.
 - **Bumps beyond the stroke** throw the skier off the snow.
 
 ### Measured on every run
 - each binding's six components;
-- the balance error and the attitude;
+- how saturated each moment cap is, and how far the centre of mass sits off the line of the snow's resultant;
 - each ski's pressure against its goal;
 - the edge tried for against the edge reached;
 - the skid angle;
@@ -149,17 +211,19 @@ The recorded binding loads and the centre of mass's path become the body's targe
 ### Alternatives considered
 - **The bench carriage as it is.** It needs an outside roll spring, has unbounded strength and no balance. Keep it only as the reference to compare feel against, and as the instrument for step one.
 - **Edge and skid as stiff targets with a cap.** This was this record's first draft. It is in effect direct control, because the cap is never reached.
+- **Leg couples on the boots, reacted by a frozen roll and pitch whose torque is the measured balance error.** This was the second draft. The collinear legs replace it, since they need no such sink.
 - **A dynamic trunk with balance.** That is the later body thread.
 
 ## Controls
 **A gamepad first.** A DualSense pairs with an iPhone over Bluetooth, and Safari's Gamepad API reads it. Bluetooth is normally allowed in flight mode: check on the device. The scheme is the user's, from `docs/controls.md`:
-- **Left stick across:** the edge the skier tries for, on both skis, with an expo response. It is turned into an edging effort (M_x), not a set angle.
+- **Left stick across:** the edge the skier tries for, on both skis, with an expo response. It is turned into an edging effort (M_x), not a set angle. It sets the steady state; the brain steers around it to keep balance.
 - **L2 and R2:** the skid the skier tries for, 0–90° against the direction of travel. It is turned into a rotary effort (M_z), with the order table and its latch.
   - Both triggers together make a snowplough: each ski splayed 0–25°, on its inside edge.
   - Below about 2 m/s, "against the travel" is undefined. There the triggers turn the skis against the body instead, to step round.
 - **Right stick:** each ski's goal pressure. Resting is normal, up is heavy and extended, down is light and tucked, and a quick flick from down to up is a pop. The absorbing itself is automatic (the goal-pressure legs).
 - **R3:** the camera. **△:** first person. **Options:** the menu and the map.
 - **Left stick up and down:** unassigned in the first build.
+- **An alternative to test:** long leg / short leg on the triggers, as the supplied design proposes. Each trigger extends its own leg, so the weight transfer and the edge change come from the same movement. Compare it with the user's mapping.
 
 **Touch as the fallback.**
 - The left thumb is a sideways stick for the edge.
@@ -279,7 +343,7 @@ Record each setting in `docs/constants.md`.
 - A small map in a corner, and the full map in the menu. The map only shows where things are: the player skis there.
 
 **Falls.**
-- A fall is the balance failing (the attitude past its limit), or an impact the snow and legs can't take: the legs' skeleton stops reached above a load to be set and recorded.
+- A fall is the balance failing (the fall observer above), or an impact the snow and legs can't take: the legs' skeleton stops reached above a load to be set and recorded.
 - After a fall, the client's ragdoll plays (drawn only), then the player restarts at the last station passed.
 
 ## The client
@@ -297,7 +361,7 @@ Record each setting in `docs/constants.md`.
   - the five worst spikes, one line each, with fixed fields: time, cause, ms, solves, iterations, columns per ski, speed, edge, load.
   - Full rows stay on the device and are exported only when asked.
 - **The cosmetic body is drawn only.**
-  - The pelvis is at the centre of mass, tilted by the attitude.
+  - The pelvis is at the centre of mass. The trunk leans along the legs' mean line.
   - The legs are drawn by two-bone IK to the boots, with the shin following the boot's roll (locked ankle). The arms follow the lean.
 - **The camera.**
   - Third person follows the direction of travel, not the pelvis.
@@ -306,6 +370,13 @@ Record each setting in `docs/constants.md`.
 - **Draw the snow near the skier with the physics' own interpolation.** In the flight build the drawn surface lay above the physics surface in hollows, and the skis looked buried.
 
 ## Tests: is it good?
+- **The supplied design's scenarios:**
+  - **Stand:** the leg force equals the body's weight within 1%, with under 1 mm of drift in 10 s.
+  - **Steady carve on a 20° slope:** the radius is within 10% of the ski's measured radius at the measured edge, and the lean matches the balance relation, with the slope's share of gravity included.
+  - **Slow carve at 4 m/s:** the skier falls inward.
+  - **Edge catch on a hard ridge:** the caps saturate, and above some ridge height the fall observer fires.
+  - **Pivot, weighted against unweighted:** more counter-rotation when weighted.
+  - **Ski swap:** a 13 m sidecut against a 30 m one changes the radius, with no change in this layer.
 - **The binding table** from step one, and the same six components recorded in play. The play values must stay inside the table's ranges and the human caps.
 - **Bumps:** each ski's pressure held within a band over a mogul line at speed. Air only when the bumps outrun the stroke.
 - **Headless tests** use the exact client mapping, and player-like scripts with random holds of edge, triggers and legs (lesson 5).
@@ -325,7 +396,7 @@ Record each setting in `docs/constants.md`.
   - a tighter carve;
   - a caught edge and a fall.
 - **Free-yaw linked turns,** triggers released, on soft and average piste, for 30 s, with no spin-out. If they spin out, stop: it is a physics question for the snow thread (HANDOFF Open 1), never a case for a yaw reflex.
-- **Golden, identity and clippy** as in `CLAUDE.md`. A core change made for the game, such as the attitude option, must leave golden identical.
+- **Golden, identity and clippy** as in `CLAUDE.md`. A core change made for the game, such as the collinear legs, must leave golden identical.
 - **On the phone:** the cost probe and the recorder.
 
 ## Stages, each something to play or watch
@@ -398,7 +469,8 @@ It is learning work, on its own branch. Each item goes in the departure ledger u
 - **The phone's gap may not close** at converged settings. Apply the stop rule.
 - **Free skis may spin out** (Open 1). That is physics, not a case for a reflex.
 - **Placing the centre of mass on the resultant could feed chatter back** (lesson 4). Perfect state helps, but the force itself chatters on firm snow. Smooth it over at most 30 ms, feed forward from the command, and measure.
-- **A huge roll and pitch inertia may hurt Newton's conditioning.** The fallback is a kinematic attitude with its constraint torque measured.
+- **The hip target in the ski's frame closes a loop through the contact,** because the snow's roll moves the target. Measure chatter, and soften the compliance before adding any filtering.
+- **The point mass has no roll or pitch inertia,** so airs and spins need the rigid-body upgrade.
 - **Moguls and cliffs strain the height field.**
 - **Offline play** must be checked on the device before the flight.
 - **The six-axis estimates may be off.** Source them before tuning caps to them.
