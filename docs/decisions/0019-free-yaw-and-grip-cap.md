@@ -239,6 +239,25 @@ Mössner's Δ at the Table 1 means: elastic 2.32 / 10.47 m and hypoplastic 0.85 
 
 **Open.** GS's early radius (about 12 % tight): the ski's bend under load on hard snow, or the load split between the skis at the start (outer 364 N, inner 483 N after settling).
 
+## Open 4: columns along the normal, scoped and not built (2026-12-12)
+**What the law needs.** Take a column at plan (x, y) whose axis is the terrain's unit normal n there, under a face z = α + βx + γy with N_f = (−β, −γ, 1). Then:
+- **Depth.** Its depth along n is δ_n = κ·dv, with κ = 1/(n·N_f) and dv the vertical depth. This is exact for the face plane.
+- **Cross-section.** It is c²/n_z.
+- **Forces.** The energy Σ (c²/n_z)·W(δ_n) gives vertex forces along N_f with the same barycentric map as now. The weights become κ/n_z, and the moment arms become X = x − δ_n·κ·n_x and Y = y − δ_n·κ·n_y. The extra term comes from κ's dependence on the face's slopes.
+- **Crushing friction.** It acts on the load along n, p·c²/n_z. Its direction is across the edge in the tangent plane, (n × t)/|n × t|, and its gate is the face's slope relative to n.
+- **Memory.** The raises and the swept patches go in normal depth. The swept ribbon's depth along n is (S − p)·n plus the tangent-plane correction, regularized in n·nn where today it is regularized in nn_z.
+- **The flat case.** With n = ẑ all of this is today's law, so a flat world stays bit-identical.
+
+**Why it is not built.**
+- **Steep faces.** Every pass parametrizes a face as z over (x, y) and skips faces whose world normal points up. On a steep pitch with the edge set into the hill (a 40° slope and a 60° edge), the base face overhangs in world coordinates while it faces the snow along n. Those are the cases this item exists for, and a per-column κ cannot represent them.
+- **Where the fix lives.** The fix is rasterizing in a snow frame (0014 Open 1): a frame per world or per region, with the column grid fixed in it. A per-column κ would then cover only the local deviations from that frame.
+- **The cost.** The frozen moments would need about 20 sums instead of 9 to stay exact, or every column would go through the dual path.
+- **The game thread** carries its own version under its departure ledger (0018).
+
+**Measured meanwhile:**
+- On the sledge (13°, 35° edges), tilting the terrain under vertical columns instead of tilting gravity moves Δ by 0.07–0.17 m and the time by 1–3 % (Open 7 above).
+- A world on one mean pitch is exact today: tilt gravity by the pitch, and let the terrain carry only the deviations from it.
+
 ## Open
 - The 65° residual against tan θ.
 - The disturbed 0.25 ms stiff-reload run.
