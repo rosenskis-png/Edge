@@ -1,0 +1,132 @@
+# 0019: Free yaw of a released ski, and what sets the grip cap
+
+**Status:** measured 2026-12-12 (HANDOFF Open 1 and Open 5). Nothing in the physics is changed. The bench gained knobs, and a reload change is proposed, not built.
+- **Free yaw.** A flat or low-edged ski is nearly yaw-neutral on the snow. A released ski keeps the turn's yaw rate, and a ski at a low edge spins out because nothing in the snow stops it. That is physics, not an artefact: the skier is the yaw stabiliser.
+- **Grip cap.** The cap comes from the groove floor springing back under the ski's sidewall behind a sideways-moving edge. A closed form from k_e reproduces the measured caps. At 65°, half of the cap at the bench's default 2 ms step was the step.
+
+## Bench (`cornering ca`, no physics change)
+- **New knobs:**
+  - `CRUSH=onset,hardening`: a crush-front snow (the game's soft snow is 1.5e3,2e5).
+  - `KE`: the reload, in units of H_V or of the hardening.
+  - `W0`, `B0`: launch yaw rate and slip, not held.
+  - `RELEASE=t0,rate,edge2`: the held edge moves to edge2 from t0.
+  - `CN`: a diagnostic damper on the carriage's vertical velocity.
+- **Settings for every run:**
+  - `DRIVE=path F=0 PITCH_FREE=1`. The snow alone turns the carriage, and the roll spring holds the edge (a perfectly balanced invisible skier).
+  - Stuben is H_V 0.67 at 0.5 mm cells. Soft is `CRUSH=1.5e3,2e5` at 5 mm.
+  - The carriage's yaw inertia is about 0.8 kg·m² (carriage 0.37, plus the ski).
+  - Side and drag are the snow force over the second half, per its vertical, across and along the path.
+
+## Open 1: a released or low-edged ski
+**Release after a carve.** 30° at 8 m/s, edge to 0 at 180°/s from t = 1 s:
+
+| Case | Before release | After |
+|---|---|---|
+| Stuben, pitch free | R 11.1 m, slip −0.7° | slip −15° at 1.3 s → −87° at 2.8 s; yaw rate steady 47–50°/s (the carve's was 41°/s) |
+| Soft, pitch free | R 12.5 m, slip −0.4° | slip −11° → −71°; rate decays 45 → 37°/s |
+| Stuben, pitch held (load centroid 13 cm aft) | R 12.4 m | slip swings ±6° and dies: a weathervane |
+| Soft, pitch held | spins out *during* the carve (−35° at 0.4 s), 40 mm sinkage | the bench's pitch hold digs an end in; pitch free carves cleanly |
+
+**Flat ski launched spinning.** 0.7 rad/s (40°/s), edge 0:
+
+| Snow, speed | Yaw rate, early → late (°/s) | Slip at 1.9 s |
+|---|---|---|
+| Stuben, 8 m/s | 37 → 34–36, rising again past 45° of slip | −66° |
+| Stuben, 4 m/s | 35 → 27 | −56° |
+| Soft, 8 m/s | 35 → 24 | −54° |
+| Soft, 4 m/s | 31 → 15 | −40° |
+
+**Coulomb yaw damping explains it in size.** A flat ski's yaw damping is c = μN·L²·cos²β/(12v).
+- With μ 0.04, N 448 N and L 1.55 m, c is 0.2 N·m·s at 8 m/s and 0.45 at 4 m/s.
+- The load centroid sits 1 cm ahead of the yaw axis. That gives a divergent μN·x_N ≈ 0.18 N·m.
+- The two balance near 40 and 20°/s at β = 45°, against about 35 and 27°/s measured.
+- Soft snow damps more, through the plowing of a ski sunk 28 mm.
+- The sign of the load centroid's offset decides stability. With the load aft, the ski tracks; with it forward, the ski pivots. That is the instructor's rule.
+
+**Linked turn through flat** (30° → −30° at 180°/s): both snows engage the new edge and carve the new turn with no yaw help.
+- Stuben: R −11 m, slip 0.7° within 1.5 s, with a transient of 6°.
+- Soft: slip 0.5° within 0.5 s.
+
+**Low edges, free, 8 m/s.**
+- At 5° and 10° the ski yaws at or above v/R_e (R_e 10.3 m). The path follows R = v²/(g·side), which is 76 and 28 m. So slip reaches −90° by 1.5 s.
+- **Held at a fixed slip,** the yaw torque needed to keep it there:
+
+| Edge | Slip 5° | Slip 15° | Side | Drag |
+|---|---|---|---|---|
+| 5° | −0.7 N·m | −0.6 N·m | 0.085 | 0.05–0.06 |
+| 10° | +0.7 | +1.8 | 0.23 | 0.06–0.10 |
+| 20° | +1.1 | +1.5 | 0.42 | 0.08–0.15 |
+| 10°, soft | −0.1 | 0.0 | 0.28 | 0.08–0.12 |
+
+**Verdict.**
+- The snow has no divergent yaw instability, and no forebody-plowing spin: the moments involved are around 1 N·m.
+- What the external single-ski lab saw as a residual drift is the turn's yaw momentum carried into a flat ski. Its own continuation test agrees: removing the incoming yaw rate removes the drift.
+- A real skier's legs and body stop the rotation. The game's binding yaw couple must supply that yaw *damping*. A few N·m holds any steady skid on a flat or low-edged ski, so a cap of 15–20 N·m is ample.
+- No snow-model change.
+
+## Open 5: the grip cap
+**Held skids.** V 10 m/s. The side force is across the path; at 7° of slip the across-ski force is about 1 % higher.
+
+| Edge, slip | Step | k_e = 2·H_V | 10 (preset) | 100 | 1000 |
+|---|---|---|---|---|---|
+| 45°, −2.3° | 2 ms | 0.34 | 0.81 | 0.96 | 1.00 |
+| 45°, −2.3° | 0.5 ms | 0.36 | 0.86 | | |
+| 65°, −7° | 2 ms | 0.34 | 0.68 | 0.90 | 0.94 |
+| 65°, −7° | 1 ms | | | | 1.57 |
+| 65°, −7° | 0.5 ms | | 1.21 | | 1.79 |
+| 65°, −7° | 0.25 ms | | 1.23 | | 1.64 (disturbed: R_e reads 2.0 m) |
+
+**Ruled out as the 65° limit at 2 ms:**
+- *Cell size,* at k_e 1000: 0.94 / 0.91 / 0.88 at 0.5 / 0.25 / 0.125 mm. At k_e 10: 0.68 / 0.75 at 0.5 / 0.25 mm.
+- *The carriage's vertical mode:* `CN=5000`, about 0.4 of critical, gives 0.67 and 0.89.
+- *Larger slips:* at −14° it reads 0.64 (k_e 10) and 0.84 (k_e 1000); at −25°, 0.58 and 0.54.
+
+**Mechanism: the springback zone under the sidewall.**
+- Behind an edge moving sideways, the crushed floor springs back by δ_e = p/k_e.
+- At edge θ, the ski's sidewall leaves the edge at 90° − θ to the horizontal, so it rests on the sprung-back floor over a plan width δ_e·tanθ. There it carries a vertical force of about p²·tanθ/(2k_e) per unit length, with cot θ of it pointing outward.
+- The base face carries p·d·cotθ/2 vertically, along its normal.
+- With p = H_V·d (Mössner), the ratio of the two is R = (H_V/k_e)·tan²θ. Then:
+  - side/vertical = (tanθ − R·cotθ)/(1 + R).
+- **Predicted against measured:**
+
+| Edge | k_e | Predicted | Measured |
+|---|---|---|---|
+| 45° | 2 / 10 / 100 / 1000·H_V | 0.33 / 0.82 / 0.98 / 1.00 | 0.36 / 0.86 / 0.96 / 1.00 (the last two at 2 ms) |
+| 65° | 10·H_V | 1.32 | 1.23 (converged step) |
+
+- The k_e lever recorded in 0010 (F_c/N 0.31 / 0.75 / 0.87 at 2 / 10 / 100·H_V) is the same effect.
+- The springback zone grows as tan²θ, which is why the cap falls further below tan θ as the edge rises.
+
+**What the sourced reload implies.**
+- Theile et al. 2009: the instantaneous reload is stiff (matrix 0.5 µm at 150 kPa, about 3·10¹¹ Pa/m). The recoverable part, about 20 µm, comes back with τ ≈ 21 ms.
+- The springback zone forms within (δ_e·tanθ)/u of the edge passing: 0.1–5 ms for skids and carves. So mostly the instantaneous part acts, R becomes small, and the cap approaches the stiff-reload column:
+  - about 1.0 at 45°, where the ceiling is tan θ;
+  - 1.6–1.8 at 65°, inside the 1.5–2.5 g that racers reach.
+- At 65° a residual remains: 1.64–1.79 against tan 65° = 2.14. Unexplained.
+
+**The step.**
+- At 2 ms the 65° skid reads about half its converged side force.
+- `Snowpack::step_limit` scales the step by cot θ above 45°, which gives 0.93 ms at 65° on Stuben. That is the right shape, but at 1 ms the stiff-reload skid still reads 1.57 against 1.79 at 0.5 ms.
+- A hypothesis that fits these points: the error follows the sideways travel per step against the base face's plan width, u·h/(d·cotθ). It is 3.0 at 2 ms and 65° (half the side force), 0.75 at 0.5 ms (converged), and 0.67 at 2 ms and 45° (within 6 %).
+- **For the game:** high-edge skids at its 2–3 ms steps lose half their grip to the step. The step must follow the edge angle and the slip speed, as 0013 already said of the edge angle.
+
+## Proposal (not built)
+**Theile's reload, minimally.** k_e becomes a function of the column's age since it was crushed:
+- k_e(Δt) = 1/(1/k_i + (1 − e^(−Δt/τ))/K), with k_i ≈ 3·10¹¹ Pa/m, K ≈ 1.3·10¹⁰ (KE_SURFACE is 10¹⁰), and τ ≈ 21 ms. The age can be tabulated per step, so no exp is needed per column.
+- Each column, and each pending patch, stores its crush time beside its floor.
+- The deeper floor is always the newer one, so the max-merge of floors and the deferred patches keep their semantics.
+- At long ages this returns today's crush-front reload. At short ages it is Theile's instantaneous stiffness.
+
+**Not in this form:**
+- Kelvin's damping during reload (c ≈ 2.7·10⁸ Pa·s/m). That damping is also the missing physical damping of the ≈ 25 Hz vertical mode (HANDOFF Open 2), and is the next step after this.
+- Variation with snow state. Theile measured one hard snow, and the Mössner presets' 10·H_V is unsourced.
+
+**Cost of the change:**
+- Every golden digest, and the identity digest.
+- The step rule should gain the slip-speed term at the same time.
+- The game thread's soft snow moves less: its reload is already KE_SURFACE, and its sinkage is tens of millimetres.
+
+## Open
+- The 65° residual against tan θ.
+- The disturbed 0.25 ms stiff-reload run.
+- The free-run caps of 0010 (Stuben 0.79 / 0.97 / 1.02 at 45 / 55 / 65°) were not re-read at converged steps.
