@@ -173,12 +173,13 @@ fn main() {
     let mut path_f = [0.0; 4];
     println!("     t(s)   v(m/s)  R_path(m)  R_e(m)  ω/(v/R_e)  slip(°)  load(N)  F_fore  F_aft   M_fore  M_aft  τ_lock (N, N·m)  x_N   x_F (m)  drift (mm)");
     for i in 1..=n {
-        if let Some(r) = &release {
-            if i as f64 * h > r[0] && edge != 0.0 {
-                let step = r[1] * h;
-                edge_now += (r[2] - edge_now).clamp(-step, step);
-                c.drive_mut().edge = edge0_field * edge_now / edge;
-            }
+        if let Some(r) = &release
+            && i as f64 * h > r[0]
+            && edge != 0.0
+        {
+            let step = r[1] * h;
+            edge_now += (r[2] - edge_now).clamp(-step, step);
+            c.drive_mut().edge = edge0_field * edge_now / edge;
         }
         if lock {
             let d = c.drive_mut();
