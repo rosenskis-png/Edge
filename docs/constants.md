@@ -132,3 +132,7 @@ Fixture properties of the testing machine, not of the ski or the snow. No source
 | Width bar 4e4 N/m, 1500 N·s/m | `ski/src/session.rs` | Unsourced |
 | Hold 1500 N·m/rad, 500 N·m·s, cap 250 N·m (specified 80–100) | `ski/src/session.rs` | Departure: see 0018 Build results |
 | Newton tolerance 1e-3 m/s | `ski/src/session.rs` | Flight build's game setting |
+
+## 0019 single ski experiments
+
+All choices are test values. One half of an assumed 80 kg load gives 40 kg on the corner carriage. The 0.15 m pad arm is half a 30 cm stance. Roll gain 1200 Nm/rad and damping 24 Nm s/rad apply near flat to both designs. Direct caps at 120 Nm from 0018's estimated range. Pads caps at arm times static normal weight times projected width factor. Stick range ±45° at 3 rad/s. Trigger range ±90° with 0.01 deadzone, 1 m/s minimum planar speed, 60 Nm/rad gain, 10 Nm s/rad damping and 30 Nm cap. Optional yaw drag defaults to zero. Game discretization and tolerance follow ski/src/session.rs. The scenario times and 85° termination threshold are test choices.
