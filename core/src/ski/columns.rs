@@ -453,6 +453,8 @@ struct SweptCol {
     y: f64,
     zg: f64,
     m: f64,
+    /// The stored memory's reload stiffness (its age's, decision 0019).
+    kr: f64,
     cand: Option<Cand>,
     near: bool,
 }
@@ -552,6 +554,7 @@ struct FCol {
     y: f64,
     zg: f64,
     m: f64,
+    kr: f64,
     near: (u32, u32),
 }
 
@@ -631,6 +634,9 @@ pub struct ColumnContact {
     /// the sweeps and pass caches it sets up.
     begun: bool,
     t: f64,
+    /// Reload stiffness by column age for this step's evaluations (set in
+    /// `begin_step`, decision 0019).
+    reload: crate::snow::columns::Reload,
     /// Columns in contact at the last commit.
     pub last_columns: usize,
 }
@@ -762,6 +768,7 @@ impl ColumnContact {
             passes: (0..ne).map(|_| Mutex::new(Pass::default())).collect(),
             begun: false,
             t: 0.0,
+            reload: Default::default(),
             last_columns: 0,
         }
     }
@@ -1392,7 +1399,8 @@ impl ColumnContact {
                             nvisits += 1;
                             let (xr, yr) = (x - o_x, y - o_y);
                             let zg = z0(x, y);
-                            let m = reader.get(ii, jj);
+                            let (m, st) = reader.get_st(ii, jj);
+                            let kr = if m > 0.0 { law.ke * self.reload.of(st) } else { law.ke };
                             let near = has_rel
                                 && out.rel[rel0..rel1].iter().any(|&ci| {
                                     let cg = &creases[j][ci].1;
@@ -1401,7 +1409,7 @@ impl ColumnContact {
                             let mut dv = zg - (al + be * xr + ga * yr);
                             if let Some(r) = rec.as_deref_mut() {
                                 if near || cand.is_some() || all_dual {
-                                    r.special.push(SweptCol { ii, jj, x, y, zg, m, cand, near });
+                                    r.special.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
                                 } else if dv > m - law.eps - mg {
                                     let n0 = r.near_tris.len() as u32;
                                     if crease_lines.iter().any(|&(a, b)| seg_dist(a, b, x, y) < band) {
@@ -1411,7 +1419,7 @@ impl ColumnContact {
                                             }
                                         }
                                     }
-                                    r.cols.push(FCol { ii, jj, x, y, zg, m, near: (n0, r.near_tris.len() as u32) });
+                                    r.cols.push(FCol { ii, jj, x, y, zg, m, kr, near: (n0, r.near_tris.len() as u32) });
                                     // Its depth as the frozen pass will take
                                     // it (under the highest nearby plane), so
                                     // that the two passes agree at this pose.
@@ -1431,7 +1439,7 @@ impl ColumnContact {
                                 // over T as well (the clamp), so no dual
                                 // evaluation. Kept as a raise for the memory.
                                 let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, x, y, zg);
-                                if bt > dv && law.reload_zero(dv, bt) {
+                                if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(pack, bt) >= m + law.eps) {
                                     out.raises.push((ii, jj, bt, m));
                                     out.ncols += 1;
                                     out.max_sink = out.max_sink.max(dv);
@@ -1439,16 +1447,16 @@ impl ColumnContact {
                                 }
                             }
                             if near || cand.is_some() || all_dual {
-                                out.swept.push(SweptCol { ii, jj, x, y, zg, m, cand, near });
+                                out.swept.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
                                 continue;
                             }
                             if dv <= m - law.eps {
                                 continue;
                             }
-                            let (p, kp, ds) = law.pressure(dv, m);
+                            let (p, kp, ds) = law.pressure_k(dv, m, kr);
                             mo.add(p, kp, xr, yr);
                             if crush && p > 0.0 {
-                                let (chi, dchi) = law.crush_weight(dv, m, ds);
+                                let (chi, dchi) = law.crush_weight_k(dv, m, ds, kr);
                                 mc.add(chi * p, chi * kp + dchi * p, xr, yr);
                             }
                             out.raises.push((ii, jj, dv, m));
@@ -1537,7 +1545,7 @@ impl ColumnContact {
             let dv_ = nval * (1.0 / nval.z);
             let (al, be, ga) = (q[0].z, -dv_.x, -dv_.y);
             let (mut mo, mut mc) = (Moments::default(), Moments::default());
-            for &FCol { ii, jj, x, y, zg, m, near } in &fr.cols[ft.cols.0..ft.cols.1] {
+            for &FCol { ii, jj, x, y, zg, m, kr, near } in &fr.cols[ft.cols.0..ft.cols.1] {
                 let (xr, yr) = (x - o_x, y - o_y);
                 let mut zs = al + be * xr + ga * yr;
                 for &ti in &fr.near_tris[near.0 as usize..near.1 as usize] {
@@ -1548,10 +1556,10 @@ impl ColumnContact {
                 if dv <= m - law.eps {
                     continue;
                 }
-                let (p, kp, ds) = law.pressure(dv, m);
+                let (p, kp, ds) = law.pressure_k(dv, m, kr);
                 mo.add(p, kp, xr, yr);
                 if ft.crush && p > 0.0 {
-                    let (chi, dchi) = law.crush_weight(dv, m, ds);
+                    let (chi, dchi) = law.crush_weight_k(dv, m, ds, kr);
                     mc.add(chi * p, chi * kp + dchi * p, xr, yr);
                 }
                 out.raises.push((ii, jj, dv, m));
@@ -1563,7 +1571,7 @@ impl ColumnContact {
                 let dv = w.zg - (al + be * (w.x - o_x) + ga * (w.y - o_y));
                 if let (Some(cd), false, false, true) = (&w.cand, w.near, all_dual, half == 0.0) {
                     let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, w.x, w.y, w.zg);
-                    if bt > dv && law.reload_zero(dv, bt) {
+                    if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(&snow.pack, bt) >= w.m + law.eps) {
                         out.raises.push((w.ii, w.jj, bt, w.m));
                         out.ncols += 1;
                         out.max_sink = out.max_sink.max(dv);
@@ -1587,6 +1595,7 @@ impl ColumnContact {
         let el = &self.elems[e];
         let pack = &snow.pack;
         let law = pack.column_eval(self.settings.round);
+        let aged = law.kfresh != law.ke;
         let c = snow.columns.cell();
         let c2 = c * c;
         let (av, bv) = (a.val(), b.val());
@@ -1859,7 +1868,7 @@ impl ColumnContact {
                 creases_t[j] = Some(creases[j].iter().map(|&(kk, _)| crease_geom(&verts, nv, j, kk)).collect());
             }
             for w in swept {
-                let SweptCol { ii, jj, x, y, zg, m, near, .. } = *w;
+                let SweptCol { ii, jj, x, y, zg, m, kr, near, .. } = *w;
                 let (xr, yr) = (x - o_x, y - o_y);
                 // The filtered surface: own plane plus each nearby
                 // crease's bump, and the bumps' slopes.
@@ -1906,7 +1915,24 @@ impl ColumnContact {
                     Some(f) if f.val() > m => f,
                     _ => T::cst(m),
                 };
-                let (dv, mv) = (delta.val(), mt.val());
+                // Its reload stiffness (decision 0019): fresh where this
+                // step's sweep sets the memory, the stored column's age's
+                // where not, blended C¹ over F(b) − δ_p ∈ (0, ε) so that the
+                // residual does not jump where the sweep reaches the old
+                // floor.
+                let krt = match fb {
+                    Some(f) if aged && f.val() > m && law.kfresh != kr => {
+                        let z = f - m;
+                        if law.eps <= 0.0 || z.val() >= law.eps {
+                            T::cst(law.kfresh)
+                        } else {
+                            let s_ = z * (1.0 / law.eps);
+                            s_.sq() * (s_ * -2.0 + 3.0) * (law.kfresh - kr) + kr
+                        }
+                    }
+                    _ => T::cst(kr),
+                };
+                let (dv, mv, krv) = (delta.val(), mt.val(), krt.val());
                 if let Some(col) = collect.as_deref_mut() {
                     let v = plastic(pack, dv).max(mv);
                     if v > m {
@@ -1916,11 +1942,18 @@ impl ColumnContact {
                 if dv <= mv - law.eps {
                     continue;
                 }
-                let (p, kp, kq, ds, dsd) = law.pressure_dp(dv, mv);
-                let pd = (delta - dv) * kp + (mt - mv) * kq + p;
+                let (p, kp, kq, ds, dsd, pk) = law.pressure_dp_k(dv, mv, krv);
+                let mut pd = (delta - dv) * kp + (mt - mv) * kq + p;
+                if aged {
+                    pd += (krt - krv) * pk;
+                }
                 if crush && p > 0.0 {
-                    let (c, dc, dcm) = law.crush_weight_dp(dv, mv, ds, dsd);
-                    let w = ((delta - dv) * dc + (mt - mv) * dcm + c) * pd;
+                    let (c, dc, dcm, dck) = law.crush_weight_dp_k(dv, mv, ds, dsd, krv);
+                    let mut cw = (delta - dv) * dc + (mt - mv) * dcm + c;
+                    if aged {
+                        cw += (krt - krv) * dck;
+                    }
+                    let w = cw * pd;
                     if near {
                         crush_w = w;
                     } else {
@@ -2154,6 +2187,7 @@ impl ForceSystem for ColumnContact {
                 p.spare = Some(f);
             }
         }
+        self.reload = ctx.snow.columns.reload_table(ctx.t, &ctx.snow.pack);
         self.begun = true;
     }
     fn shift_origin(&mut self, s: &crate::system::Shift) {
@@ -2251,6 +2285,7 @@ impl ForceSystem for ColumnContact {
         let columns = &mut snow.columns;
         use crate::stats::{self, phase};
         let t0 = crate::stats::mark();
+        columns.set_time(self.t);
         let lists: Vec<_> = self.pending.iter().map(|m| m.lock().expect("raises")).collect();
         columns.raise_lists(&lists.iter().map(|l| &**l).collect::<Vec<_>>());
         phase(stats::RAISE, t0);

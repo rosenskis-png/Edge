@@ -32,7 +32,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Default column size (m): the grain scale of hard piste snow. A
@@ -42,6 +42,9 @@ pub const COLUMN_CELL: f64 = 0.25e-3;
 const TILE: i64 = 64;
 /// The patch arena's least length before a compaction.
 const COMPACT_MIN: usize = 4096;
+/// Steps whose commit times are kept for column ages (decision 0019):
+/// enough for 16 τ of Theile's delayed recovery at steps down to 0.1 ms.
+pub const STAMP_RING: u32 = 4096;
 
 #[derive(Default)]
 pub struct TileHasher(u64);
@@ -85,6 +88,9 @@ struct Tile {
     /// its value, so a raise is an integer max, safe from several threads);
     /// unset while every column is undisturbed.
     dp: OnceLock<Box<[AtomicU64]>>,
+    /// Per column, the step stamp of the raise that set its δ_p (its last
+    /// crush), for the reload's age (decision 0019); unset with `dp`.
+    st: OnceLock<Box<[AtomicU32]>>,
     /// Patches over the tile not yet written into `dp`, as indices into
     /// [`Columns`]' patch arena (a patch over several tiles is stored once),
     /// each with its plan bounds rounded outward to f32: a read skips the
@@ -94,11 +100,14 @@ struct Tile {
 
 impl Clone for Tile {
     fn clone(&self) -> Self {
-        let dp = OnceLock::new();
+        let (dp, st) = (OnceLock::new(), OnceLock::new());
         if let Some(d) = self.dp.get() {
             let _ = dp.set(d.iter().map(|a| AtomicU64::new(a.load(Relaxed))).collect());
         }
-        Self { dp, swept: self.swept.clone() }
+        if let Some(d) = self.st.get() {
+            let _ = st.set(d.iter().map(|a| AtomicU32::new(a.load(Relaxed))).collect());
+        }
+        Self { dp, st, swept: self.swept.clone() }
     }
 }
 
@@ -106,24 +115,46 @@ impl Tile {
     fn at(&self, k: usize) -> f64 {
         self.dp.get().map_or(0.0, |d| f64::from_bits(d[k].load(Relaxed)))
     }
+    /// δ_p and its stamp.
+    fn at_st(&self, k: usize) -> (f64, u32) {
+        match self.dp.get() {
+            Some(d) => (f64::from_bits(d[k].load(Relaxed)), self.st.get().map_or(0, |s| s[k].load(Relaxed))),
+            None => (0.0, 0),
+        }
+    }
     fn cells(&self) -> &[AtomicU64] {
         self.dp.get_or_init(|| std::iter::repeat_with(|| AtomicU64::new(0)).take((TILE * TILE) as usize).collect())
     }
+    fn stamps(&self) -> &[AtomicU32] {
+        self.st.get_or_init(|| std::iter::repeat_with(|| AtomicU32::new(0)).take((TILE * TILE) as usize).collect())
+    }
     /// δ_p ← max(δ_p, v) for column k (a no-op for v ≤ 0), from any
-    /// thread.
-    fn raise(&self, k: usize, v: f64) {
+    /// thread, stamped `s` where v sets it (the later stamp on a tie).
+    /// Concurrent raises carry one step's stamp, so the result does not
+    /// depend on their order.
+    fn raise(&self, k: usize, v: f64, s: u32) {
         if v > 0.0 {
-            self.cells()[k].fetch_max(v.to_bits(), Relaxed);
+            let b = v.to_bits();
+            let prev = self.cells()[k].fetch_max(b, Relaxed);
+            if b > prev {
+                self.stamps()[k].store(s, Relaxed);
+            } else if b == prev {
+                self.stamps()[k].fetch_max(s, Relaxed);
+            }
         }
     }
     /// [`Tile::raise`] by a plain load and store, for a caller that is the
     /// tile's only writer and reader meanwhile (settle, one task per tile):
     /// no locked read-modify-write.
-    fn raise_owned(&self, k: usize, v: f64) {
+    fn raise_owned(&self, k: usize, v: f64, s: u32) {
         if v > 0.0 {
-            let c = &self.cells()[k];
-            if v.to_bits() > c.load(Relaxed) {
-                c.store(v.to_bits(), Relaxed);
+            let (c, t) = (&self.cells()[k], &self.stamps()[k]);
+            let (b, cur) = (v.to_bits(), c.load(Relaxed));
+            if b > cur {
+                c.store(b, Relaxed);
+                t.store(s, Relaxed);
+            } else if b == cur && s > t.load(Relaxed) {
+                t.store(s, Relaxed);
             }
         }
     }
@@ -144,10 +175,15 @@ pub struct Columns {
     /// margin, for [`Self::finish`].
     ahead: (Vec<Vec<[f64; 2]>>, f64),
     /// Every patch a tile's `swept` lists, with its plan bounds
-    /// (`patch_bounds`), so that a read skips one in four compares; and
-    /// the length past which [`Self::compact`] drops those no tile lists.
-    arena: Vec<(Patch, [f64; 4])>,
+    /// (`patch_bounds`), so that a read skips one in four compares, and
+    /// its step stamp; and the length past which [`Self::compact`] drops
+    /// those no tile lists.
+    arena: Vec<(Patch, [f64; 4], u32)>,
     compact_at: usize,
+    /// The stamp of the step being imprinted ([`Self::set_time`]), and the
+    /// commit times of the last [`STAMP_RING`] steps by stamp.
+    step: u32,
+    times: Vec<f64>,
 }
 
 /// The greatest f32 not above `v`, and the least not below it.
@@ -171,7 +207,42 @@ pub fn tile_of(i: i64, j: i64) -> (i64, i64) {
 
 impl Columns {
     pub fn new(cell: f64) -> Self {
-        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0), pend: Vec::new(), ahead: (Vec::new(), 0.0), arena: Vec::new(), compact_at: COMPACT_MIN }
+        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0), pend: Vec::new(), ahead: (Vec::new(), 0.0), arena: Vec::new(), compact_at: COMPACT_MIN, step: 0, times: vec![f64::NEG_INFINITY; STAMP_RING as usize] }
+    }
+    /// Start imprinting the step committed at time `t`: the raises and
+    /// patches that follow carry its stamp (decision 0019). Further calls
+    /// at the same `t` (another ski's imprint) keep the stamp. Raises
+    /// before any call carry stamp 0, which is undated (infinitely old).
+    pub fn set_time(&mut self, t: f64) {
+        if self.times[(self.step % STAMP_RING) as usize] != t {
+            self.step = self.step.wrapping_add(1);
+            self.times[(self.step % STAMP_RING) as usize] = t;
+        }
+    }
+    /// The stamp of the step last imprinted.
+    pub fn step(&self) -> u32 {
+        self.step
+    }
+    /// Reload ratios by age in steps for forces evaluated at time `t`
+    /// (decision 0019): entry d is [`crate::snow::Snowpack::reload_ratio`] of
+    /// a column stamped d steps before the last imprinted step. The table
+    /// ends where the ratio is within e^(−16) of 1 (or at the ring); older
+    /// columns read 1. It also ends where the clock ran backwards (a bench
+    /// that resets `t` after settling): those columns are undated.
+    pub fn reload_table(&self, t: f64, pack: &crate::snow::Snowpack) -> Reload {
+        let mut ratio = Vec::new();
+        if pack.reload_instant != 1.0 {
+            for d in 0..STAMP_RING {
+                let s = self.step.wrapping_sub(d);
+                let ts = self.times[(s % STAMP_RING) as usize];
+                let age = t - ts;
+                if !(0.0..=16.0 * pack.reload_tau).contains(&age) {
+                    break;
+                }
+                ratio.push(pack.reload_ratio(age));
+            }
+        }
+        Reload { step: self.step, ratio: ratio.into(), fresh: pack.reload_instant }
     }
     pub fn cell(&self) -> f64 {
         self.cell
@@ -187,7 +258,7 @@ impl Columns {
         debug_assert_eq!(s.cols, (ti * TILE, tj * TILE));
         let old = std::mem::take(&mut self.tiles);
         self.tiles.reserve(old.len());
-        for (patch, b) in self.arena.iter_mut() {
+        for (patch, b, _) in self.arena.iter_mut() {
             for c in patch.iter_mut() {
                 *c = [c[0] - d.x, c[1] - d.y, c[2] - d.z];
             }
@@ -250,13 +321,19 @@ impl Columns {
     pub fn reader_with<'a>(&'a self, mem: PatchMemory<'a>) -> Reader<'a> {
         Reader { mem: Some(mem), ..self.reader() }
     }
-    /// δ_p(i, j) ← max(δ_p, v).
+    /// δ_p(i, j) and the stamp of its last crush.
+    pub fn get_st(&self, i: i64, j: i64) -> (f64, u32) {
+        let ((ti, ii), (tj, jj)) = (split(i), split(j));
+        self.tiles.get(&(ti, tj)).map_or((0.0, 0), |t| t.at_st(jj * TILE as usize + ii))
+    }
+    /// δ_p(i, j) ← max(δ_p, v), stamped with the current step.
     pub fn raise(&mut self, i: i64, j: i64, v: f64) {
         if v <= 0.0 {
             return;
         }
         let ((ti, ii), (tj, jj)) = (split(i), split(j));
-        self.tiles.entry((ti, tj)).or_default().raise(jj * TILE as usize + ii, v);
+        let s = self.step;
+        self.tiles.entry((ti, tj)).or_default().raise(jj * TILE as usize + ii, v, s);
     }
     /// [`Columns::raise`] for every (i, j, v) of every list, the lists in
     /// parallel; `tiles` lists the tiles each list raises (any order,
@@ -267,7 +344,7 @@ impl Columns {
         for &k in lists.iter().flat_map(|l| &l.1) {
             self.tiles.entry(k).or_default();
         }
-        let tiles = &self.tiles;
+        let (tiles, s) = (&self.tiles, self.step);
         crate::world::par_map(lists.len(), |l| {
             let mut cur: Option<((i64, i64), &Tile)> = None;
             for &(i, j, v) in &lists[l].0 {
@@ -283,7 +360,7 @@ impl Columns {
                         t
                     }
                 };
-                tile.raise(jj * TILE as usize + ii, v);
+                tile.raise(jj * TILE as usize + ii, v, s);
             }
         });
     }
@@ -295,7 +372,7 @@ impl Columns {
             return;
         }
         let k = u32::try_from(self.arena.len()).expect("patch arena");
-        self.arena.push((p, b));
+        self.arena.push((p, b, self.step));
         let b32 = [down32(b[0]), up32(b[1]), down32(b[2]), up32(b[3])];
         for tj in split(j0).0..=split(j1).0 {
             for ti in split(i0).0..=split(i1).0 {
@@ -367,7 +444,7 @@ impl Columns {
             let clamp = [ti * TILE, ti * TILE + TILE - 1, tj * TILE, tj * TILE + TILE - 1];
             let mut keep = Vec::new();
             for (n, &(k, _)) in tile.swept.iter().enumerate() {
-                let (p, b) = &arena[k as usize];
+                let (p, b, ps) = &arena[k as usize];
                 let corners = p.map(|q| [q[0], q[1]]);
                 // Only a patch that comes within the margin of a region
                 // (bounds first); the rest stays pending (the reader
@@ -389,7 +466,7 @@ impl Columns {
                         return;
                     }
                     if let Some(v) = patch_inv(p, &inv, x, y, mem) {
-                        tile.raise_owned(split(j).1 * TILE as usize + split(i).1, v);
+                        tile.raise_owned(split(j).1 * TILE as usize + split(i).1, v, *ps);
                     }
                 });
             }
@@ -885,13 +962,18 @@ fn outside(h: &[[f64; 2]], q: [f64; 2]) -> f64 {
 
 impl Reader<'_> {
     pub fn get(&mut self, i: i64, j: i64) -> f64 {
+        self.get_st(i, j).0
+    }
+    /// δ_p(i, j) with the stamp of the source that sets it (its own column
+    /// or a pending patch; the later stamp on a tie, as a write would).
+    pub fn get_st(&mut self, i: i64, j: i64) -> (f64, u32) {
         let ((ti, ii), (tj, jj)) = (split(i), split(j));
         if (ti, tj) != self.key {
             self.key = (ti, tj);
             self.tile = self.cols.tiles.get(&(ti, tj));
         }
-        let Some(t) = self.tile else { return 0.0 };
-        let mut v = t.at(jj * TILE as usize + ii);
+        let Some(t) = self.tile else { return (0.0, 0) };
+        let (mut v, mut st) = t.at_st(jj * TILE as usize + ii);
         if let (false, Some(mem)) = (t.swept.is_empty(), self.mem) {
             let (x, y) = self.cols.centre(i, j);
             // Rounding x and y to f32 keeps them within bounds rounded
@@ -901,13 +983,35 @@ impl Reader<'_> {
                 if x32 < c[0] || x32 > c[1] || y32 < c[2] || y32 > c[3] {
                     continue;
                 }
-                let (p, b) = &self.cols.arena[k as usize];
-                if let Some(w) = patch_in(p, b, x, y, mem) {
-                    v = v.max(w);
+                let (p, b, ps) = &self.cols.arena[k as usize];
+                if let Some(w) = patch_in(p, b, x, y, mem)
+                    && w > 0.0
+                    && (w > v || (w == v && *ps > st))
+                {
+                    (v, st) = (w, *ps);
                 }
             }
         }
-        v
+        (v, st)
+    }
+}
+
+/// Column reload stiffness by age for one step's evaluation (decision
+/// 0019, [`Columns::reload_table`]): k_e times [`Self::of`] a column's
+/// stamp, or times `fresh` for a column swept this step.
+#[derive(Clone, Debug, Default)]
+pub struct Reload {
+    step: u32,
+    ratio: std::sync::Arc<[f64]>,
+    /// The ratio at age 0 (the snow's `reload_instant`).
+    pub fresh: f64,
+}
+
+impl Reload {
+    /// The ratio for a column stamped `stamp` (1 past the table).
+    #[inline]
+    pub fn of(&self, stamp: u32) -> f64 {
+        self.ratio.get(self.step.wrapping_sub(stamp) as usize).copied().unwrap_or(1.0)
     }
 }
 

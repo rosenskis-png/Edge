@@ -107,10 +107,13 @@
 **The step.**
 - At 2 ms the 65° skid reads about half its converged side force.
 - `Snowpack::step_limit` scales the step by cot θ above 45°, which gives 0.93 ms at 65° on Stuben. That is the right shape, but at 1 ms the stiff-reload skid still reads 1.57 against 1.79 at 0.5 ms.
+  - *Correction (2026-12-12):* the rule gives 2 ms here, not 0.93 ms. cot θ scales the contact width, and the step goes as its square root: Stuben's 1.49 mm to 1 MPa × cot 65° = 0.70 mm gives 1.25 ms·√7.0 = 3.3 ms, which the 2 ms cap takes. 0.93 ms is 2 ms × cot 65°. So today's rule does not shorten the step at 65° on Stuben at all.
 - A hypothesis that fits these points: the error follows the sideways travel per step against the base face's plan width, u·h/(d·cotθ). It is 3.0 at 2 ms and 65° (half the side force), 0.75 at 0.5 ms (converged), and 0.67 at 2 ms and 45° (within 6 %).
 - **For the game:** high-edge skids at its 2–3 ms steps lose half their grip to the step. The step must follow the edge angle and the slip speed, as 0013 already said of the edge angle.
 
 ## Proposal (not built)
+**Standing (2026-12-12):** built in a ratio form; see "Built: the aged reload" below.
+
 **Theile's reload, minimally.** k_e becomes a function of the column's age since it was crushed:
 - k_e(Δt) = 1/(1/k_i + (1 − e^(−Δt/τ))/K), with k_i ≈ 3·10¹¹ Pa/m, K ≈ 1.3·10¹⁰ (KE_SURFACE is 10¹⁰), and τ ≈ 21 ms. The age can be tabulated per step, so no exp is needed per column.
 - Each column, and each pending patch, stores its crush time beside its floor.
@@ -125,6 +128,83 @@
 - Every golden digest, and the identity digest.
 - The step rule should gain the slip-speed term at the same time.
 - The game thread's soft snow moves less: its reload is already KE_SURFACE, and its sinkage is tens of millimetres.
+
+## Built: the aged reload (2026-12-12)
+**The law.** A column crushed `age` ago reloads at k_r = k_e/(1/r + (1 − e^(−age/τ))·(1 − 1/r)), with r = `KE_INSTANT_RATIO` = 30 and τ = `RELOAD_TAU` = 21 ms (`Snowpack::reload_ratio`).
+- **The ratio form.** It is used instead of the proposal's absolute k_i. On `KE_SURFACE` it gives Theile's 3·10¹¹ Pa/m. On the Mössner presets (k_e = 10·H_V, unsourced) it keeps the same proportion. At long ages it is exactly today's k_e.
+- **The pivot.** The reload line pivots about the crossing (δ*, p_v(δ*)), and its onset is δ_pe = δ* − (δ* − δ_p)·k_e/k_r. So a young column's floor sits close to its crush depth: only the instantaneous part has sprung back. The crossing, the crush front and the swept memory F(b) are unchanged; only the line from the floor to δ* steepens. The corner rounding and the crush weight use k_r.
+- **Ages.**
+  - Each column keeps the step stamp of its last crush beside its floor, a u32 per column in a second tile array. A deeper floor brings its stamp, an equal floor keeps the later one, and swept patches carry theirs.
+  - Commit times are kept for the last 4096 steps (`STAMP_RING`). Each step tabulates the ratio by steps-ago until the age passes 16τ, where the ratio is within 10⁻⁷ of 1, so no exp is evaluated per column.
+  - Undated columns read 1: stamp 0, or crushed before a bench reset its clock.
+- **Fresh columns.** Columns swept this step have age 0 (ratio r). They blend C¹ into the stored column's ratio over F(b) − m ∈ (0, ε), so nothing switches where the sweep first deepens a column.
+- **Slopes.** ∂p/∂k_r and the crush weight's ∂/∂k_r enter the Jacobian through that blend. The unit test `aged_law_slopes` checks k, q, ∂p/∂k_r and the crush weight's three slopes against finite differences, on two snows, two floors and r = 1.5 / 8 / 30, across both corners.
+
+**Checks.**
+- With r = 1 the golden digests are bit-identical: the age-free path keeps 0010's arithmetic.
+- `coljac` (Jacobian against finite differences, relative):
+  - 45°, 1 mm: 1.4·10⁻⁵ (age-free 9.0·10⁻⁶).
+  - 60°, 1 mm: 3.3·10⁻⁵ (9.3·10⁻⁶).
+  - 30°, 0.5 mm: 4.5·10⁻⁵ (4.6·10⁻⁶). Here the worst is one entry, 4.8·10⁻³ against 0.88. It is the same at difference steps 0.1 and 0.01. It appears only at 0.25 mm cells (0.125 mm: 7.2·10⁻⁶) and at r ≥ 30. So it is a lattice face flip, not a slope error. Accepted.
+- **Held skids** (as in Open 5: V 10 m/s, Stuben, 0.5 mm cells; side/vertical):
+
+| Edge, slip | 2 ms | 1 ms | 0.5 ms | 0.25 ms | Age-free, 0.5 ms |
+|---|---|---|---|---|---|
+| 45°, −2.2° | 0.983 | 1.020 | 1.030 | | 0.86 |
+| 45°, −7.1° | 0.881 | 0.999 | 1.023 | 1.032 | |
+| 65°, −6.4° | 0.866 (disturbed: 13.7 Newton iterations a step, 27 regularized) | 1.567 | 1.755 | 1.780 | 1.21 |
+| 65°, −1.8° | | | 1.543 | | |
+
+- **Reading.** The aged law reaches the stiff-reload column of the Open 5 table (k_e = 1000·H_V: 1.00 at 45°, 1.79 at 65°, 0.5 ms), as argued: the springback zone forms well inside τ. At 0.5 ms the 65° skid costs the same per step (4.4 ms), with Newton at 3.64 iterations a step against 2.68.
+- **The 65° residual is unchanged:** 1.78 against tan 65° = 2.14. The mechanism's formula gives 2.0–2.1 at k_r = 80–300·H_V (ages of one step to none), so the residual is not the springback zone.
+
+**Step convergence** (the same skids). Take the error against the finest step, and set it against ρ = u·h/w. Here u = v·sin(slip) is the sideways speed and w = 1.49 mm·min(1, cot θ) is Stuben's base-face width:
+
+| ρ | Error | Case |
+|---|---|---|
+| 3.2 | 51 % | 65°, 2 ms (disturbed) |
+| 1.66 | 15 % | 45° |
+| 1.6 | 12 % | 65° |
+| 0.83 | 3.2 % | 45° |
+| 0.80 | 1.4 % | 65° |
+| 0.52 | 4.6 % | 45° at −2.2° |
+| 0.41 | 0.9 % | |
+
+- The error is roughly 5 %·ρ², within a factor 2; the small-slip 45° point lies above that.
+- **It is not a general rule.** 0010's 45 m/s skids at 30° slip converge at 1 ms with ρ ≈ 15. There the base face crushes virgin snow across its width, and the springback zone, which the step must resolve, carries little. A founded rule needs the share of the force carried on the reload line, not u alone.
+- So the step rule is unchanged. Bench work on high-edge (≥ 55°) near-carves should run at h ≤ 0.5 ms. In the game, 2 ms steps lose a large part of high-edge grip.
+
+**Behaviour catalogue** (`SET=free` and `SET=skier`, r = 1 against 30, 4 jobs in parallel at one thread each).
+- **PASS/FAIL is unchanged:** free 23/4, skier 7/0. The four failures are the S7 sinkage bands of the presets, as before.
+- **What moved:**
+  - Held hockey stops on Stuben brake harder: 0.41 / 0.66 / 0.96 g → 0.45 / 0.74 / 1.13 g at 15 / 30 / 45°. The skier's: 0.63 → 0.72 g.
+  - The 50° flat carve's R_path: 19.7 → 21.0 m, against R_sc cos θ = 21.2 m. The skier's 35° carve: 23.9 → 22.0 m (edge line 21.1).
+  - Everything else is within 0.1 m, 0.03 s and 0.01 mm.
+- **The stiff-legs kicker crash.** It already tumbled at r = 1: turned 176°, with 2092 half-step retries. At r = 30 it fails one step to convergence after 725 retries, so that scenario reports a failure.
+- **Cost.**
+  - Free set, mean RT: 7.89 → 8.48 (+7 %).
+  - Newton iterations a step on Stuben:
+    - straight glide: 1.63 → 2.49 (one ski), 1.37 → 2.72 (skier);
+    - the skier's carve: 3.50 → 6.53.
+  - Per step, that is +28 % (straight, one ski), +37 % (straight, skier) and +71 % (the skier's carve).
+  - The young columns under a gliding ski reload 8–30× stiffer, with a kink of 300:1 against the virgin slope, and nothing damps the bounce on them (below).
+
+**Reference tier** (`bench/reference.sh`, before → after):
+- **Carves.**
+  - 8 m/s carve: R_path 22.2 → 21.9 m. At h 2 / 1 / 0.5 ms: 21.9 / 22.1 / 22.1 m (was 22.2 / 22.5 / 22.5). Cells 0.5 / 0.25 / 0.125 mm agree.
+  - The all-edge sweep reads 23.2 m at 2 ms, but 22.1 / 22.0 m at h 1 / 0.5 ms. So the sweep modes agree once the step converges, and the 2 ms gap is the step.
+  - 40 m/s carve (h 1 ms): 26.7 → 27.5 m.
+  - The 0008 speed limit: v 8 R_path 22.7 → 22.3 m; v 14 37.1 → 31.6 m (ratio 0.61 → 0.71). The faster carve holds a tighter line.
+- **The static hold at 170 N** drifts 1.65 mm (was 1.20), with no creep.
+- **45 m/s skid at 30° slip:** drag/side 0.391/0.588 → 0.445/0.682. It is converged in cell (0.5 / 0.25 mm) and step (2 / 1 ms), and the all sweep reads 0.449/0.689.
+- **Machining against Tada** (average piste, 0.25 mm): F_c/N 0.414 / 0.723 / 1.084 / 1.789 at 15 / 30 / 45 / 60°, against 0.408 / 0.711 / 1.068 / 1.776 before. That is +1–2 %, as expected: the Federolf states already reload at the stiff `KE_SURFACE`.
+- **The rig skid's sideways deceleration:** 9.53 / 9.62 / 9.58 → 13.17 / 13.23 / 13.00 m/s² at h 1 / 0.5 / 0.25 ms.
+- **The native/WASM identity holds:** 9dda74c3be7d7325 at 1000 steps.
+
+**The vertical mode.**
+- Recently crushed columns now reload 8–30× stiffer: a column one 2 ms step old reloads 8× stiffer. So the carriage's undamped bounce on them (0010) is stiffer too: toward 70–140 Hz instead of 25 Hz. At 2 ms, backward Euler still damps it (ωh ≈ 1–2).
+- Theile's element at 25 Hz has a dynamic stiffness of about 4·10¹⁰ Pa/m with a loss tangent of about 3. The age law has the right order of stiffness but none of the loss.
+- The complete form is the Kelvin element with a state per column (the instantaneous spring in series with K ∥ c). It is the next step (HANDOFF Open 2).
 
 ## Open
 - The 65° residual against tan θ.

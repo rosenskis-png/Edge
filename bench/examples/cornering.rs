@@ -60,6 +60,11 @@ fn main() {
     } else if let Some(k) = env("KE") {
         pack.ke = k * hv * 1e9;
     }
+    // KI: the reload's instantaneous ratio (decision 0019; 1 is 0010's
+    // age-free law).
+    if let Some(k) = env("KI") {
+        pack.reload_instant = k;
+    }
     if let Some(m) = env("MU_K") {
         pack.mu_kinetic = m;
         pack.mu_static = pack.mu_static.max(m);
