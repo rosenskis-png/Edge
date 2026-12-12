@@ -96,3 +96,7 @@ Received and used: Tada 2014 (J. Ski Sci. 11(1):81–86, compacted-snow cutting 
 ## 0019
 
 Single::with_edge reuses bench/src/corner.rs with the drive disabled. The external control couples are game abstractions motivated by the single invisible ski and differential loading proposals. The projected pad torque follows the roll component of r × F. Gains are experimental. See [measurements and limitations](decisions/0019-single-ski.md).
+
+### 0019 second pass
+
+The follow-up review supplied the yaw inertia, gains, feasibility bounds and requested tests. The normal spring, damping and stroke stops adapt the axial leg principle without introducing an elevated skier. The plate and slider exchange forces at the plate centre plus a rotary couple. Angular balance therefore includes the slider's offset moment. The two external couples deliberately model an invisible skier. Station loads supply a delayed capacity estimate only. Joint reactions are evaluated by Joint6::wrench and transported to the binding midpoint. See 0019 for measurement windows and interpretation.

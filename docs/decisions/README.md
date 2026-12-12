@@ -22,4 +22,4 @@ One file per decision: context, the choice, the evidence, what stays open. Recor
 | [0016](0016-behaviour-catalogue.md) | The behaviour catalogue as checks: free scenarios read against the user-supplied catalogue | built; 27 pass, 4 fail (ice skids, soft pistes) |
 | [0017](0017-skier-legs-and-balance.md) | The skier: a body on legs (internal forces only, game-tuned brain), then balance | stage 1 (legs) built; stage 2 parked; the skier moves to another thread |
 | [0018](0018-ski-first-game.md) | Ski-first game for the phone (a tangent on its own branch): the six forces at the binding, effort-driven skis with goal-pressure legs, a lift-served mountain of soft snow, offline on an iPhone | planned, for a new thread |
-| [0019](0019-single-ski.md) | One ski with direct torque or differential pressure | native experiment |
+| [0019](0019-single-ski.md) | One ski with suspension, reaction inertia and measured binding loads | native experiment and WASM identity gate |

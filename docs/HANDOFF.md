@@ -1,6 +1,6 @@
 # Handoff: state at 2026-12-10
 
-> Single-ski experiment on `codex/single-ski-lab` from a94f1c6. See [0019](decisions/0019-single-ski.md) and run `python3 ski/compare_single.py`. The existing client is unchanged.
+> Single-ski experiment on `codex/single-ski-lab` from a94f1c6. See [0019](decisions/0019-single-ski.md) and run `python3 ski/compare_single.py`. The second pass measures binding wrenches and adds suspension and internal yaw. The existing client is unchanged.
 
 > **Ski-first build (2026-12-11, branch `claude/stoic-allen-7311eq`):** the playable prototype is at `/ski/` on Pages. See 0018 "Build results" for the platform, the hold's departure (250 N·m), the cost split, and what is open: the crossover, the convergence gate at the game's settings, threads.
 

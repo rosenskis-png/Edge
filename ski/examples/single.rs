@@ -1,41 +1,98 @@
-//! cargo run --release -p edge-ski --example single -- direct turns 8 6
-use edge_ski::single::{Mode, Single};
-use edge_core::math::det;
+//! single direct turns 8 6 servo [rigid,pair,fine,tight,cold,traverse,nospring,pitch]
+use edge_ski::single::{Config, HEADER, Mode, Single, Yaw};
 
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().collect();
     let arg = |i, default| args.get(i).map(String::as_str).unwrap_or(default);
-    let mode = match arg(1,"direct") {
-        "free" => Mode::Free, "direct" => Mode::Direct, "pads" => Mode::Pads,
-        _ => return Err("expected free, direct or pads".into()),
+    let mode = match arg(1, "direct") {
+        "direct" => Mode::Direct,
+        "pads" => Mode::Pads,
+        "free" => Mode::Free,
+        _ => return Err("invalid roll mode".into()),
     };
-    let speed = arg(3,"8").parse::<f64>().map_err(|_| "speed")?;
-    let grade = arg(4,"6").parse::<f64>().map_err(|_| "slope")?;
-    let script = arg(2,"turns");
-    let tilt = if script == "release" {15_f64.to_radians()} else {0.0};
-    let drag = arg(5,"0").parse::<f64>().map_err(|_| "yaw drag")?;
-    if !(0.0..90.0).contains(&grade) || !speed.is_finite() || speed < 0.0 || !drag.is_finite() || drag < 0.0 {
-        return Err("expected slope in [0,90) and nonnegative speed and drag".into());
+    let yaw = match arg(5, "servo") {
+        "servo" => Yaw::Servo,
+        "effort" => Yaw::Effort,
+        "free" => Yaw::Free,
+        _ => return Err("invalid yaw mode".into()),
+    };
+    let script = arg(2, "turns");
+    let speed = arg(3, "8").parse::<f64>().map_err(|_| "speed")?;
+    let grade = arg(4, "6").parse::<f64>().map_err(|_| "grade")?;
+    let flags = arg(6, "");
+    let has = |k| flags.split(',').any(|x| x == k);
+    let cfg = Config {
+        mode,
+        yaw,
+        speed,
+        slope: grade.to_radians(),
+        traverse: if has("traverse") { 70_f64.to_radians() } else { 0. },
+        initial: if script == "release" { 15_f64.to_radians() } else { 0. },
+        settle: !has("cold"),
+        rigid: has("rigid"),
+        pair: has("pair"),
+        fine: has("fine"),
+        tol: if has("tight") { 1e-6 } else { 1e-3 },
+        spring: if has("nospring") { 0. } else { 120. },
+        rollers: script == "rollers",
+        pitch: if has("pitch") { 15. } else { 0. },
+    };
+    let mut sim = Single::new(cfg)?;
+    if has("instant") {
+        sim.drop_target();
     }
-    let mut sim = Single::with_edge(mode, grade.to_radians(), speed, tilt);
-    sim.yaw_drag = drag;
-    println!("t,stick,trigger,target_deg,edge_deg,roll_Nm,yaw_Nm,load_N,speed,course_deg,slip_deg,x,y");
-    let steps = if script == "linked" {4600} else {1500};
+    println!("{HEADER},edge_radius");
+    let steps = match script {
+        "linked" => 4600,
+        "release" => 600,
+        "rollers" => 2000,
+        _ => 1500,
+    };
+    let mut elapsed = std::time::Duration::ZERO;
     for i in 0..steps {
-        let (stick,trigger) = match script {
-            "turns" => (match i { 150..550 => 0.6, 550..1050 => -0.6, _ => 0.0 },0.0),
-            "pivot" => (if i >= 550 {0.6} else {0.0}, if i >= 150 {1.0} else {0.0}),
-            "linked" => (match i {150..4150 if (i - 150) / 400 % 2 == 0 => 0.6, 150..4150 => -0.6, _ => 0.0},0.0),
-            "glide" | "release" => (0.0,0.0),
-            _ => return Err("expected glide, release, turns, linked or pivot".into()),
+        let (stick, trigger) = match script {
+            "turns" => (
+                match i {
+                    150..550 => 0.6,
+                    550..1050 => -0.6,
+                    _ => 0.,
+                },
+                0.,
+            ),
+            "linked" => (
+                match i {
+                    150..4150 if (i - 150) / 400 % 2 == 0 => 0.6,
+                    150..4150 => -0.6,
+                    _ => 0.,
+                },
+                0.,
+            ),
+            "pivot" | "rotate" => (
+                if script == "pivot" && i >= 550 { 0.6 } else { 0. },
+                if i >= 150 { 1. } else { 0. },
+            ),
+            "carve" => (if i >= 150 { 1. } else { 0. }, 0.),
+            "glide" | "rollers" | "release" => (0., 0.),
+            _ => return Err("invalid script".into()),
         };
-        sim.step(stick,trigger)?;
-        let [target,edge,roll,yaw] = sim.read();
-        let b = &sim.rig.world.bodies[sim.rig.carriage];
-        let load: f64 = sim.rig.contact().reports().iter().map(|r| r.load).sum();
-        println!("{:.3},{stick},{trigger},{:.3},{:.3},{roll:.3},{yaw:.3},{load:.3},{:.3},{:.3},{:.3},{:.3},{:.3}",
-            sim.rig.world.t,target.to_degrees(),edge.to_degrees(),b.v.norm(),det::atan2(b.v.y,b.v.x).to_degrees(),sim.slip().to_degrees(),b.x.x,b.x.y);
-        if !edge.is_finite() || edge.abs() > 85_f64.to_radians() {return Err("rolled over".into());}
+        let start = std::time::Instant::now();
+        let rows = sim.step(stick, trigger)?;
+        elapsed += start.elapsed();
+        for row in rows {
+            let radius = if script == "carve" || script == "linked" {
+                sim.edge_radius(row[1] as usize)
+            } else {
+                f64::NAN
+            };
+            println!(
+                "{},{radius:.8}",
+                row.iter().map(|v| format!("{v:.8}")).collect::<Vec<_>>().join(",")
+            );
+            if !row.iter().all(|x| x.is_finite()) || row[3].abs() > 85. {
+                return Err(format!("invalid or rollover at {}", sim.t));
+            }
+        }
     }
+    eprintln!("cost {}", elapsed.as_secs_f64() / sim.t);
     Ok(())
 }

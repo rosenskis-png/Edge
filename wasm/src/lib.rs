@@ -53,3 +53,20 @@ pub extern "C" fn edge_viewer_frame_len() -> u32 {
 thread_local! {
     static S_LEN: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
+
+/// Optional single-ski gate. Hash every logged channel after each accepted step.
+#[unsafe(no_mangle)]
+pub extern "C" fn edge_single_identity(steps: u32) -> u64 {
+    let mut lab = edge_ski::single::Single::new(Default::default()).expect("lab settle");
+    let mut hash = 0xcbf29ce484222325_u64;
+    for i in 0..steps {
+        let stick = match i { 100..350 => 0.6, 350..650 => -0.6, _ => 0.0 };
+        let trigger = if i >= 750 { 0.7 } else { 0.0 };
+        for row in lab.step(stick, trigger).expect("lab step") {
+            for v in row {
+                hash = (hash ^ v.to_bits()).wrapping_mul(0x100000001b3);
+            }
+        }
+    }
+    hash
+}
