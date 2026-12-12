@@ -206,6 +206,39 @@
 - Theile's element at 25 Hz has a dynamic stiffness of about 4·10¹⁰ Pa/m with a loss tangent of about 3. The age law has the right order of stiffness but none of the loss.
 - The complete form is the Kelvin element with a state per column (the instantaneous spring in series with K ∥ c). It is the next step (HANDOFF Open 2).
 
+## Open 7: the sledge gate on columns (2026-12-12)
+The gate of 0007, re-run on the column contact with the aged reload: Table 1 mean H, nothing fitted unless stated, h 1 ms.
+
+**The bench change.** `sledge_turn` now tilts gravity over flat snow, which is exact for a planar slope, as on the other benches. `TILTED=1` keeps the old construction, a tilted terrain under vertical gravity. There the columns stay vertical (Open 4), so the pair measures that error on a whole run.
+
+| Run | μ_k | Δ | Track time | Notes |
+|---|---|---|---|---|
+| GS | 0.04 | 2.46 m | 8.67 s (−13 %) | tips onto the outer ski at 6 s, then leaves the snow |
+| GS, tilted terrain | 0.04 | 2.63 m | 8.43 s (−16 %) | |
+| GS | 0.08 | 3.64 m | 10.26 s (+3 %) | inner ski off at 9 s |
+| GS | 0.12 | 6.10 m | covers 58 of 67 m in 14.5 s | |
+| CA | 0.04 | 10.56 m | 8.11 s (−15 %) | tips at 5 s |
+| CA, tilted terrain | 0.04 | 10.63 m | 8.16 s (−14 %) | |
+| CA | 0.07 | 6.51 m | 9.39 s (−1 %) | inner ski off at 6.5 s |
+| CA | 0.10 | 2.77 m | covers 38 of 42 m in 13.7 s | |
+
+Mössner's Δ at the Table 1 means: elastic 2.32 / 10.47 m and hypoplastic 0.85 / 0.70 m (GS / CA). Their μ(v) is fitted to the timing in every case, and is 0.12 / 0.09 at these runs' mean speeds.
+
+**Reading.**
+- **The station contact's GS failure is gone.** On columns GS carves at 22.8–23.6 m from the start, against 40–47 m in 0007. The measured track is at 22–37 m (digitized; 26 m over its first 20 m).
+- **Now GS turns about 12 % too tight early.** The deviations up to 20 m of arc are the same at every μ (0.5 m at 12 m of arc, 1.0 m at 17 m), so they come from steering, not speed. The path runs inside the track from there; the reference carve at 8 m/s on Stuben (R_path 21.9 m against R_sc cos θ 27.1 m) is the same bending.
+- **CA follows the track at 11.5–13.8 m for its first 17 m** (measured 10–12 m), as in 0007.
+- **The speed.** With μ_k 0.04 the sledge is 13–15 % fast. A constant μ_k fitted to the light-barrier time is 0.08 (GS) and 0.07 (CA), inside the field range, against their μ(v) of 0.12 / 0.09. The remainder is what our contact dissipates by crushing. Fitted that way, CA improves (Δ 10.6 → 6.5 m), and GS worsens (2.5 → 3.6 m): at the lower speed its tight early turn has longer to accumulate.
+- **Tipping decides the second half.**
+  - The assumed geometry (stance 0.45 m, centre of mass 0.40 m high and centred, all unsourced: 0007) tips at a lateral acceleration of 5.38 m/s² in the slope plane.
+  - The measured CA turn, about 11 m at up to 6 m/s plus the slope's pull, sits near that limit. At matched timing the inner ski still lifts at 6.5 s.
+  - So past the fall line the gate cannot separate the snow from the sledge's unsourced geometry.
+- **Vertical columns on a 13° terrain** shift Δ by 0.07–0.17 m and the time by 1–3 %, a small effect on this run. The face-work factor (1 + tan α tan θ)/cos α = 1.19 at the 35° edge acts mainly on the lateral crushing. A carve at fixed edge angle takes its radius from the ski's bend, so the factor shows up as a slightly deeper groove more than a different turn.
+
+**Not done: imposed speed.** A speed held by a governor would replace the fitted μ_k. But the early deviation does not depend on speed, and the late one depends on the tipping geometry. Neither would be settled by it.
+
+**Open.** GS's early radius (about 12 % tight): the ski's bend under load on hard snow, or the load split between the skis at the start (outer 364 N, inner 483 N after settling).
+
 ## Open
 - The 65° residual against tan θ.
 - The disturbed 0.25 ms stiff-reload run.
