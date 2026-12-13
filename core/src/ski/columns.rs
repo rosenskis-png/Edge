@@ -502,6 +502,18 @@ struct TriRec {
     rel: (usize, usize),
 }
 
+/// Keep the last scalar geometry with the element under the existing lock.
+/// Only the geometry uses a bitwise key. The pressure pass keeps its own
+/// tolerance and may refer to a slightly different pose after commit.
+#[derive(Default)]
+struct ElementCache {
+    pass: Pass,
+    pose: Option<[u64; 24]>,
+    centres: Vec<Vec3>,
+    axes: Vec<crate::math::Mat3>,
+    vertices: Vec<Vec3>,
+}
+
 /// One element's f64 pass at one pose (`key`: both nodes' positions and
 /// rotations): the evaluations over T at that pose, the Newton Jacobian
 /// and the commit after a residual, share it.
@@ -655,7 +667,7 @@ pub struct ColumnContact {
     staged: [AtomicBool; 2],
     /// Per element: its last f64 pass, reused by later evaluations at the
     /// same pose within the step (cleared in `begin_step`).
-    passes: Vec<Mutex<Pass>>,
+    passes: Vec<Mutex<ElementCache>>,
     /// `begin_step` has run since the last commit: the commit evaluates on
     /// the sweeps and pass caches it sets up.
     begun: bool,
@@ -792,7 +804,7 @@ impl ColumnContact {
             sweep_buf: (0..ne).map(|_| Mutex::default()).collect(),
             commit_out: (0..ne).map(|_| Mutex::default()).collect(),
             staged: [AtomicBool::new(false), AtomicBool::new(false)],
-            passes: (0..ne).map(|_| Mutex::new(Pass::default())).collect(),
+            passes: (0..ne).map(|_| Mutex::new(ElementCache::default())).collect(),
             begun: false,
             t: 0.0,
             reload: Default::default(),
@@ -819,7 +831,7 @@ impl ColumnContact {
         self.start.iter_mut().for_each(|s| *s = None);
         self.ring_last.iter_mut().for_each(|s| *s = None);
         self.sweeps.iter_mut().for_each(|s| *s = Sweep::default());
-        self.passes.iter_mut().for_each(|p| p.get_mut().expect("pass cache").key = None);
+        self.passes.iter_mut().for_each(|p| p.get_mut().expect("pass cache").pass.key = None);
     }
 
     /// Begin stage, element `e`: its sweep candidates at the guess, into
@@ -1631,7 +1643,7 @@ impl ColumnContact {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn eval<T: Real>(&self, e: usize, snow: &Snow, a: &BodyState<T>, b: &BodyState<T>, h: f64, sw: &Sweep, cache: Option<&Mutex<Pass>>, mut collect: Option<&mut Collect>) -> ElemEval<T> {
+    fn eval<T: Real>(&self, e: usize, snow: &Snow, a: &BodyState<T>, b: &BodyState<T>, h: f64, sw: &Sweep, cache: Option<&Mutex<ElementCache>>, mut collect: Option<&mut Collect>) -> ElemEval<T> {
         let el = &self.elems[e];
         let pack = &snow.pack;
         let law = pack.column_eval(self.settings.round);
@@ -1642,24 +1654,44 @@ impl ColumnContact {
         let nr = el.rings.len();
         let nv = self.sections[el.rings.start].len();
         let first_ring = el.rings.start;
-        // Ring poses and vertices in f64; over T (`ensure!`) only for the
-        // rings of faces with columns in contact.
-        let mut pv = Buf::<Vec3>::take();
-        let mut rvs = Buf::<crate::math::Mat3>::take();
-        let mut vv = Buf::<Vec3>::take();
-        let rel = Station::rel_log(&av, &bv);
-        for ri in el.rings.clone() {
-            let (p, r) = self.rings[ri].pose_rel(&av, &bv, rel);
-            for v in &self.sections[ri].verts {
-                vv.push(p + r.mul_vec(Vec3::new(0.0, v[0], v[1])));
+        // The f64 pass: shared by every evaluation at this pose.
+        let key = {
+            let mut k = [0.0; 24];
+            for (s, o) in [(&av, 0), (&bv, 12)] {
+                k[o..o + 3].copy_from_slice(&[s.x.x, s.x.y, s.x.z]);
+                for i in 0..3 {
+                    k[o + 3 + 3 * i..o + 6 + 3 * i].copy_from_slice(&s.r.m[i]);
+                }
             }
-            pv.push(p);
-            rvs.push(r);
+            k
+        };
+        let mut local = ElementCache::default();
+        let mut guard = cache.map(|m| m.lock().expect("pass cache"));
+        let ElementCache { pass, pose, centres: pv, axes: rvs, vertices: vv } = guard.as_deref_mut().unwrap_or(&mut local);
+        // pose_rel uses only positions, rotation matrices and the immutable
+        // ski mesh. A cleared pass key also invalidates geometry on reset,
+        // a new step or an origin shift. Derivatives are always lifted anew.
+        let bits = key.map(f64::to_bits);
+        let reuse = pass.key.is_some() && pose.as_ref() == Some(&bits);
+        if !reuse {
+            pv.clear();
+            rvs.clear();
+            vv.clear();
+            let rel = Station::rel_log(&av, &bv);
+            for ri in el.rings.clone() {
+                let (p, r) = self.rings[ri].pose_rel(&av, &bv, rel);
+                for v in &self.sections[ri].verts {
+                    vv.push(p + r.mul_vec(Vec3::new(0.0, v[0], v[1])));
+                }
+                pv.push(p);
+                rvs.push(r);
+            }
+            *pose = Some(bits);
         }
         // Always use this call's exact pose, even when the pressure pass
         // can reuse a prior Newton iterate to within roundoff.
         if let Some(accepted) = collect.as_deref_mut().and_then(|col| col.accepted.as_mut()) {
-            accepted.poses.extend_from_slice(&pv);
+            accepted.poses.extend_from_slice(pv);
             accepted.verts.resize_with(nr, Vec::new);
             for (vs, src) in accepted.verts.iter_mut().zip(vv.chunks_exact(nv)) {
                 vs.clear();
@@ -1691,23 +1723,6 @@ impl ColumnContact {
         // The swept depth b at column (x, y) of a candidate, over T.
         let patch = |verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64, zg: f64| -> T { swept_depth(&self.start[first_ring..], nv, verts, cd, x, y, zg) };
 
-        // The f64 pass: shared by every evaluation at this pose.
-        let key = {
-            let mut k = [0.0; 24];
-            for (s, o) in [(&av, 0), (&bv, 12)] {
-                k[o..o + 3].copy_from_slice(&[s.x.x, s.x.y, s.x.z]);
-                for i in 0..3 {
-                    k[o + 3 + 3 * i..o + 6 + 3 * i].copy_from_slice(&s.r.m[i]);
-                }
-            }
-            k
-        };
-        let mut local = Pass::default();
-        let mut guard = cache.map(|m| m.lock().expect("pass cache"));
-        let pass: &mut Pass = match guard.as_deref_mut() {
-            Some(p) => p,
-            None => &mut local,
-        };
         // The accepted state is rebuilt from a normalized quaternion, so
         // the commit sees the last residual's pose to roundoff only.
         let same = pass.key.is_some_and(|k| k.iter().zip(&key).all(|(p, q)| (p - q).abs() <= 1e-12 * (1.0 + q.abs())));
@@ -1722,11 +1737,11 @@ impl ColumnContact {
         // FREEZE_MOVE of its lists, and a chord iterate sees what a full
         // iteration would.
         let moved = |f: &Frozen| f.vv.iter().zip(vv.iter()).fold(0.0f64, |m, (a, b)| m.max((a.x - b.x).abs()).max((a.y - b.y).abs()).max((a.z - b.z).abs()));
-        let stale = pass.frozen.as_ref().is_some_and(|f| moved(f) > freeze_move());
+        let stale = !reuse && pass.frozen.as_ref().is_some_and(|f| moved(f) > freeze_move());
         if !same || stale {
             match pass.frozen.take() {
                 Some(fr) if !stale => {
-                    self.frozen_pass(e, snow, &vv, &fr, pass);
+                    self.frozen_pass(e, snow, vv, &fr, pass);
                     crate::stats::count(crate::stats::N_FROZEN, 1);
                     crate::stats::count(crate::stats::N_FROZEN_COLS, (fr.cols.len() + fr.special.len()) as u64);
                     pass.frozen = Some(fr);
@@ -1735,17 +1750,17 @@ impl ColumnContact {
                     // Record anew, into the stale lists' allocations.
                     let mut fr = old.or_else(|| pass.spare.take()).unwrap_or_default();
                     fr.clear();
-                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, pass, Some(&mut fr));
+                    self.f64_pass(e, snow, sw, pv, rvs, vv, pass, Some(&mut fr));
                     crate::stats::count(crate::stats::N_RECORD, 1);
                     crate::stats::count(crate::stats::N_RECORD_COLS, pass.ncols as u64);
-                    fr.vv.clone_from(&vv);
+                    fr.vv.clone_from(vv);
                     if *CHECK_FROZEN.get_or_init(|| std::env::var("COL_CHECK_FROZEN").is_ok()) {
-                        self.check_frozen(e, snow, &vv, &fr, pass);
+                        self.check_frozen(e, snow, vv, &fr, pass);
                     }
                     pass.frozen = Some(fr);
                 }
                 _ => {
-                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, pass, None);
+                    self.f64_pass(e, snow, sw, pv, rvs, vv, pass, None);
                     crate::stats::count(crate::stats::N_PLAIN, 1);
                 }
             }
@@ -2234,7 +2249,7 @@ impl ForceSystem for ColumnContact {
             std::mem::swap(sw, buf.get_mut().expect("sweep"));
         }
         for p in self.passes.iter_mut() {
-            let p = p.get_mut().expect("pass cache");
+            let p = &mut p.get_mut().expect("pass cache").pass;
             p.key = None;
             if let Some(f) = p.frozen.take() {
                 p.spare = Some(f);
@@ -2271,7 +2286,7 @@ impl ForceSystem for ColumnContact {
             *sw = Sweep::default();
         }
         for p in self.passes.iter_mut() {
-            p.get_mut().expect("pass cache").key = None;
+            p.get_mut().expect("pass cache").pass.key = None;
         }
     }
     fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
