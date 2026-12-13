@@ -2,6 +2,10 @@
 
 Larkspur is a 600 m downhill playground on a 10° planar pitch. Link turns through twelve optional gates or free ski. The finish reports time, gates and peak speed. This prototype simulates one flexible ski and renders two copies. No physical skier or independent wedge.
 
+## Touch controls
+
+Open the standalone HTML on a phone, preferably in landscape. Slide the left pad sideways to edge. Slide the right pad sideways to pivot, up to stiffen or down to tuck. For a braking skid, pivot and then edge in the same direction. Lift a thumb to release just that pad. View switches cameras. Pause includes Restart.
+
 ## Play on Windows 11 x64
 
 1. Extract the Windows zip. Run edge-descent.exe and leave its console open. The executable is unsigned. It serves the game only on the computer's loopback address and opens your default browser. If needed, copy the printed URL into Edge or Chrome. Use one tab per host.

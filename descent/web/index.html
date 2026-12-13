@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>EDGE · First Descent</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#102938;font:15px system-ui,sans-serif;overflow:hidden;background:#b5daeb;user-select:none}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -24,15 +24,61 @@ h2{font-size:36px;margin:6px 0;letter-spacing:-.04em}.keys{display:grid;grid-tem
 #pauseKey{padding:8px 13px;background:#102938bb;min-height:32px}.playing footer{display:none}
 @media(max-height:620px){#intro{top:26%}h1{font-size:56px}#pause{max-height:98%;overflow:auto}footer{bottom:2%}}
 @media(max-width:700px){header,footer{gap:8px}footer{flex-wrap:wrap}#bar{width:120px}#tele{flex-direction:column;align-items:start;gap:4px}header .route{display:none}#intro{top:26%}#banner{padding:11px}}
+#pads,#viewKey,.phone{display:none}
+.touch{--left:max(16px,env(safe-area-inset-left));--right:max(16px,env(safe-area-inset-right));--top:max(10px,env(safe-area-inset-top));--bottom:max(14px,env(safe-area-inset-bottom));--size:clamp(116px,min(39vw,38dvh),166px);overscroll-behavior:none}
+.touch body{-webkit-user-select:none;-webkit-touch-callout:none}
+.touch .playing,.touch canvas,.touch button{touch-action:none}
+.touch header{top:var(--top);left:var(--left);right:var(--right);gap:10px}
+.touch .logo{font-size:24px}.touch button{min-height:42px}
+.touch .route,.touch footer,.touch .keys:not(.phone){display:none}
+.touch .phone{display:grid}.touch .playing #viewKey{display:block;padding:8px 12px;background:#102938bb}
+.touch .playing #pads{display:flex;position:fixed;left:var(--left);right:var(--right);bottom:calc(var(--bottom) + 8px);justify-content:space-between;pointer-events:none}
+.pad{position:relative;width:var(--size);height:var(--size);border-radius:50%;background:#10293875;box-shadow:inset 0 0 0 2px #ffffffb3,0 4px 18px #17364a20;color:white;display:grid;place-items:center;touch-action:none;pointer-events:auto}
+.pad>*{pointer-events:none;position:absolute}
+.pad b{top:-25px;color:#102938;text-shadow:0 1px 3px white}
+.pad i{height:34%;width:34%;border:2px solid white;background:#102938de;border-radius:50%;box-shadow:0 3px 9px #10293855}
+.pad.active i{background:#ed4927}
+.pad em{width:79%;border-top:1px solid #ffffff99}
+#pivotPad em:nth-child(3){transform:rotate(90deg)}
+.pad span{display:flex;width:90%;justify-content:space-between;font:700 22px Arial}
+.pad small{font-size:9px;letter-spacing:.08em}
+.touch #hud,.touch #banner{top:calc(var(--top) + 52px);bottom:auto;border-radius:9px;color:white;background:#102938bd;padding:9px 12px;pointer-events:none}
+.touch #hud{left:var(--left)}.touch #banner{right:var(--right)}
+.touch #tele{display:flex;flex-direction:row;flex-wrap:wrap;gap:6px;margin-top:4px}
+.touch #tele b,.touch #banner b,.touch #hud b{font-size:9px}
+.touch #speed{font-size:28px}.touch #bar{width:110px;margin:7px 0}
+.touch #toast{top:calc(var(--top) + 131px);white-space:nowrap}
+.touch #pause{padding:18px;max-height:calc(100dvh - var(--top) - var(--bottom));overflow:auto;top:calc((100dvh + var(--top) - var(--bottom))/2)}
+.touch .keys{font-size:13px;margin:10px 0;gap:6px}.touch #read{margin:10px 0}
+.touch #intro{left:calc(var(--left) + 12px);width:80%}
+@media(orientation:portrait){
+ .touch #veil{background:linear-gradient(#e1f3ff88,#eef8ffe0 35%,transparent 69%)}
+ .touch #hud{max-width:44%}.touch #rate{display:none}
+ .touch #device{font-size:0}
+}
+@media(max-height:500px){
+ .touch #intro{top:calc(var(--top) + 58px);transform:none;max-width:49vw}
+ .touch h1{font-size:clamp(34px,13dvh,56px);margin:9px 0}
+ .touch p{font-size:13px;line-height:1.3;margin:10px 0}
+ .touch #start{padding:12px 18px}
+ .touch #pause{padding:12px 18px}.touch h2{font-size:24px}
+ .touch #pause button{padding:10px 16px}
+ .touch #hud,.touch #banner{padding:5px 10px}
+ .touch #toast{top:calc(var(--top) + 52px)}
+}
 </style>
 <canvas id="view"></canvas><div id="veil"></div>
-<header><div class="logo"><i></i>EDGE</div><b class="route">01 &nbsp; / &nbsp; Larkspur</b><small class="push" id="device"></small><button id="pauseKey">Controls</button></header>
+<header><div class="logo"><i></i>EDGE</div><b class="route">01 &nbsp; / &nbsp; Larkspur</b><small class="push" id="device"></small><button id="viewKey">View</button><button id="pauseKey">Controls</button></header>
 <section id="intro"><b>10° &nbsp; / &nbsp; 600 m &nbsp; / &nbsp; Soft piste</b><h1>First<br>Descent</h1>
 <p>Link turns through the blue gates or find your own line down Larkspur.</p>
 <button id="start" class="primary">Start run &nbsp; →</button></section>
 <footer><b>← → &nbsp; Edge</b><b>Q E &nbsp; Pivot</b><b>↑ ↓ &nbsp; Stance</b><b>C &nbsp; View</b><b>R &nbsp; Reset</b></footer>
 <div id="hud"><span id="speed">0</span> <b>km/h</b><div id="tele"><b id="edge"></b><b id="slip"></b><b id="rate"></b></div></div>
 <div id="banner"><b id="distance"></b><div id="bar"><div id="progress"></div></div><b id="score"></b></div>
+<div id="pads">
+ <div class="pad" id="edgePad"><b>Edge</b><em></em><span>‹<strong>›</strong></span><i></i></div>
+ <div class="pad" id="pivotPad"><b>Pivot</b><em></em><em></em><span>‹<strong>›</strong></span><small style="top:10%">Stiff</small><small style="bottom:10%">Tuck</small><i></i></div>
+</div>
 <div id="toast" hidden></div>
 <div id="pause" hidden><small id="title">Larkspur</small><h2 id="heading">Paused</h2>
 <div class="keys"><span>Edge left / right</span><span>← → or left stick</span>
@@ -42,6 +88,10 @@ h2{font-size:36px;margin:6px 0;letter-spacing:-.04em}.keys{display:grid;grid-tem
 <span>Look back</span><span>Hold B or R3</span>
 <span>Reset run</span><span>R or ✕</span>
 <span>Pause / resume</span><span>Esc or Options</span></div>
+<div class="keys phone"><span>Edge into a turn</span><span>Left pad ↔</span>
+<span>Pivot skis</span><span>Right pad ↔</span>
+<span>Stiffen / tuck</span><span>Right pad ↑ ↓</span>
+<span>Brake</span><span>Pivot, then edge<br>the same way</span></div>
 <div id="read"></div><button class="primary" id="resume">Resume</button> <button id="reset">Restart</button></div>
 <script id="physics" type="text/plain">
 const encoded='__WASM__';
@@ -268,7 +318,7 @@ function render(f,dt){
  let a=heading+(look?PI:0),d=cam?.64:3.15+Math.min(f[8]*.018,.48),height=cam?1.03:1.31;
  if(state==='start'){a=.21;d=2.38;height=1.03}
  let pitch=state==="start"?.135:cam?.48:.166;
- let offset=state==='start'?.89:0;
+ let offset=state==='start'?(w<h?.20:.89):0;
  gl.uniform3f(uni('eye'),f[11]-d*cos(a)-offset*sin(a),f[12]-d*sin(a)+offset*cos(a),height+.5*f[19]);
  gl.uniform4f(uni('lens'),cos(a),sin(a),cos(pitch),sin(pitch));
  gl.uniform1f(uni('aspect'),w/h);gl.uniform1f(uni('fov'),1.97-.009*Math.min(31,f[8]));
@@ -292,7 +342,45 @@ function sound(){
  wind.connect(filter).connect(gain).connect(audio.destination);wind.start()
 }
 function note(s){clearTimeout(flash);$('toast').textContent=s;$('toast').hidden=false;flash=setTimeout(()=>$('toast').hidden=true,1350)}
+const touch=navigator.maxTouchPoints>0||matchMedia('(any-pointer: coarse)').matches;
+document.documentElement.classList.toggle('touch',touch);
+if(touch)$('intro').querySelector('p').textContent='Slide your left thumb to carve. Use the right pad to pivot or change stance.';
+$('viewKey').onclick=camera;
+// Each thumb owns one pad until release, even when dragged across the screen.
+function thumb(el,vertical){
+ const knob=el.querySelector('i');
+ let owner=null;
+ const value={x:0,y:0,clear};
+ function clear(){
+   owner=null;value.x=value.y=0;
+   knob.style.transform='';el.classList.remove('active')
+ }
+ function axis(v,d){return Math.sign(v)*clamp((Math.abs(v)-d)/(1-d),0,1)}
+ function move(e){
+   if(e.pointerId!==owner)return;
+   const r=el.getBoundingClientRect(),travel=r.width*.33;
+   const x=(e.clientX-r.left-r.width/2)/travel;
+   const y=vertical?(e.clientY-r.top-r.height/2)/travel:0;
+   const scale=travel/Math.max(1,Math.hypot(x,y));
+   knob.style.transform='translate('+x*scale+'px,'+y*scale+'px)';
+   value.x=-axis(x,vertical?.17:.075);
+   value.y=-axis(y,.26)
+ }
+ el.onpointerdown=e=>{
+   if(owner!==null||state!=='playing')return;
+   e.preventDefault();el.setPointerCapture(e.pointerId);owner=e.pointerId;
+   el.classList.add('active');move(e)
+ };
+ el.onpointermove=move;
+ el.onpointerup=el.onpointercancel=el.onlostpointercapture=e=>{if(owner===e.pointerId)clear()};
+ return value
+}
+const leftThumb=thumb($('edgePad'),false),rightThumb=thumb($('pivotPad'),true);
+function releaseThumbs(){leftThumb.clear();rightThumb.clear();nowInput=[0,0,0]}
+addEventListener('orientationchange',releaseThumbs);
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&state==='playing')pause()});
 function change(next,reason){
+ releaseThumbs();
  state=next;document.body.className=state;
  $('pause').hidden=state==='start'||state==='playing';
  $('pauseKey').textContent=state==='playing'?'Ⅱ  Pause':'Controls';
@@ -301,7 +389,7 @@ function change(next,reason){
  $('reset').hidden=state!=='pause';
  $('read').textContent=frame&&state!=='help'?
    score+' / 12 gates  ·  '+frame[0].toFixed(1)+' s  ·  '+Math.round(peak*3.6)+' km/h peak · '+Math.round(frame[7])+' N · '+pace.toFixed(2)+'× real time':
-   'Edge gently to carve. Hold Q + ← or E + → for a braking skid. Press any pad button to connect.';
+   touch?'Lift either thumb to center its control. Try landscape for a wider view.':'Edge gently to carve. Hold Q + ← or E + → for a braking skid. Press any pad button to connect.';
  keys.clear();debt=0;mark=performance.now();simMark=frame?.[0]||0;
  if(next!=='playing'&&gain)gain.gain.setTargetAtTime(0,audio.currentTime,.04)
 }
@@ -378,12 +466,12 @@ function input(dt){
  if(b[1]&&!buttons[1])camera();
  if(b[2]&&!buttons[2]){if(state==='start'||state==='done')play();else pause()}
  buttons=b;
- $('device').textContent=pad?'Gamepad':'Keyboard';
+ $('device').textContent=pad?'Gamepad':touch?'Touch':'Keyboard';
  let k=s=>Number(keys.has(s)),axis=i=>{let v=pad?.axes[i]||0;return Math.sign(v)*Math.max(0,(Math.abs(v)-.105)/.895)};
  look=!!(b[3]||k('KeyB'));
- let x=clamp(k('ArrowLeft')-k('ArrowRight')+k('KeyA')-k('KeyD')-axis(0),-1,1);
- let y=k('KeyQ')-k('KeyE')+btn(6)-btn(7);
- let z=k('ArrowUp')-k('ArrowDown')-axis(3);
+ let x=clamp(k('ArrowLeft')-k('ArrowRight')+k('KeyA')-k('KeyD')-axis(0)+leftThumb.x,-1,1);
+ let y=k('KeyQ')-k('KeyE')+btn(6)-btn(7)+rightThumb.x;
+ let z=k('ArrowUp')-k('ArrowDown')-axis(3)+rightThumb.y;
  nowInput=[x*Math.abs(x)*.45+.55*x,clamp(y,-1,1),clamp(z,-1,1)];
  if(state==='playing'&&ready){debt=Math.min(23,debt+dt*750);queue()}
 }
