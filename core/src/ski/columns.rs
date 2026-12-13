@@ -1166,13 +1166,23 @@ impl ColumnContact {
         sw.map = cands;
     }
 
+    // Lower creases of one strip in section order. Both the scalar
+    // raster and the derivative pass must enumerate exactly this list.
+    fn lower_creases<'a>(&'a self, ri: usize, axes: &'a crate::math::Mat3, nv: usize) -> impl Iterator<Item = usize> + 'a {
+        let lower = move |k: usize| {
+            let n = self.sections[ri].normals[k];
+            axes.m[2][1] * n[0] + axes.m[2][2] * n[1] < 0.0
+        };
+        (0..nv).filter(move |&k| lower((k + nv - 1) % nv) && lower(k))
+    }
+
     /// The f64 pass of element `e` at ring poses `pv`, `rvs` and vertices
     /// `vv`: the lower triangles with columns in contact, each with the
     /// pressure moments of its plain columns and the list of its columns
     /// to evaluate over T (swept, near a crease), and the plain columns'
     /// raises.
     #[allow(clippy::too_many_arguments)]
-    fn f64_pass(&self, e: usize, snow: &Snow, sw: &Sweep, pv: &[Vec3], rvs: &[crate::math::Mat3], vv: &[Vec3], indices: &[usize], offsets: &[usize], out: &mut Pass, mut rec: Option<&mut Frozen>) {
+    fn f64_pass(&self, e: usize, snow: &Snow, sw: &Sweep, pv: &[Vec3], rvs: &[crate::math::Mat3], vv: &[Vec3], out: &mut Pass, mut rec: Option<&mut Frozen>) {
         // Recording: reach FREEZE_MARGIN further into the air.
         let mg = if rec.is_some() { freeze_margin() } else { 0.0 };
         out.tris.clear();
@@ -1213,7 +1223,9 @@ impl ColumnContact {
         let mut creases = Buf::<[f64; 5]>::take();
         for j in 0..nr - 1 {
             creases.clear();
-            creases.extend(indices[offsets[j]..offsets[j + 1]].iter().map(|&k| crease_geom(vv, nv, j, k)));
+            if self.settings.crease_filter * c > 0.0 {
+                creases.extend(self.lower_creases(first_ring + j, &rvs[j], nv).map(|k| crease_geom(vv, nv, j, k)));
+            }
             let tr_v = match (travel(j), travel(j + 1)) {
                 (Some(x), Some(y)) => Some((x + y) * 0.5),
                 _ => None,
@@ -1660,47 +1672,11 @@ impl ColumnContact {
                 vs.extend_from_slice(src);
             }
         }
-        // Over T a vertex is lifted when first read (`vert!`): the contact
-        // reads a few of a ring's vertices, and these buffers are left as
-        // their last user left them (`Buf::take_len`) where not lifted. In
-        // f64 every vertex is its value.
-        let has_d = std::mem::size_of::<T>() != std::mem::size_of::<f64>();
-        let mut verts = if has_d {
-            Buf::take_len(nr * nv, Vec3::<T>::zero())
-        } else {
-            let mut b = Buf::<Vec3<T>>::take();
-            b.extend(vv.iter().map(|&q| Vec3::cst(q)));
-            b
-        };
-        let mut ps = Buf::<Vec3<T>>::take();
-        ps.extend(pv.iter().map(|&q| Vec3::cst(q)));
-        let mut have = Buf::filled(nr, false);
-        let mut hv = Buf::filled(nr * nv, !has_d);
-        let mut lin_r = if has_d { Buf::take_len(nr, (Vec3::<T>::zero(), Vec3::<T>::zero())) } else { Buf::take() };
-        let vi = |r: usize, k: usize| r * nv + k;
-        let mut fv = if has_d { Buf::take_len(nr * nv, Vec3::<T>::zero()) } else { Buf::filled(nr * nv, Vec3::<T>::zero()) };
         // Lower creases per strip (both faces facing down), f64, and over T
         // on demand; ρ the filter width.
         let rho = self.settings.crease_filter * c;
         let half = 0.5 * rho;
         let fdepth = self.settings.filter_depth;
-        let lowerf = |j: usize, k: usize| {
-            let n = self.sections[first_ring + j].normals[k];
-            rvs[j].m[2][1] * n[0] + rvs[j].m[2][2] * n[1] < 0.0
-        };
-        // Keep strip and crease order. Only indices are needed on a cache
-        // hit or frozen pass. Scratch capacity survives across evaluations.
-        let mut indices = Buf::<usize>::take();
-        let mut offsets = Buf::<usize>::take();
-        offsets.push(0);
-        for j in 0..nr - 1 {
-            if rho > 0.0 {
-                indices.extend((0..nv).filter(|&k| lowerf(j, (k + nv - 1) % nv) && lowerf(j, k)));
-            }
-            offsets.push(indices.len());
-        }
-        let mut geometry = Buf::<[T; 5]>::take();
-        let mut ranges = Buf::<Option<(usize, usize)>>::filled(nr - 1, None);
         // The filter's lift at crease k* of strip js, from the strip's
         // creases at their offsets from it (the swept depth is the crease's
         // own, so a swept column sees it rounded as the trial surface is).
@@ -1765,7 +1741,7 @@ impl ColumnContact {
                     // Record anew, into the stale lists' allocations.
                     let mut fr = old.or_else(|| pass.spare.take()).unwrap_or_default();
                     fr.clear();
-                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &indices, &offsets, pass, Some(&mut fr));
+                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, pass, Some(&mut fr));
                     crate::stats::count(crate::stats::N_RECORD, 1);
                     crate::stats::count(crate::stats::N_RECORD_COLS, pass.ncols as u64);
                     fr.vv.clone_from(&vv);
@@ -1775,7 +1751,7 @@ impl ColumnContact {
                     pass.frozen = Some(fr);
                 }
                 _ => {
-                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &indices, &offsets, pass, None);
+                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, pass, None);
                     crate::stats::count(crate::stats::N_PLAIN, 1);
                 }
             }
@@ -1785,6 +1761,36 @@ impl ColumnContact {
             pass.seeds = None;
         }
         let Pass { tris, swept: sweptv, rel: relv, raises: praises, ncols: pncols, max_sink: pmax, jac, seeds, .. } = pass;
+        // Empty contact has no node wrench. Commits must still write
+        // swept snow, and diagnostic callers need the per-ring zeros.
+        if tris.is_empty() && cache.is_some() && collect.is_none() {
+            return ElemEval {
+                out: [Wrench::zero(), Wrench::zero()], force: Vec3::zero(),
+                ring_force: Vec::new(), ring_moment: Vec::new(), load: T::zero(),
+                z_trial: Vec3::zero(), friction: Vec3::zero(),
+            };
+        }
+        // Over T a vertex is lifted when first read (`vert!`): the contact
+        // reads a few of a ring's vertices, and these buffers are left as
+        // their last user left them (`Buf::take_len`) where not lifted. In
+        // f64 every vertex is its value.
+        let has_d = std::mem::size_of::<T>() != std::mem::size_of::<f64>();
+        let mut verts = if has_d {
+            Buf::take_len(nr * nv, Vec3::<T>::zero())
+        } else {
+            let mut b = Buf::<Vec3<T>>::take();
+            b.extend(vv.iter().map(|&q| Vec3::cst(q)));
+            b
+        };
+        let mut ps = Buf::<Vec3<T>>::take();
+        ps.extend(pv.iter().map(|&q| Vec3::cst(q)));
+        let mut have = Buf::filled(nr, false);
+        let mut hv = Buf::filled(nr * nv, !has_d);
+        let mut lin_r = if has_d { Buf::take_len(nr, (Vec3::<T>::zero(), Vec3::<T>::zero())) } else { Buf::take() };
+        let vi = |r: usize, k: usize| r * nv + k;
+        let mut fv = if has_d { Buf::take_len(nr * nv, Vec3::<T>::zero()) } else { Buf::filled(nr * nv, Vec3::<T>::zero()) };
+        let mut geometry = (rho > 0.0).then(Buf::<[T; 5]>::take);
+        let mut ranges = (rho > 0.0).then(|| Buf::<Option<(usize, usize)>>::filled(nr - 1, None));
         // A ring's pose Jacobian, computed once per pose.
         macro_rules! jac_of {
             ($r:expr) => {{
@@ -1843,18 +1849,21 @@ impl ColumnContact {
         macro_rules! strip_geometry {
             ($j:expr) => {{
                 let j: usize = $j;
+                let ranges = ranges.as_mut().expect("enabled crease filter");
+                let geometry = geometry.as_mut().expect("enabled crease filter");
                 if ranges[j].is_none() {
-                    let keys = &indices[offsets[j]..offsets[j + 1]];
-                    for &kk in keys {
+                    let start = geometry.len();
+                    for kk in self.lower_creases(first_ring + j, &rvs[j], nv) {
                         let (km, kp) = ((kk + nv - 1) % nv, (kk + 1) % nv);
                         for (r, k) in [(j, kk), (j + 1, kk), (j, km), (j + 1, kp), (j, kp)] {
                             vert!(vi(r, k));
                         }
+                        geometry.push(crease_geom(&verts, nv, j, kk));
                     }
-                    let start = geometry.len();
-                    geometry.extend(keys.iter().map(|&k| crease_geom(&verts, nv, j, k)));
                     ranges[j] = Some((start, geometry.len()));
                 }
+                let (lo, hi) = ranges[j].expect("computed strip");
+                &geometry[lo..hi]
             }};
         }
 
@@ -1921,9 +1930,6 @@ impl ColumnContact {
                 kc = crush_weight(du) * (du.val().signum() * pack.mu_crush);
                 gate = slope_gate((nhat.x * c_hat.x + nhat.y * c_hat.y) / (-nhat.z) * kc.val().signum());
             }
-            if ranges[j].is_none() && swept.iter().any(|w| w.near) {
-                strip_geometry!(j);
-            }
             for w in swept {
                 let SweptCol { ii, jj, x, y, zg, m, kr, near, .. } = *w;
                 let (xr, yr) = (x - o_x, y - o_y);
@@ -1931,8 +1937,7 @@ impl ColumnContact {
                 // crease's bump, and the bumps' slopes.
                 let (mut zc, mut gx, mut gy) = (T::zero(), T::zero(), T::zero());
                 if near {
-                    let (lo, hi) = ranges[j].expect("creases");
-                    let ct = &geometry[lo..hi];
+                    let ct = strip_geometry!(j);
                     for &ci in rel {
                         let c = &ct[ci];
                         let sd = (T::cst(x) - c[0]) * c[2] + (T::cst(y) - c[1]) * c[3];
@@ -1950,12 +1955,11 @@ impl ColumnContact {
                 let delta = T::cst(zg) - zbar;
                 let bt = w.cand.as_ref().map(|cd| {
                     let js = cd.ja;
-                    if !cd.is_line() {
+                    if rho <= 0.0 || !cd.is_line() {
                         return patch(&verts, cd, x, y, zg);
                     }
-                    strip_geometry!(js);
-                    let (lo, hi) = ranges[js].expect("creases");
-                    patch(&verts, cd, x, y, zg) - lift_at(&verts, &geometry[lo..hi], js, cd.ka)
+                    let ct = strip_geometry!(js);
+                    patch(&verts, cd, x, y, zg) - lift_at(&verts, ct, js, cd.ka)
                 });
                 let mut crush_w = T::zero();
                 // One law with the memory M = max(δ_p, F(b)): swept to b
@@ -2168,12 +2172,11 @@ impl ColumnContact {
             // (`imprint`).
             for ((ii, jj), cd) in sw.iter() {
                 let js = cd.ja;
-                let b = if cd.is_line() {
+                let b = if rho > 0.0 && cd.is_line() {
                     ensure!(js);
                     vert!(vi(js, cd.ka));
-                    strip_geometry!(js);
-                    let (lo, hi) = ranges[js].expect("creases");
-                    cd.b - lift_at(&verts, &geometry[lo..hi], js, cd.ka).val()
+                    let ct = strip_geometry!(js);
+                    cd.b - lift_at(&verts, ct, js, cd.ka).val()
                 } else {
                     cd.b
                 };
