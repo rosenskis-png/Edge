@@ -1219,6 +1219,10 @@ impl ColumnContact {
         let inv_c = 1.0 / c;
         let (mut nrows, mut nvisits) = (0u64, 0u64);
         let mut strip_lower: Vec<(u32, [f64; 4])> = rec.as_deref_mut().map(|r| std::mem::take(&mut r.strip_lower)).unwrap_or_default();
+        // A recording needs every lower triangle for nearby columns, even
+        // those outside the wet region. Save the oriented normals of the
+        // wet subset in face order so the raster uses the same calculation.
+        let mut faces = Buf::<(usize, [usize; 3], Vec3, f64)>::take();
         // Only the full raster pass needs the scalar crease geometry.
         let mut creases = Buf::<[f64; 5]>::take();
         for j in 0..nr - 1 {
@@ -1230,36 +1234,11 @@ impl ColumnContact {
                 (Some(x), Some(y)) => Some((x + y) * 0.5),
                 _ => None,
             };
-            if let Some(r) = rec.as_deref_mut() {
-                strip_lower.clear();
-                for k in 0..nv {
-                    let k1 = (k + 1) % nv;
-                    let quad = [vi(j, k), vi(j, k1), vi(j + 1, k1), vi(j + 1, k)];
-                    let sec = &self.sections[first_ring + j];
-                    let outn = rvs[j].mul_vec(Vec3::new(0.0, sec.normals[k][0], sec.normals[k][1]));
-                    for tri in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
-                        let mut t3 = tri;
-                        let n = (vv[t3[1]] - vv[t3[0]]).cross(vv[t3[2]] - vv[t3[0]]);
-                        let n = if n.dot(outn) < 0.0 {
-                            t3.swap(1, 2);
-                            -n
-                        } else {
-                            n
-                        };
-                        if n.z >= -1e-9 * n.norm() || n.z.is_nan() {
-                            continue;
-                        }
-                        let bx = t3.iter().fold([f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], |b, &i| [b[0].min(vv[i].x), b[1].max(vv[i].x), b[2].min(vv[i].y), b[3].max(vv[i].y)]);
-                        strip_lower.push((r.lower.len() as u32, bx));
-                        r.lower.push(t3);
-                    }
-                }
-            }
+            strip_lower.clear();
+            faces.clear();
             for k in 0..nv {
                 let k1 = (k + 1) % nv;
                 let quad = [vi(j, k), vi(j, k1), vi(j + 1, k1), vi(j + 1, k)];
-                // The quad's two edges along the ski (creases), in plan.
-                let crease_lines = [(vv[quad[0]], vv[quad[3]]), (vv[quad[1]], vv[quad[2]])];
                 // The whole face above the surface (by the terrain's
                 // curvature bound over its extent): no triangle of it
                 // can touch.
@@ -1267,7 +1246,8 @@ impl ColumnContact {
                 // The span only matters on curved terrain (slack·sq² is 0
                 // on a plane, whatever the span).
                 let sq = if slack > 0.0 { (1..4).fold(0.0_f64, |m, i| m.max((vv[quad[i]] - vv[quad[0]]).norm())) } else { 0.0 };
-                if dq + slack * sq * sq + mg <= 0.0 {
+                let dry = dq + slack * sq * sq + mg <= 0.0;
+                if dry && rec.is_none() {
                     continue;
                 }
                 // Outward normal of face k at ring j (for orientation).
@@ -1286,244 +1266,258 @@ impl ColumnContact {
                     if nval.z >= -1e-9 * nl || nval.z.is_nan() {
                         continue;
                     }
-                    let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
-                    let d = t3.map(|i| dz[i] + mg);
-                    let dmax = d.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x));
-                    let span = if slack > 0.0 { (q[1] - q[0]).norm().max((q[2] - q[0]).norm()) } else { 0.0 };
-                    if dmax + slack * span * span <= 0.0 {
-                        continue;
-                    }
-                    // Plan bounds of the part below the undisturbed surface.
-                    let (mut xlo, mut xhi, mut ylo, mut yhi) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-                    let mut grow = |x: f64, y: f64| {
-                        xlo = xlo.min(x);
-                        xhi = xhi.max(x);
-                        ylo = ylo.min(y);
-                        yhi = yhi.max(y);
-                    };
-                    for m in 0..3 {
-                        let n = (m + 1) % 3;
-                        if !affine || d[m] >= 0.0 {
-                            grow(q[m].x, q[m].y);
-                        }
-                        if affine && (d[m] > 0.0) != (d[n] > 0.0) {
-                            let f = d[m] / (d[m] - d[n]);
-                            grow(q[m].x + f * (q[n].x - q[m].x), q[m].y + f * (q[n].y - q[m].y));
-                        }
-                    }
-                    let (i0, i1) = cols.range(xlo, xhi);
-                    let (j0, j1) = cols.range(ylo, yhi);
-                    if i0 > i1 || j0 > j1 {
-                        continue;
-                    }
-                    // The plane z = al + be·x + ga·y (x, y about q0).
-                    let (o_x, o_y) = (q[0].x, q[0].y);
-                    let dv_ = nval * (1.0 / nval.z);
-                    let (al, be, ga) = (q[0].z, -dv_.x, -dv_.y);
-                    let plan = [[q[0].x, q[0].y], [q[1].x, q[1].y], [q[2].x, q[2].y]];
-                    // Crushing friction on this face: decided in f64.
-                    let mut crush = false;
-                    if let Some(d3) = tr_v {
-                        let t_ = vv[vi(j + 1, k)] - vv[vi(j, k)];
-                        let th = (t_.x * t_.x + t_.y * t_.y).sqrt();
-                        if th > 0.0 {
-                            let ch = Vec3::new(-t_.y / th, t_.x / th, 0.0);
-                            let kc = crush_weight(ch.dot(d3)) * (ch.dot(d3).signum() * pack.mu_crush);
-                            let nh = nval * (1.0 / nl);
-                            crush = kc != 0.0 && -nh.z > 1e-9 && slope_gate((nh.x * ch.x + nh.y * ch.y) / (-nh.z) * kc.signum()) != 0.0;
-                        }
-                    }
-                    // Creases whose filter reaches into this triangle.
-                    let rel0 = out.rel.len();
-                    for (ci, cg) in creases.iter().enumerate() {
-                        let sv = q.map(|p| (p.x - cg[0]) * cg[2] + (p.y - cg[1]) * cg[3]);
-                        let (smin, smax) = (sv[0].min(sv[1]).min(sv[2]), sv[0].max(sv[1]).max(sv[2]));
-                        if smax > -half && smin < half {
-                            out.rel.push(ci);
-                        }
-                    }
-                    let rel1 = out.rel.len();
-                    let bd = sw.bounds;
-                    let check_sweep = !sw.is_empty() && i0 <= bd[1] && i1 >= bd[0] && j0 <= bd[3] && j1 >= bd[2];
-                    let has_rel = rel1 > rel0;
-                    let (mut mo, mut mc) = (Moments::default(), Moments::default());
-                    let sw0 = out.swept.len();
-                    let (fc0, fs0) = rec.as_ref().map_or((0, 0), |r| (r.cols.len(), r.special.len()));
-                    // The depth (plus margin) is linear over the plan
-                    // triangle on affine terrain, and departs from that by
-                    // at most ½·κ·L² on curved terrain (L the longest edge,
-                    // κ the curvature bound). A column needs d > −ε (its
-                    // memory is never negative), so on each row only an
-                    // interval of columns can count; the rest are skipped
-                    // unless swept (their memory is raised in the air).
-                    let (gx, gy) = {
-                        let (e1, e2) = ([plan[1][0] - plan[0][0], plan[1][1] - plan[0][1]], [plan[2][0] - plan[0][0], plan[2][1] - plan[0][1]]);
-                        let det = e1[0] * e2[1] - e1[1] * e2[0];
-                        let (f1, f2) = (d[1] - d[0], d[2] - d[0]);
-                        ((f1 * e2[1] - f2 * e1[1]) / det, (e1[0] * f2 - e2[0] * f1) / det)
-                    };
-                    let lmax = (0..3).fold(0.0_f64, |m, i| {
-                        let (p, r) = (plan[i], plan[(i + 1) % 3]);
-                        let (ex, ey) = (r[0] - p[0], r[1] - p[1]);
-                        m.max((ex * ex + ey * ey).sqrt())
-                    });
-                    let floor = -(law.eps + 0.5 * slack * lmax * lmax + 1e-9);
-                    let clip = !all_dual && gx.is_finite() && gy.is_finite();
-                    // Per edge, dx/dy (used only where the edge is not
-                    // along a row), so that a row's span and range cost no
-                    // division: thin faces along the ski cross many rows
-                    // with no column centre on them.
-                    let slope: [f64; 3] = std::array::from_fn(|m| {
-                        let (p, r) = (plan[m], plan[(m + 1) % 3]);
-                        (r[0] - p[0]) / (r[1] - p[1])
-                    });
-                    let inv_gx = 1.0 / gx;
-                    for jj in j0..=j1 {
-                        nrows += 1;
-                        // The triangle's span on this row: columns more
-                        // than a cell inside it are inside; the edge
-                        // function decides the rest.
-                        let y = (jj as f64 + 0.5) * c;
-                        let (mut xa, mut xb) = (f64::INFINITY, f64::NEG_INFINITY);
-                        for m in 0..3 {
-                            let (p, r) = (plan[m], plan[(m + 1) % 3]);
-                            let (da, db) = (p[1] - y, r[1] - y);
-                            if da * db > 0.0 {
-                                continue;
-                            }
-                            if da == db {
-                                xa = xa.min(p[0].min(r[0]));
-                                xb = xb.max(p[0].max(r[0]));
-                            } else {
-                                let xm = p[0] + (y - p[1]) * slope[m];
-                                xa = xa.min(xm);
-                                xb = xb.max(xm);
-                            }
-                        }
-                        if xa > xb {
-                            continue;
-                        }
-                        let (ia, ib) = range_inv(inv_c, xa - EDGE_TOL, xb + EDGE_TOL);
-                        let (ia, ib) = (ia.max(i0), ib.min(i1));
-                        if ia > ib {
-                            continue;
-                        }
-                        let runs = if check_sweep { sw.row(jj) } else { &[] };
-                        let mut run = 0;
-                        // This row's depth d₀ + gx·(x − x₀) > floor.
-                        let d_row = d[0] + gy * (y - plan[0][1]);
-                        let (xc_lo, xc_hi) = if !clip {
-                            (f64::NEG_INFINITY, f64::INFINITY)
-                        } else if gx > 0.0 {
-                            (plan[0][0] + (floor - d_row) * inv_gx, f64::INFINITY)
-                        } else if gx < 0.0 {
-                            (f64::NEG_INFINITY, plan[0][0] + (floor - d_row) * inv_gx)
-                        } else if d_row > floor {
-                            (f64::NEG_INFINITY, f64::INFINITY)
-                        } else {
-                            (f64::INFINITY, f64::NEG_INFINITY)
-                        };
-                        if (xc_lo > xb + EDGE_TOL || xc_hi < xa - EDGE_TOL) && runs.is_empty() {
-                            continue;
-                        }
-                        for ii in ia..=ib {
-                            let x = (ii as f64 + 0.5) * c;
-                            while run < runs.len() && runs[run].1 < ii {
-                                run += 1;
-                            }
-                            let cand = match runs.get(run) {
-                                Some(&(r0, _, o)) if ii >= r0 => Some(sw.cands[o + (ii - r0) as usize]),
-                                _ => None,
-                            };
-                            if cand.is_none() && (x < xc_lo || x > xc_hi) {
-                                continue;
-                            }
-                            if (x - xa < EDGE_TOL || xb - x < EDGE_TOL) && !inside_cw(&plan, x, y) {
-                                continue;
-                            }
-                            nvisits += 1;
-                            let (xr, yr) = (x - o_x, y - o_y);
-                            let zg = z0(x, y);
-                            let (m, st) = reader.get_st(ii, jj);
-                            let kr = if m > 0.0 { law.ke * self.reload.of(st) } else { law.ke };
-                            let near = has_rel
-                                && out.rel[rel0..rel1].iter().any(|&ci| {
-                                    let cg = &creases[ci];
-                                    ((x - cg[0]) * cg[2] + (y - cg[1]) * cg[3]).abs() < half
-                                });
-                            let mut dv = zg - (al + be * xr + ga * yr);
-                            if let Some(r) = rec.as_deref_mut() {
-                                if near || cand.is_some() || all_dual {
-                                    r.special.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
-                                } else if dv > m - law.eps - mg {
-                                    let n0 = r.near_tris.len() as u32;
-                                    if crease_lines.iter().any(|&(a, b)| seg_dist(a, b, x, y) < band) {
-                                        for &(ti, bx) in &strip_lower {
-                                            if x > bx[0] - band && x < bx[1] + band && y > bx[2] - band && y < bx[3] + band {
-                                                r.near_tris.push(ti);
-                                            }
-                                        }
-                                    }
-                                    r.cols.push(FCol { ii, jj, x, y, zg, m, kr, near: (n0, r.near_tris.len() as u32) });
-                                    // Its depth as the frozen pass will take
-                                    // it (under the highest nearby plane), so
-                                    // that the two passes agree at this pose.
-                                    if r.near_tris.len() as u32 > n0 {
-                                        let mut zs = al + be * xr + ga * yr;
-                                        for &ti in &r.near_tris[n0 as usize..] {
-                                            let pl = lower_plane(vv, r.lower[ti as usize]);
-                                            zs = zs.max(pl[0] + pl[1] * x + pl[2] * y);
-                                        }
-                                        dv = zg - zs;
-                                    }
-                                }
-                            }
-                            if let (Some(cd), false, false, true) = (&cand, near, all_dual, half == 0.0) {
-                                // Swept deeper than the face lies now, and
-                                // reloading from it leaves no pressure: zero
-                                // over T as well (the clamp), so no dual
-                                // evaluation. Kept as a raise for the memory.
-                                let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, x, y, zg);
-                                if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(pack, bt) >= m + law.eps) {
-                                    out.raises.push((ii, jj, bt, m));
-                                    out.ncols += 1;
-                                    out.max_sink = out.max_sink.max(dv);
-                                    continue;
-                                }
-                            }
-                            if near || cand.is_some() || all_dual {
-                                out.swept.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
-                                continue;
-                            }
-                            if dv <= m - law.eps {
-                                continue;
-                            }
-                            let (p, kp, ds) = law.pressure_k(dv, m, kr);
-                            mo.add(p, kp, xr, yr);
-                            if crush && p > 0.0 {
-                                let (chi, dchi) = law.crush_weight_k(dv, m, ds, kr);
-                                mc.add(chi * p, chi * kp + dchi * p, xr, yr);
-                            }
-                            out.raises.push((ii, jj, dv, m));
-                            out.ncols += 1;
-                            out.max_sink = out.max_sink.max(dv);
-                        }
-                    }
-                    let sw1 = out.swept.len();
                     if let Some(r) = rec.as_deref_mut() {
-                        let (fc1, fs1) = (r.cols.len(), r.special.len());
-                        if fc1 > fc0 || fs1 > fs0 {
-                            let fr0 = r.rel.len();
-                            r.rel.extend_from_slice(&out.rel[rel0..rel1]);
-                            r.tris.push(FrozenTri { j, k, t3, crush, cols: (fc0, fc1), special: (fs0, fs1), rel: (fr0, r.rel.len()) });
+                        let bx = t3.iter().fold([f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], |b, &i| [b[0].min(vv[i].x), b[1].max(vv[i].x), b[2].min(vv[i].y), b[3].max(vv[i].y)]);
+                        strip_lower.push((r.lower.len() as u32, bx));
+                        r.lower.push(t3);
+                    }
+                    if !dry {
+                        faces.push((k, t3, nval, nl));
+                    }
+                }
+            }
+            for &(k, t3, nval, nl) in faces.iter() {
+                let k1 = (k + 1) % nv;
+                let quad = [vi(j, k), vi(j, k1), vi(j + 1, k1), vi(j + 1, k)];
+                // The quad's two edges along the ski (creases), in plan.
+                let crease_lines = [(vv[quad[0]], vv[quad[3]]), (vv[quad[1]], vv[quad[2]])];
+                let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
+                let d = t3.map(|i| dz[i] + mg);
+                let dmax = d.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x));
+                let span = if slack > 0.0 { (q[1] - q[0]).norm().max((q[2] - q[0]).norm()) } else { 0.0 };
+                if dmax + slack * span * span <= 0.0 {
+                    continue;
+                }
+                // Plan bounds of the part below the undisturbed surface.
+                let (mut xlo, mut xhi, mut ylo, mut yhi) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+                let mut grow = |x: f64, y: f64| {
+                    xlo = xlo.min(x);
+                    xhi = xhi.max(x);
+                    ylo = ylo.min(y);
+                    yhi = yhi.max(y);
+                };
+                for m in 0..3 {
+                    let n = (m + 1) % 3;
+                    if !affine || d[m] >= 0.0 {
+                        grow(q[m].x, q[m].y);
+                    }
+                    if affine && (d[m] > 0.0) != (d[n] > 0.0) {
+                        let f = d[m] / (d[m] - d[n]);
+                        grow(q[m].x + f * (q[n].x - q[m].x), q[m].y + f * (q[n].y - q[m].y));
+                    }
+                }
+                let (i0, i1) = cols.range(xlo, xhi);
+                let (j0, j1) = cols.range(ylo, yhi);
+                if i0 > i1 || j0 > j1 {
+                    continue;
+                }
+                // The plane z = al + be·x + ga·y (x, y about q0).
+                let (o_x, o_y) = (q[0].x, q[0].y);
+                let dv_ = nval * (1.0 / nval.z);
+                let (al, be, ga) = (q[0].z, -dv_.x, -dv_.y);
+                let plan = [[q[0].x, q[0].y], [q[1].x, q[1].y], [q[2].x, q[2].y]];
+                // Crushing friction on this face: decided in f64.
+                let mut crush = false;
+                if let Some(d3) = tr_v {
+                    let t_ = vv[vi(j + 1, k)] - vv[vi(j, k)];
+                    let th = (t_.x * t_.x + t_.y * t_.y).sqrt();
+                    if th > 0.0 {
+                        let ch = Vec3::new(-t_.y / th, t_.x / th, 0.0);
+                        let kc = crush_weight(ch.dot(d3)) * (ch.dot(d3).signum() * pack.mu_crush);
+                        let nh = nval * (1.0 / nl);
+                        crush = kc != 0.0 && -nh.z > 1e-9 && slope_gate((nh.x * ch.x + nh.y * ch.y) / (-nh.z) * kc.signum()) != 0.0;
+                    }
+                }
+                // Creases whose filter reaches into this triangle.
+                let rel0 = out.rel.len();
+                for (ci, cg) in creases.iter().enumerate() {
+                    let sv = q.map(|p| (p.x - cg[0]) * cg[2] + (p.y - cg[1]) * cg[3]);
+                    let (smin, smax) = (sv[0].min(sv[1]).min(sv[2]), sv[0].max(sv[1]).max(sv[2]));
+                    if smax > -half && smin < half {
+                        out.rel.push(ci);
+                    }
+                }
+                let rel1 = out.rel.len();
+                let bd = sw.bounds;
+                let check_sweep = !sw.is_empty() && i0 <= bd[1] && i1 >= bd[0] && j0 <= bd[3] && j1 >= bd[2];
+                let has_rel = rel1 > rel0;
+                let (mut mo, mut mc) = (Moments::default(), Moments::default());
+                let sw0 = out.swept.len();
+                let (fc0, fs0) = rec.as_ref().map_or((0, 0), |r| (r.cols.len(), r.special.len()));
+                // The depth (plus margin) is linear over the plan
+                // triangle on affine terrain, and departs from that by
+                // at most ½·κ·L² on curved terrain (L the longest edge,
+                // κ the curvature bound). A column needs d > −ε (its
+                // memory is never negative), so on each row only an
+                // interval of columns can count; the rest are skipped
+                // unless swept (their memory is raised in the air).
+                let (gx, gy) = {
+                    let (e1, e2) = ([plan[1][0] - plan[0][0], plan[1][1] - plan[0][1]], [plan[2][0] - plan[0][0], plan[2][1] - plan[0][1]]);
+                    let det = e1[0] * e2[1] - e1[1] * e2[0];
+                    let (f1, f2) = (d[1] - d[0], d[2] - d[0]);
+                    ((f1 * e2[1] - f2 * e1[1]) / det, (e1[0] * f2 - e2[0] * f1) / det)
+                };
+                let lmax = (0..3).fold(0.0_f64, |m, i| {
+                    let (p, r) = (plan[i], plan[(i + 1) % 3]);
+                    let (ex, ey) = (r[0] - p[0], r[1] - p[1]);
+                    m.max((ex * ex + ey * ey).sqrt())
+                });
+                let floor = -(law.eps + 0.5 * slack * lmax * lmax + 1e-9);
+                let clip = !all_dual && gx.is_finite() && gy.is_finite();
+                // Per edge, dx/dy (used only where the edge is not
+                // along a row), so that a row's span and range cost no
+                // division: thin faces along the ski cross many rows
+                // with no column centre on them.
+                let slope: [f64; 3] = std::array::from_fn(|m| {
+                    let (p, r) = (plan[m], plan[(m + 1) % 3]);
+                    (r[0] - p[0]) / (r[1] - p[1])
+                });
+                let inv_gx = 1.0 / gx;
+                for jj in j0..=j1 {
+                    nrows += 1;
+                    // The triangle's span on this row: columns more
+                    // than a cell inside it are inside; the edge
+                    // function decides the rest.
+                    let y = (jj as f64 + 0.5) * c;
+                    let (mut xa, mut xb) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for m in 0..3 {
+                        let (p, r) = (plan[m], plan[(m + 1) % 3]);
+                        let (da, db) = (p[1] - y, r[1] - y);
+                        if da * db > 0.0 {
+                            continue;
+                        }
+                        if da == db {
+                            xa = xa.min(p[0].min(r[0]));
+                            xb = xb.max(p[0].max(r[0]));
+                        } else {
+                            let xm = p[0] + (y - p[1]) * slope[m];
+                            xa = xa.min(xm);
+                            xb = xb.max(xm);
                         }
                     }
-                    if mo.s[0] == 0.0 && sw0 == sw1 {
-                        out.rel.truncate(rel0);
+                    if xa > xb {
                         continue;
                     }
-                    out.tris.push(TriRec { j, k, t3, o: [o_x, o_y], crush, mo, mc, swept: (sw0, sw1), rel: (rel0, rel1) });
+                    let (ia, ib) = range_inv(inv_c, xa - EDGE_TOL, xb + EDGE_TOL);
+                    let (ia, ib) = (ia.max(i0), ib.min(i1));
+                    if ia > ib {
+                        continue;
+                    }
+                    let runs = if check_sweep { sw.row(jj) } else { &[] };
+                    let mut run = 0;
+                    // This row's depth d₀ + gx·(x − x₀) > floor.
+                    let d_row = d[0] + gy * (y - plan[0][1]);
+                    let (xc_lo, xc_hi) = if !clip {
+                        (f64::NEG_INFINITY, f64::INFINITY)
+                    } else if gx > 0.0 {
+                        (plan[0][0] + (floor - d_row) * inv_gx, f64::INFINITY)
+                    } else if gx < 0.0 {
+                        (f64::NEG_INFINITY, plan[0][0] + (floor - d_row) * inv_gx)
+                    } else if d_row > floor {
+                        (f64::NEG_INFINITY, f64::INFINITY)
+                    } else {
+                        (f64::INFINITY, f64::NEG_INFINITY)
+                    };
+                    if (xc_lo > xb + EDGE_TOL || xc_hi < xa - EDGE_TOL) && runs.is_empty() {
+                        continue;
+                    }
+                    for ii in ia..=ib {
+                        let x = (ii as f64 + 0.5) * c;
+                        while run < runs.len() && runs[run].1 < ii {
+                            run += 1;
+                        }
+                        let cand = match runs.get(run) {
+                            Some(&(r0, _, o)) if ii >= r0 => Some(sw.cands[o + (ii - r0) as usize]),
+                            _ => None,
+                        };
+                        if cand.is_none() && (x < xc_lo || x > xc_hi) {
+                            continue;
+                        }
+                        if (x - xa < EDGE_TOL || xb - x < EDGE_TOL) && !inside_cw(&plan, x, y) {
+                            continue;
+                        }
+                        nvisits += 1;
+                        let (xr, yr) = (x - o_x, y - o_y);
+                        let zg = z0(x, y);
+                        let (m, st) = reader.get_st(ii, jj);
+                        let kr = if m > 0.0 { law.ke * self.reload.of(st) } else { law.ke };
+                        let near = has_rel
+                            && out.rel[rel0..rel1].iter().any(|&ci| {
+                                let cg = &creases[ci];
+                                ((x - cg[0]) * cg[2] + (y - cg[1]) * cg[3]).abs() < half
+                            });
+                        let mut dv = zg - (al + be * xr + ga * yr);
+                        if let Some(r) = rec.as_deref_mut() {
+                            if near || cand.is_some() || all_dual {
+                                r.special.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
+                            } else if dv > m - law.eps - mg {
+                                let n0 = r.near_tris.len() as u32;
+                                if crease_lines.iter().any(|&(a, b)| seg_dist(a, b, x, y) < band) {
+                                    for &(ti, bx) in &strip_lower {
+                                        if x > bx[0] - band && x < bx[1] + band && y > bx[2] - band && y < bx[3] + band {
+                                            r.near_tris.push(ti);
+                                        }
+                                    }
+                                }
+                                r.cols.push(FCol { ii, jj, x, y, zg, m, kr, near: (n0, r.near_tris.len() as u32) });
+                                // Its depth as the frozen pass will take
+                                // it (under the highest nearby plane), so
+                                // that the two passes agree at this pose.
+                                if r.near_tris.len() as u32 > n0 {
+                                    let mut zs = al + be * xr + ga * yr;
+                                    for &ti in &r.near_tris[n0 as usize..] {
+                                        let pl = lower_plane(vv, r.lower[ti as usize]);
+                                        zs = zs.max(pl[0] + pl[1] * x + pl[2] * y);
+                                    }
+                                    dv = zg - zs;
+                                }
+                            }
+                        }
+                        if let (Some(cd), false, false, true) = (&cand, near, all_dual, half == 0.0) {
+                            // Swept deeper than the face lies now, and
+                            // reloading from it leaves no pressure: zero
+                            // over T as well (the clamp), so no dual
+                            // evaluation. Kept as a raise for the memory.
+                            let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, x, y, zg);
+                            if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(pack, bt) >= m + law.eps) {
+                                out.raises.push((ii, jj, bt, m));
+                                out.ncols += 1;
+                                out.max_sink = out.max_sink.max(dv);
+                                continue;
+                            }
+                        }
+                        if near || cand.is_some() || all_dual {
+                            out.swept.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
+                            continue;
+                        }
+                        if dv <= m - law.eps {
+                            continue;
+                        }
+                        let (p, kp, ds) = law.pressure_k(dv, m, kr);
+                        mo.add(p, kp, xr, yr);
+                        if crush && p > 0.0 {
+                            let (chi, dchi) = law.crush_weight_k(dv, m, ds, kr);
+                            mc.add(chi * p, chi * kp + dchi * p, xr, yr);
+                        }
+                        out.raises.push((ii, jj, dv, m));
+                        out.ncols += 1;
+                        out.max_sink = out.max_sink.max(dv);
+                    }
                 }
+                let sw1 = out.swept.len();
+                if let Some(r) = rec.as_deref_mut() {
+                    let (fc1, fs1) = (r.cols.len(), r.special.len());
+                    if fc1 > fc0 || fs1 > fs0 {
+                        let fr0 = r.rel.len();
+                        r.rel.extend_from_slice(&out.rel[rel0..rel1]);
+                        r.tris.push(FrozenTri { j, k, t3, crush, cols: (fc0, fc1), special: (fs0, fs1), rel: (fr0, r.rel.len()) });
+                    }
+                }
+                if mo.s[0] == 0.0 && sw0 == sw1 {
+                    out.rel.truncate(rel0);
+                    continue;
+                }
+                out.tris.push(TriRec { j, k, t3, o: [o_x, o_y], crush, mo, mc, swept: (sw0, sw1), rel: (rel0, rel1) });
             }
         }
         crate::stats::count(crate::stats::N_ROWS, nrows);
