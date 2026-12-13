@@ -66,10 +66,13 @@ h2{font-size:36px;margin:6px 0;letter-spacing:-.04em}.keys{display:grid;grid-tem
  .touch #hud,.touch #banner{padding:5px 10px}
  .touch #toast{top:calc(var(--top) + 52px)}
 }
+#assist{padding:9px 12px;width:100%;margin:0 0 9px;min-height:36px;justify-content:space-between}
+#assist[aria-pressed=true] span{color:#9ef4dc}
+@media(max-height:410px){.touch #pause{padding:9px 14px}.touch #read{margin:5px 0}.touch .keys{margin:5px 0;gap:3px}.touch #title{display:none}}
 </style>
 <canvas id="view"></canvas><div id="veil"></div>
 <header><div class="logo"><i></i>EDGE</div><b class="route">01 &nbsp; / &nbsp; Larkspur</b><small class="push" id="device"></small><button id="viewKey">View</button><button id="pauseKey">Controls</button></header>
-<section id="intro"><b>10° &nbsp; / &nbsp; 600 m &nbsp; / &nbsp; Soft piste</b><h1>First<br>Descent</h1>
+<section id="intro"><b>17° &nbsp; / &nbsp; 600 m &nbsp; / &nbsp; Soft piste</b><h1>First<br>Descent</h1>
 <p>Link turns through the blue gates or find your own line down Larkspur.</p>
 <button id="start" class="primary">Start run &nbsp; →</button></section>
 <footer><b>← → &nbsp; Edge</b><b>Q E &nbsp; Pivot</b><b>↑ ↓ &nbsp; Stance</b><b>C &nbsp; View</b><b>R &nbsp; Reset</b></footer>
@@ -92,7 +95,7 @@ h2{font-size:36px;margin:6px 0;letter-spacing:-.04em}.keys{display:grid;grid-tem
 <span>Pivot skis</span><span>Right pad ↔</span>
 <span>Stiffen / tuck</span><span>Right pad ↑ ↓</span>
 <span>Brake</span><span>Pivot, then edge<br>the same way</span></div>
-<div id="read"></div><button class="primary" id="resume">Resume</button> <button id="reset">Restart</button></div>
+<button id="assist" aria-pressed="true">Sideslip edge <span>Auto · 0–5°</span></button><div id="read"></div><button class="primary" id="resume">Resume</button> <button id="reset">Restart</button></div>
 <script id="physics" type="text/plain">
 const encoded='__WASM__';
 let wasm;
@@ -266,7 +269,10 @@ for(let [x,y] of [...gates,[600,0]])for(let side of [-1,1]){
  tri([x,py-.07,.013],[x,py+.07,.013],[x-1,py+2,.013],shadow)
 }
 box(600,0,.001,.25,29,.01,red);const markers=mesh();
-let trail=[],lastTrail=null;
+const trail=gl.createBuffer(),trailSize=1400,strip=new Float32Array(72);
+gl.bindBuffer(gl.ARRAY_BUFFER,trail);
+gl.bufferData(gl.ARRAY_BUFFER,trailSize*strip.byteLength,gl.DYNAMIC_DRAW);
+let trailIndex=0,trailCount=0,lastTrail=null;
 function axes(f){
  let a=rad*(f[9]+f[10]);
  return (along,left,z)=>[f[11]+along*cos(a)-left*sin(a),f[12]+along*sin(a)+left*cos(a),z]
@@ -275,11 +281,19 @@ function imprint(f){
  const pt=axes(f);
  if(lastTrail&&Math.hypot(f[11]-lastTrail.x,f[12]-lastTrail.y)<.10)return;
  let corners=[-.155,-.105,.105,.155].map(d=>pt(-.38,d,.009));
- if(lastTrail&&f[7]>20)for(let i of [0,2]){
+ if(lastTrail&&f[7]>20){
+  let j=0;
+  for(let i of [0,2]){
   let v=lastTrail.c;
-  trail.push([v[i],v[i+1],corners[i+1],corners[i]])
+  for(let p of [v[i],v[i+1],corners[i+1],v[i],corners[i+1],corners[i]]){
+    strip.set(p,j);strip.set(shadow,j+3);j+=6
+  }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER,trail);
+  gl.bufferSubData(gl.ARRAY_BUFFER,trailIndex*strip.byteLength,strip);
+  trailIndex=(trailIndex+1)%trailSize;
+  trailCount=Math.min(trailSize,trailCount+1)
  }
- if(trail.length>1400)trail.splice(0,200);
  lastTrail={x:f[11],y:f[12],c:corners}
 }
 function skis(f){
@@ -326,7 +340,7 @@ function render(f,dt){
  draw(mountains,2);draw(slope,1);
  for(let [x,m] of forest)if(Math.abs(x-f[11])<183)draw(m);
  draw(markers);
- for(let q of trail)quad(...q,[.61,.737,.843]);
+ if(trailCount)draw([trail,trailCount*12]);
  skis(f);
  gl.bindBuffer(gl.ARRAY_BUFFER,dynamic);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(buf),gl.DYNAMIC_DRAW);
  draw([dynamic,buf.length/6]);buf=[]
@@ -405,23 +419,36 @@ function play(){
  change('playing');audio?.resume().catch(()=>{})
 }
 function restart(){
- score=gate=peak=heading=pace=0;trail=[];lastTrail=null;
+ score=gate=peak=heading=pace=0;trailIndex=trailCount=0;lastTrail=null;
  change('playing');ready=false;resetting=true;queue()
+}
+let assist=true;
+$('assist').onclick=()=>{
+ assist=!assist;
+ $('assist').setAttribute('aria-pressed',String(assist));
+ $('assist').querySelector('span').textContent=assist?'Auto · 0–5°':'Manual';
+};
+// Smaller batches across flat keep controls fresh while contact changes rapidly.
+// Steps are always 1/750 s. Do not reset integrator history at edge changes.
+function batchSize(edge,rate,cmd){
+ const crossing=Math.abs(edge)<11 && (Math.abs(rate)>30 || Math.abs(cmd*40-edge)>6);
+ return crossing?2:6
 }
 function queue(){
  if(busy)return;
  if(resetting){
-    resetting=false;busy=true;worker.postMessage([0,0,0,0]);return
+    resetting=false;busy=true;worker.postMessage([0,0,0,0,+assist]);return
  }
- if(state!=='playing'||!ready||debt<3)return;
- const n=Math.min(12,Math.floor(debt));debt-=n;
- busy=true;worker.postMessage([n,...nowInput])
+ if(state!=='playing'||!ready||debt<1)return;
+ const n=Math.min(batchSize(frame[3],frame[4],nowInput[0]),Math.floor(debt));debt-=n;
+ busy=true;worker.postMessage([n,...nowInput,+assist])
 }
 function receive({data:f}){
  busy=false;
  if(resetting)return queue();
  if(typeof f==='string'){ready=true;change('done','Run interrupted');$('read').textContent=f+' · Restart to retry';return}
  const prev=frame;frame=f;
+ previous=ready?prev:null;arrived=performance.now();
  if(!ready){
   ready=true;debt=0;simMark=f[0];mark=performance.now();$('start').textContent='Start run   →';
   return
@@ -473,7 +500,29 @@ function input(dt){
  let y=k('KeyQ')-k('KeyE')+btn(6)-btn(7)+rightThumb.x;
  let z=k('ArrowUp')-k('ArrowDown')-axis(3)+rightThumb.y;
  nowInput=[x*Math.abs(x)*.45+.55*x,clamp(y,-1,1),clamp(z,-1,1)];
- if(state==='playing'&&ready){debt=Math.min(23,debt+dt*750);queue()}
+ if(state==='playing'&&ready){debt=Math.min(18,debt+dt*750);queue()}
+}
+// Fill gaps between worker messages with a bounded visual preview. Real
+// contact, tracks, finish and gate scoring use only committed frames.
+let previous=null,arrived=0;
+const preview=new Float64Array(97);
+function displayPose(ms){
+ if(!previous||state!=='playing'||!ready)return frame;
+ const span=frame[0]-previous[0];
+ if(span<=0)return frame;
+ const ahead=Math.min(.012,Math.max(0,(ms-arrived)*.001)*clamp(pace||1,.1,1));
+ const ratio=ahead/span;
+ preview.set(frame);
+ for(const i of [9,10,11,12,19]){
+    let d=frame[i]-previous[i];
+    if(i===9||i===10)d=(d+540)%360-180;
+    preview[i]+=ratio*d
+ }
+ for(let i=37;i<97;i+=4){
+   for(let j=i;j<i+2;j++)preview[j]+=ratio*(frame[j]-previous[j]);
+   preview[i+3]=clamp(frame[i+3]+ratio*(frame[i+3]-previous[i+3]),-1,1)
+ }
+ return preview
 }
 let last=performance.now(),paint="";
 function loop(ms){
@@ -496,7 +545,7 @@ function loop(ms){
      }
    }
    const stamp=[state,frame[0],innerWidth,innerHeight,cam,look].join();
-   if(state==="playing"||paint!==stamp)render(frame,dt);
+   if(state==="playing"||paint!==stamp)render(displayPose(ms),dt);
    paint=stamp
  }
  requestAnimationFrame(loop)

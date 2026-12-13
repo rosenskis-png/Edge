@@ -2,7 +2,7 @@ use edge_descent::Run;
 fn main(){
     let mut run=Run::start().unwrap();
     let t=std::time::Instant::now();
-    for i in 0..32 {
+    for i in 0..37 {
         let (edge,rotary)=match i {
             0..=3 => (0.,0.),
             4..=8 => (0.7,0.),
@@ -20,7 +20,8 @@ fn main(){
             12 => assert!(f[10].abs()<5.),
             20 => assert!(f[9]< -15. && f[10].abs()<6.),
             24 => assert!(f[10]>45. && f[8]>8.),
-            31 => assert!(f[8]<5.),
+            31 => assert!(f[8]<11.),
+            36 => assert!(f[8]<5.),
             _ => {}
         }
     }

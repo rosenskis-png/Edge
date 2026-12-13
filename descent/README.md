@@ -1,6 +1,10 @@
 # EDGE · First Descent
 
-Larkspur is a 600 m downhill playground on a 10° planar pitch. Link turns through twelve optional gates or free ski. The finish reports time, gates and peak speed. This prototype simulates one flexible ski and renders two copies. No physical skier or independent wedge.
+Larkspur is a 600 m downhill playground on a 17° planar pitch. Link turns through twelve optional gates or free ski. The finish reports time, gates and peak speed. This prototype simulates one flexible ski and renders two copies. No physical skier or independent wedge.
+
+## Sideslip edge
+
+The default Auto setting tips the ski up to 5° as it slips sideways. It starts near 5° of actual slip and reaches full strength around 60°. It tapers away as you edge manually and has no influence from 12° of commanded edge onward. Pause and tap **Sideslip edge** to compare Auto and Manual mid-run. This setting persists through restarts within the page.
 
 ## Touch controls
 

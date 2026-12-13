@@ -27,10 +27,11 @@ fn serve(stream: TcpStream, game: Arc<Mutex<Option<Run>>>, addr: String) -> io::
         } else if control && line.starts_with("GET /tick?") {
             mime="application/octet-stream";
             let fields: Vec<_>=line[10..].split_ascii_whitespace().next().unwrap_or("").split(',').filter_map(|v| v.parse::<f64>().ok().filter(|x| x.is_finite())).collect();
-            let [n,e,y,s]=fields[..] else {return Ok(())};
+            let [n,e,y,s,assist]=fields[..] else {return Ok(())};
             let mut state=game.lock().unwrap();
             if n==0. { *state=Run::start().ok() }
             if let Some(run)=state.as_mut() {
+                run.assist = assist != 0.;
                 match run.tick((n as usize).clamp(1,24),e,y,s) {
                     Ok(())=> for x in run.frame {data.extend_from_slice(&x.to_le_bytes())},
                     Err(err)=>eprintln!("{err}"),
