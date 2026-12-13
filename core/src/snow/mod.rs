@@ -61,13 +61,33 @@ pub struct Snowpack {
     /// angles 15–90° where face sliding is mostly along the edge, so it is
     /// not face friction (docs/decisions/0003, 2026-12-07 (d)).
     pub mu_crush: f64,
+    /// Reload stiffness of a freshly crushed column over k_e (decision
+    /// 0019): Theile et al. 2009's instantaneous recovery over the
+    /// long-time one. 1 is the age-free law of 0010.
+    pub reload_instant: f64,
+    /// Time constant of the delayed recovery (s), Theile et al. 2009.
+    pub reload_tau: f64,
 }
 
 impl Snowpack {
     pub fn new(name: &'static str, column: ColumnLaw, ke: f64, mu_static: f64, mu_kinetic: f64, z_ref: f64) -> Self {
         assert!(ke > column.max_slope(), "elastic reload stiffness must exceed the virgin stiffness (k_e > sup p_col')");
         assert!(mu_static >= mu_kinetic && mu_kinetic >= 0.0 && z_ref > 0.0);
-        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref, mu_crush: MU_CRUSH }
+        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref, mu_crush: MU_CRUSH, reload_instant: KE_INSTANT_RATIO, reload_tau: RELOAD_TAU }
+    }
+
+    /// Reload stiffness of a column crushed `age` (s) ago, over k_e
+    /// (decision 0019). The recoverable sinkage is an instantaneous part
+    /// (stiffness r·k_e) in series with a delayed part that comes back as
+    /// 1 − e^(−age/τ) and totals k_e's at long ages (Theile et al. 2009):
+    /// 1 / (1/r + (1 − e^(−age/τ))·(1 − 1/r)). r at age 0, → 1 as age → ∞.
+    pub fn reload_ratio(&self, age: f64) -> f64 {
+        let r = self.reload_instant;
+        if r == 1.0 || age == f64::INFINITY {
+            return 1.0;
+        }
+        let e = crate::math::det::exp(-age.max(0.0) / self.reload_tau);
+        1.0 / (1.0 / r + (1.0 - e) * (1.0 - 1.0 / r))
     }
 
     /// Crush-front snow (0006 P6, L5): elastic k_e up to the onset σ_b,
@@ -259,10 +279,14 @@ impl Snowpack {
     /// edge radius, times cot θ above 45°. Calibrated on overloaded carves
     /// (0010, "A step per snow"): a longer step on hard snow or ice turns
     /// a gradual wash-out into a spin-out. The square root is the solver's
-    /// prediction error (≈ a·h²) against that width. Numerical, not a
-    /// property.
+    /// prediction error (≈ a·h²) against that width. Above `STEP_KNEE`
+    /// it is also held to `STEP_MAX`·tan(`STEP_KNEE`)/tan θ (decision
+    /// 0020; 1.4 ms at 45°, 0.65 ms at 65°): on a steep edge a longer step
+    /// sets the held skid's load bouncing and loses grip (half of it at
+    /// 65° and 2 ms). Numerical, not a property.
     pub fn step_limit(&self, edge_radius: f64, edge_angle: f64) -> f64 {
-        (STEP_AT_100UM * (self.contact_width(edge_radius, edge_angle) / 1e-4).sqrt()).min(STEP_MAX)
+        let edge = (det::tan(STEP_KNEE) / det::tan(edge_angle.abs().max(1e-3))).min(1.0);
+        (STEP_AT_100UM * (self.contact_width(edge_radius, edge_angle) / 1e-4).sqrt()).min(STEP_MAX * edge)
     }
 
     /// The width (m) across the base wall of an edge of corner radius
@@ -294,7 +318,7 @@ impl Snowpack {
     pub fn column_eval(&self, eps: f64) -> ColumnEval<'_> {
         let lin = self.column.linear_hardness();
         let ratio = lin.map_or(0.0, |h| self.ke / (self.ke - h));
-        ColumnEval { pack: self, ke: self.ke, de: self.elastic_limit(), onset: self.onset, lin, ratio, eps }
+        ColumnEval { pack: self, ke: self.ke, de: self.elastic_limit(), onset: self.onset, lin, ratio, eps, kfresh: self.ke * self.reload_instant }
     }
 }
 
@@ -343,6 +367,8 @@ pub struct ColumnEval<'a> {
     lin: Option<f64>,
     ratio: f64,
     pub eps: f64,
+    /// The reload stiffness of a column crushed this step (age 0).
+    pub kfresh: f64,
 }
 
 impl ColumnEval<'_> {
@@ -379,30 +405,50 @@ impl ColumnEval<'_> {
             }
         }
     }
+    /// The aged law's onset (decision 0019): the reload line of stiffness
+    /// `kr` through (δ*, p_v(δ*)) starts at δ_pe = δ* − (δ* − δ_p)·k_e/kr
+    /// (δ_p itself at kr = k_e, or for an undisturbed column). With δ*'s
+    /// slope `dsd` in δ_p: (δ_pe, ∂δ_pe/∂δ_p, ∂δ_pe/∂kr).
+    #[inline]
+    fn onset_k(&self, dp: f64, ds: f64, dsd: f64, kr: f64) -> (f64, f64, f64) {
+        if dp <= 0.0 || kr == self.ke {
+            return (dp, 1.0, 0.0);
+        }
+        let rho = self.ke / kr;
+        (ds - (ds - dp) * rho, dsd * (1.0 - rho) + rho, (ds - dp) * rho / kr)
+    }
     /// p(δ, δ_p), ∂p/∂δ and δ*. Zero for δ ≤ δ_p − ε.
     #[inline]
     pub fn pressure(&self, delta: f64, dp: f64) -> (f64, f64, f64) {
-        let x = delta - dp;
+        self.pressure_k(delta, dp, self.ke)
+    }
+    /// [`Self::pressure`] with the column's reload stiffness `kr` (its
+    /// age's, [`Snowpack::reload_ratio`]): the reload line pivots about
+    /// (δ*, p_v(δ*)), so δ* and the virgin branch do not change.
+    #[inline]
+    pub fn pressure_k(&self, delta: f64, dp: f64, kr: f64) -> (f64, f64, f64) {
         let ds = self.crossing(dp);
+        let (dpe, _, _) = self.onset_k(dp, ds, 0.0, kr);
+        let x = delta - dpe;
         if x <= -self.eps {
             return (0.0, 0.0, ds);
         }
         let (mut p, mut k) = if x <= 0.0 {
             (0.0, 0.0)
         } else {
-            let e = self.ke * x;
+            let e = kr * x;
             let (v, hv) = self.virgin(delta);
-            if e <= v { (e, self.ke) } else { (v, hv) }
+            if e <= v { (e, kr) } else { (v, hv) }
         };
         if self.eps > 0.0 {
             if x.abs() < self.eps {
                 let (r, s) = ramp(x, self.eps);
-                p += self.ke * (r - x.max(0.0));
-                k += self.ke * (s - if x > 0.0 { 1.0 } else { 0.0 });
+                p += kr * (r - x.max(0.0));
+                k += kr * (s - if x > 0.0 { 1.0 } else { 0.0 });
             }
             let u = delta - ds;
             if u.abs() < self.eps {
-                let dh = self.slope_past(ds) - self.ke;
+                let dh = self.slope_past(ds) - kr;
                 let (r, s) = ramp(u, self.eps);
                 p += dh * (r - u.max(0.0));
                 k += dh * (s - if u > 0.0 { 1.0 } else { 0.0 });
@@ -424,65 +470,96 @@ impl ColumnEval<'_> {
     /// value (exact for a linear column law).
     #[inline]
     pub fn pressure_dp(&self, delta: f64, dp: f64) -> (f64, f64, f64, f64, f64) {
-        let x = delta - dp;
+        let (p, k, q, ds, dsd, _) = self.pressure_dp_k(delta, dp, self.ke);
+        (p, k, q, ds, dsd)
+    }
+    /// [`Self::pressure_dp`] at reload stiffness `kr`, with ∂p/∂kr last.
+    #[inline]
+    pub fn pressure_dp_k(&self, delta: f64, dp: f64, kr: f64) -> (f64, f64, f64, f64, f64, f64) {
         let ds = self.crossing(dp);
         let dsd = self.crossing_slope(dp);
+        let (dpe, g, dpe_k) = self.onset_k(dp, ds, dsd, kr);
+        let x = delta - dpe;
         if x <= -self.eps {
-            return (0.0, 0.0, 0.0, ds, dsd);
+            return (0.0, 0.0, 0.0, ds, dsd, 0.0);
         }
-        let (mut p, mut k, mut q) = if x <= 0.0 {
-            (0.0, 0.0, 0.0)
+        // On the reload line p = p_v(δ*) − kr·(δ* − δ): ∂p/∂kr = δ − δ*.
+        let (mut p, mut k, mut q, mut pk) = if x <= 0.0 {
+            (0.0, 0.0, 0.0, 0.0)
         } else {
-            let e = self.ke * x;
+            let e = kr * x;
             let (v, hv) = self.virgin(delta);
-            if e <= v { (e, self.ke, -self.ke) } else { (v, hv, 0.0) }
+            if e <= v { (e, kr, -kr * g, x - kr * dpe_k) } else { (v, hv, 0.0, 0.0) }
         };
         if self.eps > 0.0 {
             if x.abs() < self.eps {
                 let (r, s) = ramp(x, self.eps);
                 let ds_ = s - if x > 0.0 { 1.0 } else { 0.0 };
-                p += self.ke * (r - x.max(0.0));
-                k += self.ke * ds_;
-                q -= self.ke * ds_;
+                p += kr * (r - x.max(0.0));
+                k += kr * ds_;
+                q -= kr * ds_ * g;
+                pk += (r - x.max(0.0)) - kr * ds_ * dpe_k;
             }
             let u = delta - ds;
             if u.abs() < self.eps {
-                let dh = self.slope_past(ds) - self.ke;
+                let dh = self.slope_past(ds) - kr;
                 let (r, s) = ramp(u, self.eps);
                 let du = s - if u > 0.0 { 1.0 } else { 0.0 };
                 p += dh * (r - u.max(0.0));
                 k += dh * du;
                 q -= dh * du * dsd;
+                pk -= r - u.max(0.0);
             }
         }
-        (p, k, q, ds, dsd)
+        (p, k, q, ds, dsd, pk)
     }
     /// [`Self::crush_weight`] with its slope in δ_p too: (χ, ∂χ/∂δ,
     /// ∂χ/∂δ_p), given δ* and dδ*/dδ_p.
     #[inline]
     pub fn crush_weight_dp(&self, delta: f64, dp: f64, ds: f64, dsd: f64) -> (f64, f64, f64) {
-        let x = delta - dp;
-        let band = ds - dp;
+        let (c, dc, dcm, _) = self.crush_weight_dp_k(delta, dp, ds, dsd, self.ke);
+        (c, dc, dcm)
+    }
+    /// [`Self::crush_weight_dp`] at reload stiffness `kr` (the band runs
+    /// from the aged onset to δ*), with ∂χ/∂kr last.
+    #[inline]
+    pub fn crush_weight_dp_k(&self, delta: f64, dp: f64, ds: f64, dsd: f64, kr: f64) -> (f64, f64, f64, f64) {
+        let (a, g, a_k) = self.onset_k(dp, ds, dsd, kr);
+        let x = delta - a;
+        let band = ds - a;
         if band <= 1e-3 * self.eps {
             if self.eps > 0.0 {
                 let (_, s) = ramp(x, self.eps);
                 let ds_ = if x.abs() < self.eps { 0.5 / self.eps } else { 0.0 };
-                return (s, ds_, -ds_);
+                return (s, ds_, -ds_ * g, -ds_ * a_k);
             }
-            return (1.0, 0.0, 0.0);
+            return (1.0, 0.0, 0.0, 0.0);
         }
         let (r1, s1) = ramp(x, self.eps);
         let (r2, s2) = ramp(x - band, self.eps);
         let c = (r1 - r2) / band;
-        (c, (s1 - s2) / band, (s2 * dsd - s1) / band - c * (dsd - 1.0) / band)
+        // χ = (ramp(δ − a) − ramp(δ − δ*))/(δ* − a): ∂χ/∂a = (c − s1)/band,
+        // ∂χ/∂δ* = (s2 − c)/band.
+        if a_k == 0.0 {
+            // The age-free law, in 0010's arithmetic.
+            return (c, (s1 - s2) / band, (s2 * dsd - s1) / band - c * (dsd - 1.0) / band, 0.0);
+        }
+        let (ca, cs) = ((c - s1) / band, (s2 - c) / band);
+        (c, (s1 - s2) / band, ca * g + cs * dsd, ca * a_k)
     }
     /// Crush-front weight χ(δ) (0 at δ_p rising to 1 at δ*: the share of
     /// the column's pressure that is crushing new snow) and its slope, with
     /// the same rounded corners.
     #[inline]
     pub fn crush_weight(&self, delta: f64, dp: f64, ds: f64) -> (f64, f64) {
-        let x = delta - dp;
-        let band = ds - dp;
+        self.crush_weight_k(delta, dp, ds, self.ke)
+    }
+    /// [`Self::crush_weight`] at reload stiffness `kr`.
+    #[inline]
+    pub fn crush_weight_k(&self, delta: f64, dp: f64, ds: f64, kr: f64) -> (f64, f64) {
+        let (a, _, _) = self.onset_k(dp, ds, 0.0, kr);
+        let x = delta - a;
+        let band = ds - a;
         if band <= 1e-3 * self.eps {
             if self.eps > 0.0 {
                 let (_, s) = ramp(x, self.eps);
@@ -495,17 +572,12 @@ impl ColumnEval<'_> {
         let (r2, s2) = ramp(x - band, self.eps);
         ((r1 - r2) / band, (s1 - s2) / band)
     }
-    /// Elastic reload from a swept depth b: max(0, p_v(b) − k_e(b − δ)),
-    /// its onset rounded. Over any [`Real`] (b may depend on the state).
+    /// Whether the reload from a swept depth b at stiffness `kr`,
+    /// max(0, p_v(b) − kr(b − δ)) with its onset rounded, is zero at f64
+    /// values (the aged law at memory F(b) = b − p_v(b)/k_e).
     #[inline]
-    pub fn reload<T: Real>(&self, delta: T, b: T) -> T {
-        let u = delta - b + self.pack.virgin(b) * (1.0 / self.ke);
-        ramp_r(u, self.eps) * self.ke
-    }
-    /// Whether [`ColumnEval::reload`] is zero at f64 values.
-    #[inline]
-    pub fn reload_zero(&self, delta: f64, b: f64) -> bool {
-        self.pack.virgin_f64(b) - (b - delta) * self.ke <= -self.ke * self.eps
+    pub fn reload_zero_k(&self, delta: f64, b: f64, kr: f64) -> bool {
+        self.pack.virgin_f64(b) - (b - delta) * kr <= -kr * self.eps
     }
 }
 
@@ -516,6 +588,10 @@ const CELL_MAX: f64 = 2e-3;
 /// and the longest step it gives. Numerical (0010).
 pub const STEP_AT_100UM: f64 = 1.25e-3;
 pub const STEP_MAX: f64 = 2e-3;
+/// The edge angle (rad) above which [`Snowpack::step_limit`] shortens the
+/// step as 1/tan θ (decision 0020): held skids on Stuben at 45–65° then
+/// keep their grip within 5 % of 0.25–0.5 ms runs. Numerical.
+pub const STEP_KNEE: f64 = 35.0 * std::f64::consts::PI / 180.0;
 
 /// Provisional constants (docs/constants.md): no source yet.
 pub const KE_FACTOR: f64 = 10.0;
@@ -524,10 +600,18 @@ pub const KE_FACTOR: f64 = 10.0;
 /// bulk compliance is excluded (0.5 µm of 22 µm). Recoverable ≈ 20 µm at
 /// 150 kPa (secant 7.5·10⁹) and Kelvin fit ≈ 1.3·10¹⁰ per area; 1·10¹⁰
 /// between them. That recovery is delayed (τ ≈ 21 ms), so under a passing
-/// edge (≪ τ) the snow is stiffer still; at δ_e = σ_b/k_e ≈ 20 µm the
-/// difference no longer shows in the sideways hold (`machining crush`).
+/// edge (≪ τ) the snow is stiffer still: [`KE_INSTANT_RATIO`] and
+/// [`RELOAD_TAU`] model that by column age (decision 0019).
 /// One snow measured: how it varies with state is unsourced.
 pub const KE_SURFACE: f64 = 1.0e10;
+/// Instantaneous over long-time reload stiffness (decision 0019): Theile
+/// et al. 2009's matrix recovery, ≈ 0.5 µm at 150 kPa (≈ 3·10¹¹ Pa/m),
+/// over [`KE_SURFACE`]. One snow measured; the ratio is applied to every
+/// snow's k_e (variation with state unsourced).
+pub const KE_INSTANT_RATIO: f64 = 30.0;
+/// Delayed recovery time constant (s): Theile et al. 2009, Kelvin fit per
+/// surface grain, K₂ = 26.2 N/mm and c_v = 550 kg/s (τ = c/K ≈ 21 ms).
+pub const RELOAD_TAU: f64 = 21e-3;
 pub const MU_STATIC: f64 = 0.12;
 pub const MU_KINETIC: f64 = 0.04;
 pub const Z_REF: f64 = 0.2e-3;
@@ -588,9 +672,13 @@ mod tests {
         assert!((ms(Snowpack::glacier(), r) - 1.25 * 0.5f64.sqrt()).abs() < 1e-6);
         // A sharp edge on ice: the snow's own depth, 1/90 mm, sets L.
         assert!((ms(Snowpack::glacier(), 5e-6) - 1.25 / 3.0).abs() < 1e-6);
-        // At 65° the base wall is cot 65° as wide.
+        // At 50° the base wall is cot 50° as wide (the steep-edge limit
+        // below binds from 52° on hard piste).
+        let c50 = 1.0 / det::tan(50f64.to_radians());
+        assert!((Snowpack::hard_piste().step_limit(r, 50f64.to_radians()) * 1e3 - 1.25 * c50.sqrt()).abs() < 1e-6);
         let c65 = 1.0 / det::tan(65f64.to_radians());
-        assert!((Snowpack::hard_piste().step_limit(r, 65f64.to_radians()) * 1e3 - 1.25 * c65.sqrt()).abs() < 1e-6);
+        // And no longer than 2 ms·tan 35°/tan θ (0020): Stuben at 65°.
+        assert!((Snowpack::mossner("Stuben", 0.67e9).step_limit(r, 65f64.to_radians()) * 1e3 - 2.0 * det::tan(STEP_KNEE) * c65).abs() < 1e-6);
         let fh = ms(Snowpack::federolf_hard(), r);
         assert!(fh > 1.0 && fh <= 2.0, "federolf hard {fh}");
     }
@@ -704,6 +792,54 @@ mod tests {
                     assert!((0.0..=1.0 + 1e-12).contains(&c));
                     let fdc = (law.crush_weight(d + h, dp, ds).0 - law.crush_weight(d - h, dp, ds).0) / (2.0 * h);
                     assert!((dc - fdc).abs() <= 1e-3 * (1.0 / eps), "χ slope at {d}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn aged_law_slopes() {
+        // Decision 0019: the reload line of stiffness kr pivots about
+        // (δ*, p_v(δ*)); its slopes in δ, δ_p and kr by finite differences.
+        for sp in [Snowpack::federolf_average(), Snowpack::mossner("m", 0.67e9)] {
+            let eps = 1e-5;
+            let law = sp.column_eval(eps);
+            for &dp in &[0.4e-3, 2e-3] {
+                let ds = law.crossing(dp);
+                for &r in &[1.5, 8.0, 30.0] {
+                    let kr = sp.ke * r;
+                    let pv = sp.virgin_f64(ds);
+                    let dpe = ds - pv / kr;
+                    let span = |a: f64, b: f64, n: usize| (0..n).map(move |i| a + (b - a) * (i as f64 + 0.37) / n as f64);
+                    let pts: Vec<f64> = span(dpe - 3.0 * eps, ds + 3.0 * eps, 3000).chain(span(dpe - 2.0 * eps, dpe + 2.0 * eps, 400)).chain(span(ds - 2.0 * eps, ds + 2.0 * eps, 400)).collect();
+                    for d in pts {
+                        let (p, k, q, ds_, _, pk) = law.pressure_dp_k(d, dp, kr);
+                        assert_eq!(ds_, ds);
+                        assert!(p >= 0.0);
+                        let (pp, kk, _) = law.pressure_k(d, dp, kr);
+                        assert_eq!((p, k), (pp, kk));
+                        let h = 1e-6 * eps;
+                        let fd = (law.pressure_k(d + h, dp, kr).0 - law.pressure_k(d - h, dp, kr).0) / (2.0 * h);
+                        assert!((k - fd).abs() <= 1e-3 * kr, "slope at {d}: {k} vs {fd}");
+                        let hm = 1e-7 * eps;
+                        let fq = (law.pressure_k(d, dp + hm, kr).0 - law.pressure_k(d, dp - hm, kr).0) / (2.0 * hm);
+                        assert!((q - fq).abs() <= 1e-3 * kr * law.crossing_slope(dp).max(1.0), "δ_p slope at {d} (r {r}): {q} vs {fq}");
+                        let hk = 1e-7 * kr;
+                        let fk = (law.pressure_k(d, dp, kr + hk).0 - law.pressure_k(d, dp, kr - hk).0) / (2.0 * hk);
+                        assert!((pk - fk).abs() <= 1e-6 + 1e-4 * fk.abs(), "kr slope at {d} (r {r}): {pk} vs {fk}");
+                        let (c, dc, dcm, dck) = law.crush_weight_dp_k(d, dp, ds, law.crossing_slope(dp), kr);
+                        assert_eq!((c, dc), law.crush_weight_k(d, dp, ds, kr));
+                        let cw = |dd: f64, m: f64, k_: f64| law.crush_weight_k(dd, m, law.crossing(m), k_).0;
+                        let fdc = (cw(d + h, dp, kr) - cw(d - h, dp, kr)) / (2.0 * h);
+                        assert!((dc - fdc).abs() <= 1e-3 / eps, "χ slope at {d}");
+                        let fcm = (cw(d, dp + hm, kr) - cw(d, dp - hm, kr)) / (2.0 * hm);
+                        assert!((dcm - fcm).abs() <= 1e-3 / eps, "χ δ_p slope at {d} (r {r}): {dcm} vs {fcm}");
+                        let fck = (cw(d, dp, kr + hk) - cw(d, dp, kr - hk)) / (2.0 * hk);
+                        assert!((dck - fck).abs() <= 1e-9 + 1e-4 * fck.abs(), "χ kr slope at {d} (r {r}): {dck} vs {fck}");
+                    }
+                    // The line meets the virgin curve at δ* for every kr.
+                    let (p, _, _) = law.pressure_k(ds + 2.0 * eps, dp, kr);
+                    assert!((p - sp.virgin_f64(ds + 2.0 * eps)).abs() <= 1e-9 * p);
                 }
             }
         }

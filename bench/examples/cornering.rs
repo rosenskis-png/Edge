@@ -7,6 +7,7 @@
 //! Usage: cornering gs|ca
 //! Env: F (side force toward the inside, N; default 0), V (m/s, 3), LOAD
 //! (kg, 43), HV (N/mm³, Table 1), EDGE (deg, 35), T (s after launch, 2),
+//! EVERY (s between report rows, 0.1),
 //! H (ms, 2), PITCH_KR (N·m/rad, 0), CELL (column cell, mm; 0.25), MU_K,
 //! MU_CRUSH, SWEEP, LOCK (1: yaw locked to rotate at v/R_e, a forced pure
 //! carve; τ_lock is then the yaw torque the snow fails to supply, + into
@@ -19,6 +20,11 @@
 //! filter; Newton tolerance 10⁻⁶ unless TOL (m/s and N·s;
 //! `COLUMN_NEWTON_TOL`). EDGE_R: steel edge corner radius (mm; 0.05).
 //! ROUND: the column law's corner rounding ε (µm; `COLUMN_ROUND`).
+//! CRUSH=onset,hardening (Pa, Pa/m): a crush-front snow instead, reload
+//! KE_SURFACE. KE: the elastic reload in units of the virgin stiffness.
+//! CN (N·s/m, diagnostic): damps the carriage's vertical velocity.
+//! W0 (rad/s), B0 (deg): launch yaw rate and slip, not held. RELEASE=t0,
+//! rate,edge2 (s, deg/s, deg): the held edge moves to edge2 from t0.
 //! DEMAND=k: replaces F by the push that makes the lateral demand on the
 //! snow k·tan θ of the vertical load (a carve needs k < 1).
 //! DRIVE=path: the drive holds the speed along the path and pushes across it
@@ -42,6 +48,24 @@ fn main() {
     let which = std::env::args().nth(1).unwrap_or("gs".into());
     let hv = env("HV").unwrap_or(if which == "gs" { 0.670 } else { 0.120 });
     let mut pack = Snowpack::mossner("Stuben (Mössner 2014 Table 1)", hv * 1e9);
+    // CRUSH=onset_Pa,hardening_Pa_per_m: a crush-front snow with the
+    // near-surface reload (the ski-first game's soft snows: 1.5e3,2e5 sinks
+    // about 1 cm under a standing skier). KE: the elastic reload, in units
+    // of the virgin stiffness (H_V, or the hardening for CRUSH).
+    if let Ok(c) = std::env::var("CRUSH") {
+        let v: Vec<f64> = c.split(',').map(|x| x.parse().unwrap()).collect();
+        pack = Snowpack::crush("crush-front (CRUSH)", v[0], v[1], edge_core::snow::KE_SURFACE);
+        if let Some(k) = env("KE") {
+            pack.ke = k * v[1];
+        }
+    } else if let Some(k) = env("KE") {
+        pack.ke = k * hv * 1e9;
+    }
+    // KI: the reload's instantaneous ratio (decision 0019; 1 is 0010's
+    // age-free law).
+    if let Some(k) = env("KI") {
+        pack.reload_instant = k;
+    }
     if let Some(m) = env("MU_K") {
         pack.mu_kinetic = m;
         pack.mu_static = pack.mu_static.max(m);
@@ -112,6 +136,8 @@ fn main() {
             d.c_v = 0.0;
         }
         d.pitch_free = env("PITCH_FREE") == Some(1.0);
+        // CN (N·s/m, diagnostic): damps the carriage's vertical velocity.
+        d.c_n = env("CN").unwrap_or(0.0);
         d.path = speed > 0.0 && std::env::var("DRIVE").as_deref() == Ok("path");
         if let (Some(b), true) = (env("SLIP"), d.path) {
             d.slip = Some(b.to_radians());
@@ -120,8 +146,15 @@ fn main() {
     }
     match c.drive_mut().slip {
         Some(b) => c.launch_at(speed, 0.0, b),
+        // W0 (rad/s) and B0 (deg, the report's sign): launch with this yaw
+        // rate and slip instead of the carve's, neither held afterwards.
+        None if env("W0").is_some() || env("B0").is_some() => c.launch_at(speed, env("W0").unwrap_or(0.0), env("B0").unwrap_or(0.0).to_radians()),
         None => c.launch(speed, speed / r0),
     }
+    // RELEASE=t0,rate,edge2 (s, deg/s, deg): from t0 the drive's held edge
+    // moves to edge2 at rate (an edge change or release under a free yaw).
+    let release: Option<Vec<f64>> = std::env::var("RELEASE").ok().map(|s| s.split(',').map(|x| x.parse().unwrap()).collect());
+    let (edge0_field, mut edge_now) = (c.drive_mut().edge, edge);
     c.world.t = 0.0;
     let lock = env("LOCK") == Some(1.0);
     if lock {
@@ -135,7 +168,7 @@ fn main() {
         let v = c.world.bodies[c.carriage].v;
         det::atan2(v.y, v.x)
     };
-    let every = (0.1 / h).round() as usize;
+    let every = ((env("EVERY").unwrap_or(0.1) / h).round() as usize).max(1);
     let n = (env("T").unwrap_or(2.0) / h).round() as usize;
     let (mut last_head, mut last_pos) = (heading(&c), c.world.bodies[c.carriage].x);
     let (mut n_it, mut n_line, mut n_solves, mut n_reg) = (0usize, 0usize, 0usize, 0usize);
@@ -146,6 +179,14 @@ fn main() {
     let mut path_f = [0.0; 4];
     println!("     t(s)   v(m/s)  R_path(m)  R_e(m)  ω/(v/R_e)  slip(°)  load(N)  F_fore  F_aft   M_fore  M_aft  τ_lock (N, N·m)  x_N   x_F (m)  drift (mm)");
     for i in 1..=n {
+        if let Some(r) = &release
+            && i as f64 * h > r[0]
+            && edge != 0.0
+        {
+            let step = r[1] * h;
+            edge_now += (r[2] - edge_now).clamp(-step, step);
+            c.drive_mut().edge = edge0_field * edge_now / edge;
+        }
         if lock {
             let d = c.drive_mut();
             let a = d.yaw_rate * h;
