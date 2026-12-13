@@ -184,6 +184,9 @@ pub struct Columns {
     /// commit times of the last [`STAMP_RING`] steps by stamp.
     step: u32,
     times: Vec<f64>,
+    /// The first evaluation after each change to the stamp ring. All
+    /// contacts at the same time with the same recovery law can share it.
+    reload: OnceLock<([u64; 3], Reload)>,
 }
 
 /// The greatest f32 not above `v`, and the least not below it.
@@ -207,7 +210,7 @@ pub fn tile_of(i: i64, j: i64) -> (i64, i64) {
 
 impl Columns {
     pub fn new(cell: f64) -> Self {
-        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0), pend: Vec::new(), ahead: (Vec::new(), 0.0), arena: Vec::new(), compact_at: COMPACT_MIN, step: 0, times: vec![f64::NEG_INFINITY; STAMP_RING as usize] }
+        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0), pend: Vec::new(), ahead: (Vec::new(), 0.0), arena: Vec::new(), compact_at: COMPACT_MIN, step: 0, times: vec![f64::NEG_INFINITY; STAMP_RING as usize], reload: OnceLock::new() }
     }
     /// Start imprinting the step committed at time `t`: the raises and
     /// patches that follow carry its stamp (decision 0019). Further calls
@@ -215,6 +218,7 @@ impl Columns {
     /// before any call carry stamp 0, which is undated (infinitely old).
     pub fn set_time(&mut self, t: f64) {
         if self.times[(self.step % STAMP_RING) as usize] != t {
+            self.reload.take();
             self.step = self.step.wrapping_add(1);
             self.times[(self.step % STAMP_RING) as usize] = t;
         }
@@ -230,6 +234,17 @@ impl Columns {
     /// columns read 1. It also ends where the clock ran backwards (a bench
     /// that resets `t` after settling): those columns are undated.
     pub fn reload_table(&self, t: f64, pack: &crate::snow::Snowpack) -> Reload {
+        let key = [t.to_bits(), pack.reload_tau.to_bits(), pack.reload_instant.to_bits()];
+        let (stored, table) = self.reload.get_or_init(|| (key, self.build_reload(t, pack)));
+        if *stored == key {
+            return table.clone();
+        }
+        // A retry with a shorter step, a clock reset or a changed snow
+        // law can arrive before the next imprint. Recompute it exactly.
+        self.build_reload(t, pack)
+    }
+
+    fn build_reload(&self, t: f64, pack: &crate::snow::Snowpack) -> Reload {
         let mut ratio = Vec::new();
         if pack.reload_instant != 1.0 {
             for d in 0..STAMP_RING {
@@ -1018,6 +1033,37 @@ impl Reload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_sharing_respects_time_law_and_stamp_history() {
+        let mut c = Columns::new(0.001);
+        let mut pack = crate::snow::Snowpack::federolf_hard();
+        pack.reload_instant = 2.0;
+        for i in 0..=STAMP_RING + 10 {
+            c.set_time(i as f64 * 0.001);
+        }
+        let t = (STAMP_RING + 12) as f64 * 0.001;
+        let first = c.reload_table(t, &pack);
+        let second = c.reload_table(t, &pack);
+        assert!(std::sync::Arc::ptr_eq(&first.ratio, &second.ratio));
+        let check = |c: &Columns, t, pack: &crate::snow::Snowpack| {
+            let got = c.reload_table(t, pack);
+            let reference = c.build_reload(t, pack);
+            assert_eq!(got.step, reference.step);
+            assert_eq!(got.fresh.to_bits(), reference.fresh.to_bits());
+            assert_eq!(got.ratio, reference.ratio);
+        };
+        check(&c, t - 0.001, &pack);
+        check(&c, 0.0, &pack);
+        let mut changed = pack.clone();
+        changed.reload_tau *= 2.0;
+        check(&c, t, &changed);
+        changed.reload_instant = 1.0;
+        check(&c, t, &changed);
+        c.set_time(t - 0.001);
+        check(&c, t, &pack);
+        assert_ne!(first.step, c.reload_table(t, &pack).step);
+    }
 
     #[test]
     fn raise_takes_the_max_and_tiles_outside_the_outlines_are_forgotten() {
