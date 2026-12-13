@@ -1,0 +1,106 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EDGE · Larkspur replay</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#102737;color:white;font:600 13px system-ui;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+header,footer{position:fixed;background:#0b2336ec;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:13px;border-radius:14px;padding:10px 16px;width:min(94%,700px)}
+header{top:3%;justify-content:space-between;font-variant-numeric:tabular-nums}
+strong{font:italic 900 21px system-ui;letter-spacing:-1px}strong:before{content:'// ';color:coral}
+small{font:700 10px system-ui;letter-spacing:1px;color:#afcbd9;display:block}
+footer{bottom:3%;flex-wrap:wrap;gap:5px;padding:9px}
+button{background:#284455;border:0;padding:0 12px;font:700 13px system-ui;color:white;border-radius:7px;min-height:40px;cursor:pointer;flex:auto}
+button.active,#toggle{background:#ff7049;color:#101e2a}
+input{accent-color:coral;width:100%;margin:0;height:26px;touch-action:none}
+#clock{font:13px monospace;display:flex;justify-content:space-between;width:100%;padding:0 5px;color:#bdd7e3}
+@media(max-width:560px){header{gap:4px;font-size:12px;padding:10px}strong{font-size:16px}small{font-size:8px}button{font-size:11px;padding:0 6px}footer{gap:4px}}
+@media(max-height:550px){canvas{top:32px;height:calc(100% - 101px)}header,footer{border-radius:0;width:100%;background:#102737}header{top:0;height:32px;padding:0 4vw}header small{display:inline;margin-right:6px;font-size:9px}strong{font-size:16px;margin-right:8px}footer{bottom:0;height:69px;padding:2px 3vw 5px;gap:3px}#clock{width:32%;font-size:10px}#seek{width:66%;height:20px}button{min-height:36px}}
+</style>
+<canvas id="view"></canvas><div id="intro"></div>
+<header><div><strong>EDGE</strong><small>REPLAY</small></div><div><small>KM/H</small><span id="speed"></span></div><div><small>EDGE</small><span id="edge"></span></div><div><small>SLIP</small><span id="slip"></span></div><div><small>LOAD</small><span id="load"></span></div></header>
+<footer>
+<div id="clock"><span id="phase"></span><span id="time"></span></div>
+<input id="seek" type="range" min="0" step=".001" aria-label="Replay time">
+<button id="toggle">Pause</button><button id="rate">1×</button>
+<button class="cam active">Tips</button><button class="cam">Chase</button><button class="cam">Edge</button><button class="cam">Above</button>
+</footer>
+<script>
+'use strict';
+/*scene*/
+const poses=/*poses*/;
+const dynamic=gl.createBuffer();
+function skis(f){
+ const a=(f[9]+f[10])*rad;
+ for(const side of [-1,1]){
+  let prev;
+  for(let i=0;i<15;i++){
+   const k=37+i*4,roll=f[k+3],width=.036+.016*((i-7)/7)**2;
+   const across=Math.sqrt(Math.max(0,1-roll*roll));
+   const h=Math.max(.007+Math.abs(roll)*width,f[k+2]+.020);
+   function point(u,v){
+    const left=side*.145+u*across-v*roll;
+    return [f[k]-left*sin(a),f[k+1]+left*cos(a),h+u*roll+v*across];
+   }
+   const row=[point(-width,.014),point(width,.014),point(width,0),point(-width,0)];
+   if(prev)for(let j=0;j<4;j++){
+    const l=(j+1)%4;
+    quad(prev[j],prev[l],row[l],row[j],j===0?(i>11||i===1?red:i===11?white:dark):j===2?dark:[.35,.42,.46]);
+   }
+   if(i===0||i===14)quad(...row,dark);
+   prev=row;
+  }
+ }
+}
+let cam=0;
+function render(f){
+ const scale=Math.min(devicePixelRatio,1.6,2100/innerWidth);
+ const w=Math.round(innerWidth*scale),h=Math.round(canvas.clientHeight*scale);
+ if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h)}
+ const yaw=(f[9]+f[10])*rad;
+ let a=(f[9]+.4*f[10])*rad,d=.53,height=1.06,pitch=.53,offset=0;
+ if(cam===1){a=f[9]*rad;d=3.8;height=1.58;pitch=.29}
+ if(cam===2){a=yaw+sideAngle;d=1.44;height=.49;pitch=.30}
+ if(cam===3){a=0;d=2.4;height=12;pitch=1.53}
+ /*draw*/
+const sideAngle=1.23;
+const t0=poses[0][0],duration=poses.at(-1)[0]-t0;
+let t=0,playing=true,rate=1,prev=performance.now(),nextTrack=0;
+$('seek').max=duration;
+function paint(){
+ const time=t+t0;
+ let lo=0,hi=poses.length-1;
+ while(hi-lo>1){
+  const mid=(hi+lo)>>1;
+  if(poses[mid][0]<=time)lo=mid;else hi=mid;
+ }
+ const p=poses[lo],q=poses[hi],u=(time-p[0])/(q[0]-p[0]);
+ const f=p.map((x,k)=>x+u*(q[k]-x));
+ if(nextTrack>lo+1){nextTrack=trailIndex=trailCount=0;lastTrail=null}
+ while(nextTrack<=lo)imprint(poses[nextTrack++]);
+ render(f);
+ $('seek').value=t;
+ $('phase').textContent='LARKSPUR  /  '+(time<5.9?'Linked turns':time<6.6?'Pivot':'Braking');
+ $('time').textContent=t.toFixed(2)+' / '+duration.toFixed(2)+' s';
+ $('speed').textContent=(f[8]*3.6).toFixed(1);
+ $('edge').textContent=f[3].toFixed(1)+'°';
+ $('slip').textContent=f[10].toFixed(1)+'°';
+ $('load').textContent=Math.round(f[7])+' N';
+}
+function play(on){
+ playing=on;prev=performance.now();$('toggle').textContent=on?'Pause':'Play';
+}
+$('toggle').onclick=()=>play(!playing);
+$('rate').onclick=()=>{rate=rate===1?.5:rate===.5?.25:1;$('rate').textContent=rate+'×'};
+$('seek').oninput=()=>{play(false);t=+$('seek').value;paint()};
+const buttons=[...document.querySelectorAll('.cam')];
+buttons.forEach((b,i)=>b.onclick=()=>{
+ cam=i;buttons.forEach(v=>v.classList.toggle('active',b===v));paint();
+});
+function animate(now){
+ if(playing){t=(t+Math.max(0,now-prev)*.001*rate)%duration;paint()}
+ prev=now;requestAnimationFrame(animate);
+}
+window.onresize=paint;
+document.onvisibilitychange=()=>{prev=performance.now()};
+paint();requestAnimationFrame(animate);
+</script></html>
