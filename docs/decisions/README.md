@@ -22,4 +22,5 @@ One file per decision: context, the choice, the evidence, what stays open. Recor
 | [0016](0016-behaviour-catalogue.md) | The behaviour catalogue as checks: free scenarios read against the user-supplied catalogue | built; 27 pass, 4 fail (ice skids, soft pistes) |
 | [0017](0017-skier-legs-and-balance.md) | The skier: a body on legs (internal forces only, game-tuned brain), then balance | stage 1 (legs) built; stage 2 parked; the skier moves to another thread |
 | [0018](0018-ski-first-game.md) | Ski-first game for the phone (a tangent on its own branch): the six forces at the binding, effort-driven skis with goal-pressure legs, a lift-served mountain of soft snow, offline on an iPhone | planned, for a new thread |
-| [0019](0019-free-yaw-and-grip-cap.md) | Free yaw of a released ski, and what sets the grip cap | measured; the aged reload built (2026-12-12); Kelvin loss next |
+| [0019](0019-free-yaw-and-grip-cap.md) | Free yaw of a released ski, and what sets the grip cap | measured; the aged reload built (2026-12-12); its Kelvin loss as a parallel dashpot rejected (0020) |
+| [0020](0020-kelvin-damping-and-step.md) | Kelvin damping on the reload line (rejected: it double-counts the aged reload and spins carves out), and the step at high edge angles (2 ms·tan 35°/tan θ) | decided; the step rule built |

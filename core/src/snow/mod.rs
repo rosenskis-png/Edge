@@ -279,10 +279,14 @@ impl Snowpack {
     /// edge radius, times cot θ above 45°. Calibrated on overloaded carves
     /// (0010, "A step per snow"): a longer step on hard snow or ice turns
     /// a gradual wash-out into a spin-out. The square root is the solver's
-    /// prediction error (≈ a·h²) against that width. Numerical, not a
-    /// property.
+    /// prediction error (≈ a·h²) against that width. Above `STEP_KNEE`
+    /// it is also held to `STEP_MAX`·tan(`STEP_KNEE`)/tan θ (decision
+    /// 0020; 1.4 ms at 45°, 0.65 ms at 65°): on a steep edge a longer step
+    /// sets the held skid's load bouncing and loses grip (half of it at
+    /// 65° and 2 ms). Numerical, not a property.
     pub fn step_limit(&self, edge_radius: f64, edge_angle: f64) -> f64 {
-        (STEP_AT_100UM * (self.contact_width(edge_radius, edge_angle) / 1e-4).sqrt()).min(STEP_MAX)
+        let edge = (det::tan(STEP_KNEE) / det::tan(edge_angle.abs().max(1e-3))).min(1.0);
+        (STEP_AT_100UM * (self.contact_width(edge_radius, edge_angle) / 1e-4).sqrt()).min(STEP_MAX * edge)
     }
 
     /// The width (m) across the base wall of an edge of corner radius
@@ -584,6 +588,10 @@ const CELL_MAX: f64 = 2e-3;
 /// and the longest step it gives. Numerical (0010).
 pub const STEP_AT_100UM: f64 = 1.25e-3;
 pub const STEP_MAX: f64 = 2e-3;
+/// The edge angle (rad) above which [`Snowpack::step_limit`] shortens the
+/// step as 1/tan θ (decision 0020): held skids on Stuben at 45–65° then
+/// keep their grip within 5 % of 0.25–0.5 ms runs. Numerical.
+pub const STEP_KNEE: f64 = 35.0 * std::f64::consts::PI / 180.0;
 
 /// Provisional constants (docs/constants.md): no source yet.
 pub const KE_FACTOR: f64 = 10.0;
@@ -664,9 +672,13 @@ mod tests {
         assert!((ms(Snowpack::glacier(), r) - 1.25 * 0.5f64.sqrt()).abs() < 1e-6);
         // A sharp edge on ice: the snow's own depth, 1/90 mm, sets L.
         assert!((ms(Snowpack::glacier(), 5e-6) - 1.25 / 3.0).abs() < 1e-6);
-        // At 65° the base wall is cot 65° as wide.
+        // At 50° the base wall is cot 50° as wide (the steep-edge limit
+        // below binds from 52° on hard piste).
+        let c50 = 1.0 / det::tan(50f64.to_radians());
+        assert!((Snowpack::hard_piste().step_limit(r, 50f64.to_radians()) * 1e3 - 1.25 * c50.sqrt()).abs() < 1e-6);
         let c65 = 1.0 / det::tan(65f64.to_radians());
-        assert!((Snowpack::hard_piste().step_limit(r, 65f64.to_radians()) * 1e3 - 1.25 * c65.sqrt()).abs() < 1e-6);
+        // And no longer than 2 ms·tan 35°/tan θ (0020): Stuben at 65°.
+        assert!((Snowpack::mossner("Stuben", 0.67e9).step_limit(r, 65f64.to_radians()) * 1e3 - 2.0 * det::tan(STEP_KNEE) * c65).abs() < 1e-6);
         let fh = ms(Snowpack::federolf_hard(), r);
         assert!(fh > 1.0 && fh <= 2.0, "federolf hard {fh}");
     }

@@ -7,6 +7,7 @@
 //! Usage: cornering gs|ca
 //! Env: F (side force toward the inside, N; default 0), V (m/s, 3), LOAD
 //! (kg, 43), HV (N/mm³, Table 1), EDGE (deg, 35), T (s after launch, 2),
+//! EVERY (s between report rows, 0.1),
 //! H (ms, 2), PITCH_KR (N·m/rad, 0), CELL (column cell, mm; 0.25), MU_K,
 //! MU_CRUSH, SWEEP, LOCK (1: yaw locked to rotate at v/R_e, a forced pure
 //! carve; τ_lock is then the yaw torque the snow fails to supply, + into
@@ -167,7 +168,7 @@ fn main() {
         let v = c.world.bodies[c.carriage].v;
         det::atan2(v.y, v.x)
     };
-    let every = (0.1 / h).round() as usize;
+    let every = ((env("EVERY").unwrap_or(0.1) / h).round() as usize).max(1);
     let n = (env("T").unwrap_or(2.0) / h).round() as usize;
     let (mut last_head, mut last_pos) = (heading(&c), c.world.bodies[c.carriage].x);
     let (mut n_it, mut n_line, mut n_solves, mut n_reg) = (0usize, 0usize, 0usize, 0usize);

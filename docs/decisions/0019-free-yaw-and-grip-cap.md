@@ -173,6 +173,7 @@
 - The error is roughly 5 %·ρ², within a factor 2; the small-slip 45° point lies above that.
 - **It is not a general rule.** 0010's 45 m/s skids at 30° slip converge at 1 ms with ρ ≈ 15. There the base face crushes virgin snow across its width, and the springback zone, which the step must resolve, carries little. A founded rule needs the share of the force carried on the reload line, not u alone.
 - So the step rule is unchanged. Bench work on high-edge (≥ 55°) near-carves should run at h ≤ 0.5 ms. In the game, 2 ms steps lose a large part of high-edge grip.
+- **Standing (2026-12-13):** [0020](0020-kelvin-damping-and-step.md) holds the step to 2 ms·tan 35°/tan θ above 35°, which keeps held skids at 45–65° within 5 % of their finest runs. There the error is larger at −3° than at −8° of slip: a load cycle on the steep edge, not the sweep per step.
 
 **Behaviour catalogue** (`SET=free` and `SET=skier`, r = 1 against 30, 4 jobs in parallel at one thread each).
 - **PASS/FAIL is unchanged:** free 23/4, skier 7/0. The four failures are the S7 sinkage bands of the presets, as before.
@@ -205,6 +206,7 @@
 - Recently crushed columns now reload 8–30× stiffer: a column one 2 ms step old reloads 8× stiffer. So the carriage's undamped bounce on them (0010) is stiffer too: toward 70–140 Hz instead of 25 Hz. At 2 ms, backward Euler still damps it (ωh ≈ 1–2).
 - Theile's element at 25 Hz has a dynamic stiffness of about 4·10¹⁰ Pa/m with a loss tangent of about 3. The age law has the right order of stiffness but none of the loss.
 - The complete form is the Kelvin element with a state per column (the instantaneous spring in series with K ∥ c). It is the next step (HANDOFF Open 2).
+- **Standing (2026-12-13):** [0020](0020-kelvin-damping-and-step.md) tried the parallel dashpot c = τ·k_e·(1 − 1/r) instead and took it out. It double-counts the element that the aged reload already is, and it spun the catalogue's 35° carve out. The per-column state stays the next step.
 
 ## Open 7: the sledge gate on columns (2026-12-12)
 The gate of 0007, re-run on the column contact with the aged reload: Table 1 mean H, nothing fitted unless stated, h 1 ms.
