@@ -9,8 +9,7 @@
 //! through our contact law (the column contact, 0010, with crushing
 //! friction): nothing is fitted. The results in decision 0007 were run on
 //! the station contact, which the column contact replaced on 2026-12-09;
-//! the re-run on columns is in decision 0019 (2026-12-12): Δ 2.46 m (GS),
-//! 10.56 m (CA), 13–15 % fast. Their Δ at the Table 1 means: hypoplastic 0.85 m (GS),
+//! this bench has not been re-run since. Their Δ at the Table 1 means: hypoplastic 0.85 m (GS),
 //! 0.70 m (CA); elastic 2.32 m, 10.47 m. With H, S fitted: 0.44, 0.14; 0.60,
 //! 7.5 m. Their μ(v) is fitted to light-barrier times in every case.
 //!
@@ -19,9 +18,7 @@
 //! μ_k), MU_CRUSH, STANCE, COM_H (m), COM_LAT (fraction), PITCH_KR
 //! (binding pitch stiffness, N·m/rad), CAMBER (m), T_MAX (s), TRACE (path CSV to this
 //! file), PROFILE (station loads), STEPLOG, RETRY_LOG, NTRACE (Newton
-//! iterates of every NTRACE-th step), TILTED (tilt the terrain under
-//! vertical gravity, so the columns stay vertical, instead of gravity over
-//! flat snow).
+//! iterates of every NTRACE-th step).
 use edge_bench::sledge::{RETRY_DEPTH, Sledge, SledgeSpec, mossner_ski};
 use edge_core::math::{Vec3, det};
 use edge_core::ski::{ColumnSettings, Discretization, SkiDesign, SkiProfile};
@@ -163,7 +160,6 @@ fn main() {
         ski: r.ski.clone(),
         pack,
         slope: 13f64.to_radians(),
-        tilted_terrain: std::env::var("TILTED").is_ok(),
         mass: 76.2,
         edge_angle: -35f64.to_radians(),
         heading: std::f64::consts::PI - r.beta_deg.to_radians(),

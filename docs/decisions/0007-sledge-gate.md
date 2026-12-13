@@ -4,8 +4,6 @@
 
 **Standing (2026-12-09):** every result below was run on the station contact. The bench (`sledge_turn`) was ported to the column contact when the station contact was removed (2026-12-09). A 0.3 s smoke run settles without retries and steps at 3.7 ms per 1 ms step (366 ms on the station contact); the gate itself has not been re-run.
 
-**Standing (2026-12-12):** re-run on the column contact with the aged reload in 0019 ("Open 7: the sledge gate on columns"). GS now carves at 23 m from the start (here 40–47 m), about 12 % tight against the track. Δ 2.46 m (GS) and 10.56 m (CA) with μ_k 0.04, 13–15 % fast; with μ_k fitted to the time, 3.64 m and 6.51 m. The second half is decided by tipping, which hinges on the unsourced sledge geometry.
-
 ## The test
 Mössner et al. (2014) ran a rigid sledge on two skis, both edged 35°, on a 13° planar slope (Stuben, Mössner et al. 2001). It starts in a traverse and turns on its own, so the turn belongs to the skis and the snow alone. A theodolite surveyed the track of the loaded outer ski. Two runs:
 - **GS:** giant-slalom skis, hard snow, H = 0.670 ± 0.075 N/mm³, track 66.9 m in 10.0 s.

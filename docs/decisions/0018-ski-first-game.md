@@ -1,7 +1,6 @@
 # 0018: Ski-first game for the phone (the plane build)
 
 **Status:** planned 2026-12-11, revised the same day after discussion with the user.
-- **Standing (2026-12-13, the user):** the game's target is a desktop computer. The phone was always a development tool and stays one. So real time on a phone no longer holds the step at 2 ms (0020).
 - It is for a new thread, on its own branch, deployed to GitHub Pages. It is a tangent to learn from, not the core game, and nothing in it is built on `claude/column-contact`.
 - It replaces 0013's plan for the playable build.
 - The snow work it needs, it does itself ("Snow work the tangent does itself"), with every departure in a ledger. Whatever proves out comes back to main through the snow thread later.

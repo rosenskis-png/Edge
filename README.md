@@ -1,3 +1,5 @@
+> **Playable branch · First Descent** — [Windows, controls and build instructions](descent/README.md). One physical ski, rendered as two. Run `cargo run --release -p edge-descent`. The original research overview follows.
+
 # Edge
 
 A big-mountain freeride ski game built on real ski–snow physics: a body standing on two flexible skis, on snow that behaves like a layered material. It is not a vehicle driving down a road.

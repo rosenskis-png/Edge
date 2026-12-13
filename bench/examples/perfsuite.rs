@@ -477,12 +477,6 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         (Ok(k), None) => snowpack(&k),
         _ => snowpack(sc.snow),
     };
-    // KI: the reload's instantaneous ratio (decision 0019; 1 is 0010's
-    // age-free law).
-    let mut pack = pack;
-    if let Some(k) = env("KI") {
-        pack.reload_instant = k;
-    }
     // The step: 1 ms above 20 m/s, and no longer than the snow and edge
     // resolve (`Snowpack::step_limit`, 0010).
     // And split a step wherever the solve strays more than STRAY (κ; 4,

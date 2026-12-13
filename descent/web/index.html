@@ -1,0 +1,417 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EDGE · First Descent</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#102938;font:15px system-ui,sans-serif;overflow:hidden;background:#b5daeb;user-select:none}canvas{position:fixed;inset:0;width:100%;height:100%}
+header,footer,#hud,#pause,#intro,#banner{position:fixed}header,footer{left:3.4vw;right:3.4vw;display:flex;align-items:center;gap:20px}header{top:4vh;color:white;text-shadow:0 1px 8px #1c527458}footer{bottom:4vh}b,button,.label,small{font-weight:750;letter-spacing:.14em;font-size:11px;text-transform:uppercase}
+.logo{font:italic 1000 32px Arial;letter-spacing:-2px;display:flex;align-items:center;gap:10px}.logo i{height:23px;width:31px;background:#ff5938;clip-path:polygon(0 100%,34% 0,55% 0,21% 100%,31% 100%,65% 0,100% 0,66% 100%)}.push{margin-left:auto}
+#intro{left:6%;top:36%;transform:translateY(-20%);max-width:460px}
+h1{font:italic 1000 clamp(52px,7.6vw,116px)/.85 Arial;letter-spacing:-.075em;margin:18px 0 22px -6px;text-transform:uppercase}
+p{max-width:345px;line-height:1.55;font-weight:550;margin:12px 0 22px}
+button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:26px;border:0;background:#102938;color:white;border-radius:6px;padding:17px 22px;min-height:44px}
+button:hover,button:focus-visible{background:#245069}button.primary{background:#ed4927;color:#fff}button.primary:hover{background:#d3371a}
+#veil{position:fixed;inset:0;background:linear-gradient(90deg,#ecf7ffeb, #ebf7ff8a 27%,transparent 55%);pointer-events:none}
+body:not(.start) #veil,body:not(.start) #intro,body:not(.playing) #hud,body:not(.playing) #banner,[hidden]{display:none!important}
+.start header{color:#102938;text-shadow:none}
+#hud{left:3.4%;bottom:7%;font-variant-numeric:tabular-nums}
+#speed{font:italic 900 clamp(50px,6vw,90px)/1 Arial;letter-spacing:-.06em}
+#tele{display:flex;gap:16px;align-items:center;margin-top:10px}
+#banner{bottom:6%;right:3.4%;text-align:right;background:#102938e8;color:white;border-radius:8px;padding:15px 18px}
+#bar{height:4px;background:#ffffff55;width:200px;margin:12px 0}#progress{height:100%;background:#ff633f;width:0}
+#pause{left:50%;top:50%;transform:translate(-50%,-50%);width:min(475px,94%);padding:30px;background:#f3fafff7;border-radius:14px;box-shadow:0 20px 80px #0b294438}
+h2{font-size:36px;margin:6px 0;letter-spacing:-.04em}.keys{display:grid;grid-template-columns:1fr auto;gap:8px 12px;line-height:1.4;margin:16px 0;font-size:14px}.keys span:nth-child(even){font-weight:bold}
+#read{font:12px monospace;line-height:1.6;margin:16px 0}#toast{position:fixed;left:50%;top:15%;transform:translateX(-50%);background:#102938d9;color:white;padding:10px 20px;border-radius:20px}
+#pauseKey{padding:8px 13px;background:#102938bb;min-height:32px}.playing footer{display:none}
+@media(max-height:620px){#intro{top:26%}h1{font-size:56px}#pause{max-height:98%;overflow:auto}footer{bottom:2%}}
+@media(max-width:700px){header,footer{gap:8px}footer{flex-wrap:wrap}#bar{width:120px}#tele{flex-direction:column;align-items:start;gap:4px}header .route{display:none}#intro{top:26%}#banner{padding:11px}}
+</style>
+<canvas id="view"></canvas><div id="veil"></div>
+<header><div class="logo"><i></i>EDGE</div><b class="route">01 &nbsp; / &nbsp; Larkspur</b><small class="push" id="device"></small><button id="pauseKey">Controls</button></header>
+<section id="intro"><b>10° &nbsp; / &nbsp; 600 m &nbsp; / &nbsp; Soft piste</b><h1>First<br>Descent</h1>
+<p>Link turns through the blue gates or find your own line down Larkspur.</p>
+<button id="start" class="primary">Start run &nbsp; →</button></section>
+<footer><b>← → &nbsp; Edge</b><b>Q E &nbsp; Pivot</b><b>↑ ↓ &nbsp; Stance</b><b>C &nbsp; View</b><b>R &nbsp; Reset</b></footer>
+<div id="hud"><span id="speed">0</span> <b>km/h</b><div id="tele"><b id="edge"></b><b id="slip"></b><b id="rate"></b></div></div>
+<div id="banner"><b id="distance"></b><div id="bar"><div id="progress"></div></div><b id="score"></b></div>
+<div id="toast" hidden></div>
+<div id="pause" hidden><small id="title">Larkspur</small><h2 id="heading">Paused</h2>
+<div class="keys"><span>Edge left / right</span><span>← → or left stick</span>
+<span>Pivot left / right</span><span>Q E or L2 R2</span>
+<span>Stiffen / tuck</span><span>↑ ↓ or right stick</span>
+<span>Chase / ski view</span><span>C or △</span>
+<span>Look back</span><span>Hold B or R3</span>
+<span>Reset run</span><span>R or ✕</span>
+<span>Pause / resume</span><span>Esc or Options</span></div>
+<div id="read"></div><button class="primary" id="resume">Resume</button> <button id="reset">Restart</button></div>
+<script id="physics" type="text/plain">
+const encoded='__WASM__';
+let wasm;
+onmessage=async({data:cmd})=>{
+ try{
+    let frame;
+    if(encoded.length>100){
+      if(!wasm) wasm=(await WebAssembly.instantiate(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)))).instance.exports;
+      const ptr=wasm.advance(...cmd);
+      if(!ptr)throw Error('Snow solver paused');
+      frame=new Float64Array(wasm.memory.buffer,ptr,97).slice();
+    }else{
+      const res=await fetch(base+'/tick?'+cmd.join(','),{headers:{'X-Edge':'play'}});
+      frame=new Float64Array(await res.arrayBuffer());
+    }
+    if(frame.length!==97)throw Error('Snow solver paused');
+    postMessage(frame,[frame.buffer]);
+ }catch(e){postMessage(String(e))}
+};
+</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),canvas=$('view'),gl=canvas.getContext('webgl2',{antialias:true,alpha:false});
+if(!gl){$('intro').innerHTML='<h2>WebGL 2 required</h2>Enable hardware acceleration and reopen in Edge or Chrome.';throw Error('WebGL2')}
+const sin=Math.sin,cos=Math.cos,PI=Math.PI,rad=PI/180,clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+let seed=8023;function rand(){seed=seed*16807%2147483647;return seed/2147483647}
+function shader(type,src){
+ const s=gl.createShader(type);gl.shaderSource(s,'#version 300 es\n'+src);gl.compileShader(s);
+ if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s
+}
+const program=gl.createProgram();
+gl.attachShader(program,shader(gl.VERTEX_SHADER,`
+layout(location=0) in vec3 p;
+layout(location=1) in vec3 col;
+uniform vec3 eye;
+uniform vec4 lens;
+uniform float aspect,fov;
+uniform highp int layer;
+out vec3 tint,world;
+out float dist;
+void main(){
+ tint=col;world=p;
+ vec3 v=p-eye;
+ if(layer==2)v=p;
+ float f=dot(lens.xy,v.xy),r=dot(vec2(lens.y,-lens.x),v.xy);
+ float z=f*lens.z-v.z*lens.w;
+ gl_Position=vec4(r/aspect,(f*lens.w+v.z*lens.z), z*1.00008-.100004,z);
+ gl_Position.xy*=fov;
+ dist=length(v);
+ if(layer==3)gl_Position=vec4(p.xy,0.99999,1.);
+}`));
+gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`
+precision highp float;
+in vec3 tint,world;
+in float dist;
+uniform vec3 eye;
+uniform vec4 lens;
+uniform float aspect,fov;
+uniform highp int layer;
+out vec4 frag;
+float hash(vec2 q){vec3 a=fract(q.xyx*.1031);a+=dot(a,a.yzx+33.33);return fract((a.x+a.y)*a.z);}
+float noise(vec2 q){
+ vec2 i=floor(q),f=fract(q);f=f*f*(3.-2.*f);
+ return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);}
+void main(){
+ vec3 c=tint;
+ if(layer==3){
+    vec2 uv=world.xy;
+    float alt=clamp((uv.y+.27)*.81,0.,1.);
+    c=mix(vec3(1.,.91,.78),vec3(.16,.52,.77),pow(alt,.68));
+    float cloud=noise(uv*vec2(3.,19.))*.72+noise(uv*vec2(9.,60.))*.28;
+    c=mix(c,vec3(1.,.97,.95),smoothstep(.54,.86,cloud)*.45);
+    float d=length((uv-vec2(.41,.738))*vec2(aspect,1));
+    c+=vec3(1.,.76,.44)*(.35*exp(-3.7*d)+.17*exp(-14.*d)+.7*(1.-smoothstep(.07,.077,d)));
+ }else if(layer==1){
+    vec2 q=world.xy;float distanceToEye=length(world-eye);
+    float groove=sin(q.y*96.+.3*sin(q.x*.3))*.025/(1.+.02*distanceToEye*distanceToEye);
+    float grain=(hash(floor(q*180.))-.5)*.05/(1.+.04*distanceToEye*distanceToEye);
+    float shade=.083*noise(q*.19)+.048*noise(q*vec2(.7,7.))+.047*noise(q*.042)+groove+grain;
+    c=mix(vec3(.93,.974,1.),vec3(.64,.78,.91),smoothstep(25.,51.,abs(q.y)))-shade;
+    c+=.044*smoothstep(.465,.5,abs(fract(q.y*.23)-.5));
+    c=mix(c,vec3(.87,.92,.97),smoothstep(45.,180.,distanceToEye));
+ }else if(layer==0){
+    c=mix(c,vec3(.80,.878,.936),smoothstep(16.,155.,dist));
+ }
+ frag=vec4(c,1);
+}`));
+gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+gl.useProgram(program);
+const uni=k=>gl.getUniformLocation(program,k);
+let buf=[];
+function tri(a,b,c,color){buf.push(...a,...color,...b,...color,...c,...color)}
+function quad(a,b,c,d,col){tri(a,b,c,col);tri(a,c,d,col)}
+function mesh(){let b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(buf),gl.STATIC_DRAW);let m=[b,buf.length/6];buf=[];return m}
+function draw([b,n],layer=0){
+ gl.uniform1i(uni('layer'),layer);gl.bindBuffer(gl.ARRAY_BUFFER,b);
+ for(let j=0;j<2;j++){gl.enableVertexAttribArray(j);gl.vertexAttribPointer(j,3,gl.FLOAT,false,24,12*j)}
+ gl.drawArrays(gl.TRIANGLES,0,n)
+}
+const white=[.96,.98,1],dark=[.045,.13,.18],blue=[.03,.38,.81],red=[1,.28,.1],shadow=[.615,.742,.858];
+quad([-1,-1,0],[1,-1,0],[1,1,0],[-1,1,0],white);const sky=mesh();
+quad([-550,-600,0],[1200,-600,0],[1200,600,0],[-550,600,0],white);const slope=mesh();
+// Alpine skyline. Radial ridges keep their apparent scale through a camera turn.
+for(let layer=0;layer<3;layer++){
+ const R=480-layer*120,N=620;
+ let last;
+ for(let i=0;i<=N;i++){
+  const a=2*PI*i/N, crag=(k,p)=>Math.abs(sin(a*k+p));
+  const peak=.03+.112*crag(5,layer*1.5)+.075*crag(11,layer+.54)+.034*crag(23,.5)+.025*rand();
+  let row=[];
+  for(let j=0;j<=9;j++){
+   let d=j/9,angle=a+d*.048*sin(a*13)+rand()*.004;
+   let r=R*(1-d*.32);
+   let h=peak*.82*(1-layer*.28)*(1-d)-d*.098+rand()*.016;
+   row.push([r*cos(angle),r*sin(angle),h*R]);
+   if(last&&j){
+    let snow=j<3+rand()*3&&layer!==2;
+    let light=last[j-1][2]<row[j-1][2];
+    let c=snow?(light?[1,.956,.881]:[.715,.803,.9]):(light?[.42,.585,.701]:[.23,.398,.557]);
+    c=c.map((v,k)=>v*.78+[.72,.83,.93][k]*(2-layer)*.13);
+    tri(last[j-1],last[j],row[j],c);
+    tri(last[j-1],row[j-1],row[j],c.map(v=>v*(.91+rand()*.16)));
+   }
+  }
+  last=row
+ }
+}
+const mountains=mesh();
+function box(x,y,z,l,w,h,c){
+ let a=[x-l,y-w,z],b=[x+l,y-w,z],d=[x-l,y+w,z],e=[x+l,y+w,z],up=v=>[v[0],v[1],z+h];
+ quad(a,b,up(b),up(a),c);quad(d,e,up(e),up(d),c);
+ const side=c.map(v=>v*.84);
+ quad(a,d,up(d),up(a),side);quad(b,e,up(e),up(b),side);quad(up(a),up(b),up(e),up(d),c)
+}
+function fir(x,y,h){
+ const w=h*(.12+.061*rand()),b=.6+rand()*.45;
+ tri([x-w*.44,y,.012],[x+w*.4,y,.012],[x-h*.4,y+h*.76,.012],shadow);
+ box(x,y,0,.081,.08,h*.37,[.24,.22,.19]);
+ for(let i=0;i<6;i++){
+  let radius=w*(1-i*.128),z=h*(.105+.122*i),height=.35*h*(1-i*.046);
+  let prev;
+  for(let k=0;k<=7;k++){
+   let a=k*2*PI/7+i,dx=radius*cos(a),dy=radius*sin(a);
+   let p=[x+dx,y+dy,z+h*rand()*.042],q=[x+dx*.84,y+dy*.84,p[2]+height*.24];
+   if(prev){
+    let l=.8+.35*sin(a);
+    tri(prev[0],p,[x,y,z+height],[.047*l*b,.197*l*b,.232*l*b]);
+    if(i>1||rand()<.62)tri(prev[1],q,[x,y,z+height*1.08],[.74*l,.843*l,.92*l])
+   }
+   prev=[p,q]
+  }
+ }
+}
+const forest=[];
+for(let k=-2;k<15;k++){
+ for(let side of [-1,1]){
+  for(let i=0;i<46;i++)fir(k*50+rand()*50,side*(32+rand()*32+4*sin(k*2)),4+rand()*12);
+  for(let j=0;j<5;j++){
+   let x=k*50+j*10,y=side*29;
+   box(x,y,0,.04,.04,1.6,dark);box(x,y,1.25,.05,.05,.4,red)
+  }
+ }
+ forest.push([50*k+25,mesh()])
+}
+const gates=Array.from({length:12},(_,i)=>[40+46*i, (i%2?-1:1)*(6+3*sin(i*1.6))]);
+for(let [x,y] of [...gates,[600,0]])for(let side of [-1,1]){
+ let finish=x===600,py=y+side*(finish?14:5),col=finish?red:blue;
+ box(x,py,0,.048,.05,2.25,col);box(x,py,1.04,.055,.055,.23,white);
+ box(x,py+side*.57,1.47,.032,.58,.75,col);
+ box(x,py+side*1.04,1.47,.04,.044,.75,white);
+ tri([x,py-.07,.013],[x,py+.07,.013],[x-1,py+2,.013],shadow)
+}
+box(600,0,.001,.25,29,.01,red);const markers=mesh();
+let trail=[],lastTrail=null;
+function axes(f){
+ let a=rad*(f[9]+f[10]);
+ return (along,left,z)=>[f[11]+along*cos(a)-left*sin(a),f[12]+along*sin(a)+left*cos(a),z]
+}
+function imprint(f){
+ const pt=axes(f);
+ if(lastTrail&&Math.hypot(f[11]-lastTrail.x,f[12]-lastTrail.y)<.10)return;
+ let corners=[-.155,-.105,.105,.155].map(d=>pt(-.38,d,.009));
+ if(lastTrail&&f[7]>20)for(let i of [0,2]){
+  let v=lastTrail.c;
+  trail.push([v[i],v[i+1],corners[i+1],corners[i]])
+ }
+ if(trail.length>1400)trail.splice(0,200);
+ lastTrail={x:f[11],y:f[12],c:corners}
+}
+function skis(f){
+ let pt=axes(f);
+ for(let side of [-1,1]){
+  let prev;
+  for(let i=0;i<15;i++){
+   let k=37+i*4,a=rad*(f[9]+f[10]),w=.045+.022*((i-7)/7)**2;
+   let h=.039+Math.max(0,f[k+2])+(i===14?.065:0);
+   const point=(d,z)=>[f[k]-sin(a)*(.14*side+d),f[k+1]+cos(a)*(.14*side+d),z];
+   let row=[point(-w,h-w*f[k+3]),point(w,h+w*f[k+3]),point(w,.018),point(-w,.018)];
+   if(prev){
+    quad(prev[0],prev[1],row[1],row[0],i===1||i===10?white:i===2||i>10?red:dark);
+    for(let j of [1,3])quad(prev[j],prev[(j+1)%4],row[(j+1)%4],row[j],dark);
+    quad(prev[2],prev[3],row[3],row[2],shadow)
+   }
+   prev=row
+  }
+  quad(pt(-.7,side*.14-.06,.012),pt(.97,side*.14-.06,.012),pt(.97,side*.14+.092,.012),pt(-.7,side*.14+.092,.012),shadow);
+  for(let s of [-.14,.13]){
+   let c=[pt(s-.048,side*.14-.05,.06),pt(s+.048,side*.14-.05,.06),pt(s+.048,side*.14+.05,.06),pt(s-.048,side*.14+.05,.06)];
+   let d=c.map(([x,y])=>[x,y,.138]);
+   for(let j=0;j<4;j++)quad(c[j],c[(j+1)%4],d[(j+1)%4],d[j],dark);
+   quad(...d,[.32,.43,.49])
+  }
+ }
+}
+let cam=0,look=false,heading=0;
+const dynamic=gl.createBuffer();
+function render(f,dt){
+ const scale=Math.min(devicePixelRatio,1.6,2300/innerWidth);
+ const w=Math.round(innerWidth*scale),h=Math.round(innerHeight*scale);
+ if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h)}
+ const target=(f[9]+.16*f[10])*rad;
+ heading+=Math.atan2(sin(target-heading),cos(target-heading))*(1-Math.exp(-dt*6));
+ let a=heading+(look?PI:0),d=cam?.64:3.15+Math.min(f[8]*.018,.48),height=cam?1.03:1.31;
+ if(state==='start'){a=.21;d=2.38;height=1.03}
+ let pitch=state==="start"?.135:cam?.48:.166;
+ let offset=state==='start'?.89:0;
+ gl.uniform3f(uni('eye'),f[11]-d*cos(a)-offset*sin(a),f[12]-d*sin(a)+offset*cos(a),height+.5*f[19]);
+ gl.uniform4f(uni('lens'),cos(a),sin(a),cos(pitch),sin(pitch));
+ gl.uniform1f(uni('aspect'),w/h);gl.uniform1f(uni('fov'),1.97-.009*Math.min(31,f[8]));
+ gl.clear(gl.DEPTH_BUFFER_BIT);gl.disable(gl.DEPTH_TEST);draw(sky,3);gl.enable(gl.DEPTH_TEST);
+ draw(mountains,2);draw(slope,1);
+ for(let [x,m] of forest)if(Math.abs(x-f[11])<183)draw(m);
+ draw(markers);
+ for(let q of trail)quad(...q,[.61,.737,.843]);
+ skis(f);
+ gl.bindBuffer(gl.ARRAY_BUFFER,dynamic);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(buf),gl.DYNAMIC_DRAW);
+ draw([dynamic,buf.length/6]);buf=[]
+}
+let state='start',keys=new Set(),buttons=[],worker,busy=false,ready=false,resetting=false,frame,score=0,gate=0,peak=0,debt=0,nowInput=[0,0,0],flash,pace=0,mark=0,simMark=0;
+let audio,gain,filter;
+function sound(){
+ if(audio||!window.AudioContext)return;
+ audio=new AudioContext();let b=audio.createBuffer(1,44100,44100);
+ let a=b.getChannelData(0);for(let i=0;i<a.length;i++)a[i]=Math.random()*2-1;
+ let wind=audio.createBufferSource();wind.buffer=b;wind.loop=true;
+ filter=audio.createBiquadFilter();filter.type='lowpass';gain=audio.createGain();gain.gain.value=0;
+ wind.connect(filter).connect(gain).connect(audio.destination);wind.start()
+}
+function note(s){clearTimeout(flash);$('toast').textContent=s;$('toast').hidden=false;flash=setTimeout(()=>$('toast').hidden=true,1350)}
+function change(next,reason){
+ state=next;document.body.className=state;
+ $('pause').hidden=state==='start'||state==='playing';
+ $('pauseKey').textContent=state==='playing'?'Ⅱ  Pause':'Controls';
+ $('heading').textContent=reason||'Paused';
+ $('resume').textContent=state==='done'?'New run':state==='help'?'Start run':'Resume';
+ $('reset').hidden=state!=='pause';
+ $('read').textContent=frame&&state!=='help'?
+   score+' / 12 gates  ·  '+frame[0].toFixed(1)+' s  ·  '+Math.round(peak*3.6)+' km/h peak · '+Math.round(frame[7])+' N · '+pace.toFixed(2)+'× real time':
+   'Edge gently to carve. Hold Q + ← or E + → for a braking skid. Press any pad button to connect.';
+ keys.clear();debt=0;mark=performance.now();simMark=frame?.[0]||0;
+ if(next!=='playing'&&gain)gain.gain.setTargetAtTime(0,audio.currentTime,.04)
+}
+function pause(){
+ if(state==='playing')change('pause');
+ else if(state==='start') change('help','Controls');
+ else if(state==='help')change('start');
+ else if(state==='pause')play()
+}
+function play(){
+ if(!ready){note('Preparing snow…');return}
+ if(state==='done')return restart();
+ change('playing');audio?.resume().catch(()=>{})
+}
+function restart(){
+ score=gate=peak=heading=pace=0;trail=[];lastTrail=null;
+ change('playing');ready=false;resetting=true;queue()
+}
+function queue(){
+ if(busy)return;
+ if(resetting){
+    resetting=false;busy=true;worker.postMessage([0,0,0,0]);return
+ }
+ if(state!=='playing'||!ready||debt<3)return;
+ const n=Math.min(12,Math.floor(debt));debt-=n;
+ busy=true;worker.postMessage([n,...nowInput])
+}
+function receive({data:f}){
+ busy=false;
+ if(resetting)return queue();
+ if(typeof f==='string'){ready=true;change('done','Run interrupted');$('read').textContent=f+' · Restart to retry';return}
+ const prev=frame;frame=f;
+ if(!ready){
+  ready=true;debt=0;simMark=f[0];mark=performance.now();$('start').textContent='Start run   →';
+  return
+ }
+ if(state!=='playing')return;
+ imprint(f);peak=Math.max(peak,f[8]);
+ if(gate<gates.length&&f[11]>=gates[gate][0]){
+   let [x,y]=gates[gate++];
+   let lat=prev[12]+(f[12]-prev[12])*clamp((x-prev[11])/Math.max(1e-6,f[11]-prev[11]),0,1);
+   if(Math.abs(lat-y)<=5){score++;note('Gate '+gate+'   +1')}else note('Gate '+gate+'   missed')
+ }
+ if(f[11]>=600)change('done','Finish');
+ else if(Math.abs(f[12])>29||f[11]<-8)change('done','Off piste');
+ else if(f[27])change('done','Edge caught');
+ else if(f[8]<.68)change('done','Stopped');
+ queue()
+}
+function boot(){
+ worker=new Worker(URL.createObjectURL(new Blob(['const base='+JSON.stringify(location.origin)+';',$('physics').textContent],{type:'text/javascript'})));
+ worker.onmessage=receive;worker.onerror=()=>receive({data:'Physics worker stopped'});
+ $('start').textContent='Preparing snow…';resetting=true;queue()
+}
+function camera(){cam=1-cam;note(cam?'Ski view':'Chase view')}
+$('start').onclick=play;$('pauseKey').onclick=pause;$('reset').onclick=restart;$('resume').onclick=play;
+addEventListener('pointerdown',sound,{once:true});
+addEventListener('keydown',e=>{
+ if(e.repeat)return;
+ sound();keys.add(e.code);
+ if(e.code==='Escape'||e.code==='KeyP')pause();
+ if(e.code==='KeyC')camera();
+ if(e.code==='KeyR')restart();
+ if(e.code==='Space'||e.code==='Enter'){e.preventDefault();if(state==='playing')pause();else play()}
+});
+addEventListener('keyup',e=>keys.delete(e.code));
+addEventListener('blur',()=>{keys.clear();if(state==='playing')pause()});
+addEventListener('gamepaddisconnected',()=>{if(state==='playing')pause()});
+function input(dt){
+ const pad=Array.from(navigator.getGamepads?.()||[]).find(p=>p?.mapping==='standard');
+ const btn=i=>pad?.buttons[i]?.value||0;
+ let b=[btn(0),btn(3),btn(9),btn(11)];
+ if(b[0]&&!buttons[0]){sound();if(state==='playing')restart();else play()}
+ if(b[1]&&!buttons[1])camera();
+ if(b[2]&&!buttons[2]){if(state==='start'||state==='done')play();else pause()}
+ buttons=b;
+ $('device').textContent=pad?'Gamepad':'Keyboard';
+ let k=s=>Number(keys.has(s)),axis=i=>{let v=pad?.axes[i]||0;return Math.sign(v)*Math.max(0,(Math.abs(v)-.105)/.895)};
+ look=!!(b[3]||k('KeyB'));
+ let x=clamp(k('ArrowLeft')-k('ArrowRight')+k('KeyA')-k('KeyD')-axis(0),-1,1);
+ let y=k('KeyQ')-k('KeyE')+btn(6)-btn(7);
+ let z=k('ArrowUp')-k('ArrowDown')-axis(3);
+ nowInput=[x*Math.abs(x)*.45+.55*x,clamp(y,-1,1),clamp(z,-1,1)];
+ if(state==='playing'&&ready){debt=Math.min(23,debt+dt*750);queue()}
+}
+let last=performance.now(),paint="";
+function loop(ms){
+ let dt=Math.max(0,Math.min(.1,(ms-last)/1000));last=ms;
+ input(dt);
+ if(frame){
+   if(state==='playing'){
+     if(ms-mark>1000){pace=(frame[0]-simMark)*1000/(ms-mark);simMark=frame[0];mark=ms}
+     $('speed').textContent=Math.round(frame[8]*3.6);
+     $('edge').textContent='Edge '+Math.round(frame[3])+'°';
+     $('slip').textContent='Slip '+Math.round(frame[10])+'°';
+     $('rate').textContent=pace&&pace<.9?pace.toFixed(2)+'× speed':'';
+     $('distance').textContent=Math.max(0,Math.round(frame[11]))+' / 600 m';
+     $('progress').style.width=clamp(frame[11]/6,0,100)+'%';
+     $('score').textContent=score+' / 12 gates';
+     if(audio){
+       const skid=Math.abs(sin(frame[10]*rad));
+       filter.frequency.setTargetAtTime(330+frame[8]*35+skid*2800,audio.currentTime,.06);
+       gain.gain.setTargetAtTime(ready?Math.min(.19,frame[8]*.005+.09*skid):0,audio.currentTime,.06)
+     }
+   }
+   const stamp=[state,frame[0],innerWidth,innerHeight,cam,look].join();
+   if(state==="playing"||paint!==stamp)render(frame,dt);
+   paint=stamp
+ }
+ requestAnimationFrame(loop)
+}
+change('start');boot();requestAnimationFrame(loop);
+</script></html>

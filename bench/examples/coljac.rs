@@ -25,15 +25,7 @@ fn main() {
             c.sections()[k].verts.iter().map(move |v| (p + r.mul_vec(Vec3::new(0.0, v[0], v[1]))).z).collect::<Vec<_>>()
         })
         .fold(f64::INFINITY, f64::min);
-    // HV (N/mm³): a Mössner snow instead. KI: the reload's instantaneous
-    // ratio (decision 0019; 1 is the age-free law).
-    let mut pack = match std::env::var("HV").ok().and_then(|s| s.parse::<f64>().ok()) {
-        Some(hv) => Snowpack::mossner("Mössner (HV)", hv * 1e9),
-        None => Snowpack::federolf_average(),
-    };
-    if let Some(k) = std::env::var("KI").ok().and_then(|s| s.parse::<f64>().ok()) {
-        pack.reload_instant = k;
-    }
+    let mut pack = Snowpack::federolf_average();
     if std::env::var("NOFRIC").is_ok() {
         (pack.mu_static, pack.mu_kinetic) = (0.0, 0.0);
     }
@@ -53,16 +45,14 @@ fn main() {
     // Imprint a groove, then move sideways (sweep active) and deeper.
     for (i, dy) in [0.0, 0.2e-3, 0.4e-3].iter().enumerate() {
         let s = at(*dy, depth * (0.8 + 0.1 * i as f64));
-        // Steps 1 ms apart, so the columns differ in age (decision 0019).
-        let ctx = EvalCtx { t: (i + 1) as f64 * 1e-3, h: 1e-3, snow: &snow };
+        let ctx = EvalCtx { t: 0.0, h: 1e-3, snow: &snow };
         c.begin_step(&ctx, &s);
         c.commit(&ctx, &s);
         c.imprint(&s, &mut snow);
         snow.finish_step();
     }
     let s = at(0.9e-3, depth);
-    let t_eval = std::env::var("TEVAL").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(4e-3);
-    let ctx = EvalCtx { t: t_eval, h: 1e-3, snow: &snow };
+    let ctx = EvalCtx { t: 0.0, h: 1e-3, snow: &snow };
     c.begin_step(&ctx, &s);
     let mut worst: f64 = 0.0;
     for i in 0..c.term_count() {

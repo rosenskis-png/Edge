@@ -17,6 +17,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-descent"
+version = "0.1.0"
+dependencies = [
+ "edge-bench",
+ "edge-core",
+]
+
+[[package]]
 name = "edge-wasm"
 version = "0.1.0"
 dependencies = [
