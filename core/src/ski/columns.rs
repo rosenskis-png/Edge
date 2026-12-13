@@ -1144,7 +1144,7 @@ impl ColumnContact {
     /// to evaluate over T (swept, near a crease), and the plain columns'
     /// raises.
     #[allow(clippy::too_many_arguments)]
-    fn f64_pass(&self, e: usize, snow: &Snow, sw: &Sweep, pv: &[Vec3], rvs: &[crate::math::Mat3], vv: &[Vec3], creases: &[Vec<(usize, [f64; 5])>], out: &mut Pass, mut rec: Option<&mut Frozen>) {
+    fn f64_pass(&self, e: usize, snow: &Snow, sw: &Sweep, pv: &[Vec3], rvs: &[crate::math::Mat3], vv: &[Vec3], indices: &[usize], offsets: &[usize], out: &mut Pass, mut rec: Option<&mut Frozen>) {
         // Recording: reach FREEZE_MARGIN further into the air.
         let mg = if rec.is_some() { freeze_margin() } else { 0.0 };
         out.tris.clear();
@@ -1171,7 +1171,8 @@ impl ColumnContact {
         static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
         // Depth of each vertex below the undisturbed surface.
-        let dz: Vec<f64> = vv.iter().map(|q| z0(q.x, q.y) - q.z).collect();
+        let mut dz = Buf::<f64>::take();
+        dz.extend(vv.iter().map(|q| z0(q.x, q.y) - q.z));
         // Crushing friction: travel since the last commit.
         let travel = |r: usize| -> Option<Vec3> { self.ring_last[first_ring + r].map(|q0| pv[r] - q0) };
         // Recording: every lower triangle of each strip with its plan box,
@@ -1180,7 +1181,11 @@ impl ColumnContact {
         let inv_c = 1.0 / c;
         let (mut nrows, mut nvisits) = (0u64, 0u64);
         let mut strip_lower: Vec<(u32, [f64; 4])> = rec.as_deref_mut().map(|r| std::mem::take(&mut r.strip_lower)).unwrap_or_default();
+        // Only the full raster pass needs the scalar crease geometry.
+        let mut creases = Buf::<[f64; 5]>::take();
         for j in 0..nr - 1 {
+            creases.clear();
+            creases.extend(indices[offsets[j]..offsets[j + 1]].iter().map(|&k| crease_geom(vv, nv, j, k)));
             let tr_v = match (travel(j), travel(j + 1)) {
                 (Some(x), Some(y)) => Some((x + y) * 0.5),
                 _ => None,
@@ -1290,7 +1295,7 @@ impl ColumnContact {
                     }
                     // Creases whose filter reaches into this triangle.
                     let rel0 = out.rel.len();
-                    for (ci, (_, cg)) in creases[j].iter().enumerate() {
+                    for (ci, cg) in creases.iter().enumerate() {
                         let sv = q.map(|p| (p.x - cg[0]) * cg[2] + (p.y - cg[1]) * cg[3]);
                         let (smin, smax) = (sv[0].min(sv[1]).min(sv[2]), sv[0].max(sv[1]).max(sv[2]));
                         if smax > -half && smin < half {
@@ -1403,7 +1408,7 @@ impl ColumnContact {
                             let kr = if m > 0.0 { law.ke * self.reload.of(st) } else { law.ke };
                             let near = has_rel
                                 && out.rel[rel0..rel1].iter().any(|&ci| {
-                                    let cg = &creases[j][ci].1;
+                                    let cg = &creases[ci];
                                     ((x - cg[0]) * cg[2] + (y - cg[1]) * cg[3]).abs() < half
                                 });
                             let mut dv = zg - (al + be * xr + ga * yr);
@@ -1533,7 +1538,8 @@ impl ColumnContact {
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
         // Planes z = a + b·x + c·y of the lower triangles, for the columns
         // near a crease (a face turned up bounds nothing: −∞).
-        let planes: Vec<[f64; 3]> = fr.lower.iter().map(|&t3| lower_plane(vv, t3)).collect();
+        let mut planes = Buf::<[f64; 3]>::take();
+        planes.extend(fr.lower.iter().map(|&t3| lower_plane(vv, t3)));
         for ft in &fr.tris {
             let t3 = ft.t3;
             let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
@@ -1635,7 +1641,6 @@ impl ColumnContact {
         let mut lin_r = if has_d { Buf::take_len(nr, (Vec3::<T>::zero(), Vec3::<T>::zero())) } else { Buf::take() };
         let vi = |r: usize, k: usize| r * nv + k;
         let mut fv = if has_d { Buf::take_len(nr * nv, Vec3::<T>::zero()) } else { Buf::filled(nr * nv, Vec3::<T>::zero()) };
-        let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         // Lower creases per strip (both faces facing down), f64, and over T
         // on demand; ρ the filter width.
         let rho = self.settings.crease_filter * c;
@@ -1645,9 +1650,19 @@ impl ColumnContact {
             let n = self.sections[first_ring + j].normals[k];
             rvs[j].m[2][1] * n[0] + rvs[j].m[2][2] * n[1] < 0.0
         };
-        let mut creases = Buf::<Vec<(usize, [f64; 5])>>::take();
-        creases.extend((0..nr - 1).map(|j| if rho > 0.0 { (0..nv).filter(|&k| lowerf(j, (k + nv - 1) % nv) && lowerf(j, k)).map(|k| (k, crease_geom(&vv, nv, j, k))).collect() } else { Vec::new() }));
-        let mut creases_t = Buf::<Option<Vec<[T; 5]>>>::filled(nr - 1, None);
+        // Keep strip and crease order. Only indices are needed on a cache
+        // hit or frozen pass. Scratch capacity survives across evaluations.
+        let mut indices = Buf::<usize>::take();
+        let mut offsets = Buf::<usize>::take();
+        offsets.push(0);
+        for j in 0..nr - 1 {
+            if rho > 0.0 {
+                indices.extend((0..nv).filter(|&k| lowerf(j, (k + nv - 1) % nv) && lowerf(j, k)));
+            }
+            offsets.push(indices.len());
+        }
+        let mut geometry = Buf::<[T; 5]>::take();
+        let mut ranges = Buf::<Option<(usize, usize)>>::filled(nr - 1, None);
         // The filter's lift at crease k* of strip js, from the strip's
         // creases at their offsets from it (the swept depth is the crease's
         // own, so a swept column sees it rounded as the trial surface is).
@@ -1666,7 +1681,7 @@ impl ColumnContact {
             r
         };
         // The swept depth b at column (x, y) of a candidate, over T.
-        let patch = |verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64| -> T { swept_depth(&self.start[first_ring..], nv, verts, cd, x, y, z0(x, y)) };
+        let patch = |verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64, zg: f64| -> T { swept_depth(&self.start[first_ring..], nv, verts, cd, x, y, zg) };
 
         // The f64 pass: shared by every evaluation at this pose.
         let key = {
@@ -1712,7 +1727,7 @@ impl ColumnContact {
                     // Record anew, into the stale lists' allocations.
                     let mut fr = old.or_else(|| pass.spare.take()).unwrap_or_default();
                     fr.clear();
-                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr));
+                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &indices, &offsets, pass, Some(&mut fr));
                     crate::stats::count(crate::stats::N_RECORD, 1);
                     crate::stats::count(crate::stats::N_RECORD_COLS, pass.ncols as u64);
                     fr.vv.clone_from(&vv);
@@ -1722,7 +1737,7 @@ impl ColumnContact {
                     pass.frozen = Some(fr);
                 }
                 _ => {
-                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, None);
+                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &indices, &offsets, pass, None);
                     crate::stats::count(crate::stats::N_PLAIN, 1);
                 }
             }
@@ -1786,16 +1801,21 @@ impl ColumnContact {
                 }
             }};
         }
-        // The vertices `crease_geom` reads for strip j's creases.
-        macro_rules! crease_verts {
+        // Build each strip once for this evaluation and its derivative seeds.
+        macro_rules! strip_geometry {
             ($j:expr) => {{
                 let j: usize = $j;
-                for ci in 0..creases[j].len() {
-                    let kk = creases[j][ci].0;
-                    let (km, kp) = ((kk + nv - 1) % nv, (kk + 1) % nv);
-                    for (r, k) in [(j, kk), (j + 1, kk), (j, km), (j + 1, kp), (j, kp)] {
-                        vert!(vi(r, k));
+                if ranges[j].is_none() {
+                    let keys = &indices[offsets[j]..offsets[j + 1]];
+                    for &kk in keys {
+                        let (km, kp) = ((kk + nv - 1) % nv, (kk + 1) % nv);
+                        for (r, k) in [(j, kk), (j + 1, kk), (j, km), (j + 1, kp), (j, kp)] {
+                            vert!(vi(r, k));
+                        }
                     }
+                    let start = geometry.len();
+                    geometry.extend(keys.iter().map(|&k| crease_geom(&verts, nv, j, k)));
+                    ranges[j] = Some((start, geometry.len()));
                 }
             }};
         }
@@ -1863,9 +1883,8 @@ impl ColumnContact {
                 kc = crush_weight(du) * (du.val().signum() * pack.mu_crush);
                 gate = slope_gate((nhat.x * c_hat.x + nhat.y * c_hat.y) / (-nhat.z) * kc.val().signum());
             }
-            if swept.iter().any(|w| w.near) && creases_t[j].is_none() {
-                crease_verts!(j);
-                creases_t[j] = Some(creases[j].iter().map(|&(kk, _)| crease_geom(&verts, nv, j, kk)).collect());
+            if ranges[j].is_none() && swept.iter().any(|w| w.near) {
+                strip_geometry!(j);
             }
             for w in swept {
                 let SweptCol { ii, jj, x, y, zg, m, kr, near, .. } = *w;
@@ -1874,7 +1893,8 @@ impl ColumnContact {
                 // crease's bump, and the bumps' slopes.
                 let (mut zc, mut gx, mut gy) = (T::zero(), T::zero(), T::zero());
                 if near {
-                    let ct = creases_t[j].as_ref().expect("creases");
+                    let (lo, hi) = ranges[j].expect("creases");
+                    let ct = &geometry[lo..hi];
                     for &ci in rel {
                         let c = &ct[ci];
                         let sd = (T::cst(x) - c[0]) * c[2] + (T::cst(y) - c[1]) * c[3];
@@ -1893,13 +1913,11 @@ impl ColumnContact {
                 let bt = w.cand.as_ref().map(|cd| {
                     let js = cd.ja;
                     if !cd.is_line() {
-                        return patch(&verts, cd, x, y);
+                        return patch(&verts, cd, x, y, zg);
                     }
-                    if creases_t[js].is_none() {
-                        crease_verts!(js);
-                        creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
-                    }
-                    patch(&verts, cd, x, y) - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka)
+                    strip_geometry!(js);
+                    let (lo, hi) = ranges[js].expect("creases");
+                    patch(&verts, cd, x, y, zg) - lift_at(&verts, &geometry[lo..hi], js, cd.ka)
                 });
                 let mut crush_w = T::zero();
                 // One law with the memory M = max(δ_p, F(b)): swept to b
@@ -2113,11 +2131,9 @@ impl ColumnContact {
                 let b = if cd.is_line() {
                     ensure!(js);
                     vert!(vi(js, cd.ka));
-                    if creases_t[js].is_none() {
-                        crease_verts!(js);
-                        creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
-                    }
-                    cd.b - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka).val()
+                    strip_geometry!(js);
+                    let (lo, hi) = ranges[js].expect("creases");
+                    cd.b - lift_at(&verts, &geometry[lo..hi], js, cd.ka).val()
                 } else {
                     cd.b
                 };
