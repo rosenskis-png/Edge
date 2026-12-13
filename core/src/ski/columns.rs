@@ -113,6 +113,7 @@ impl Default for ColumnSettings {
 struct Elem {
     node: usize,
     rings: std::ops::Range<usize>,
+    edges: Vec<SweptEdge>,
 }
 
 /// What a commit-time evaluation leaves behind.
@@ -316,27 +317,29 @@ fn seg_dist(a: Vec3, b: Vec3, x: f64, y: f64) -> f64 {
     (dx * dx + dy * dy).sqrt()
 }
 
-/// Signed distance of `q` inside the edge line a → b of a
-/// counter-clockwise polygon (negative outside).
-fn inside_edge(a: [f64; 2], b: [f64; 2], q: [f64; 2]) -> f64 {
-    let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
-    let l = (ex * ex + ey * ey).sqrt();
-    if l == 0.0 { f64::INFINITY } else { (ex * (q[1] - a[1]) - ey * (q[0] - a[0])) / l }
+#[derive(Clone, Copy)]
+struct Boundary {
+    a: [f64; 2],
+    dx: f64,
+    dy: f64,
+    len: f64,
+}
+
+impl Boundary {
+    fn inside(&self, q: [f64; 2]) -> f64 {
+        if self.len == 0.0 { f64::INFINITY } else { (self.dx * (q[1] - self.a[1]) - self.dy * (q[0] - self.a[0])) / self.len }
+    }
 }
 
 /// Clip convex polygon `p` to the convex, counter-clockwise polygon `c`
 /// grown by `margin` (each edge moved out; Sutherland–Hodgman).
-fn clip_convex(mut p: Vec<[f64; 2]>, c: &[[f64; 2]], margin: f64) -> Vec<[f64; 2]> {
-    for k in 0..c.len() {
+fn clip_convex(p: &mut Vec<[f64; 2]>, out: &mut Vec<[f64; 2]>, c: &[Boundary], margin: f64) {
+    for edge in c {
         if p.is_empty() {
             break;
         }
-        let (a, b) = (c[k], c[(k + 1) % c.len()]);
-        if a == b {
-            continue;
-        }
-        let side = |q: [f64; 2]| inside_edge(a, b, q) + margin;
-        let mut out = Vec::with_capacity(p.len() + 2);
+        let side = |q: [f64; 2]| edge.inside(q) + margin;
+        out.clear();
         for m in 0..p.len() {
             let (q, r) = (p[m], p[(m + 1) % p.len()]);
             let (sq, sr) = (side(q), side(r));
@@ -348,14 +351,37 @@ fn clip_convex(mut p: Vec<[f64; 2]>, c: &[[f64; 2]], margin: f64) -> Vec<[f64; 2
                 out.push([q[0] + f * (r[0] - q[0]), q[1] + f * (r[1] - q[1])]);
             }
         }
-        p = out;
+        std::mem::swap(p, out);
     }
-    p
 }
 
 /// A mesh edge for the sweep: its two (ring, vertex) ends and its adjacent
 /// triangles as (quad index, triangle 0 or 1).
 type SweptEdge = ((usize, usize), (usize, usize), [Option<(usize, usize)>; 2]);
+
+// Connectivity and iteration order depend only on the fixed mesh and
+// process-wide sweep mode, never on the current contact or trajectory.
+fn mesh_edges(nr: usize, nv: usize, mode: SweepEdges) -> Vec<SweptEdge> {
+    let mut edges = Vec::new();
+    for j in 0..nr {
+        for k in 0..nv {
+            let (k1, km) = ((k + 1) % nv, (k + nv - 1) % nv);
+            let strip = |jj: usize, kk: usize, t: usize| Some((jj * nv + kk, t));
+            if j + 1 < nr {
+                edges.push(((j, k), (j + 1, k), [strip(j, k, 1), strip(j, km, 0)]));
+                if matches!(mode, SweepEdges::All | SweepEdges::Silhouette) {
+                    edges.push(((j, k), (j + 1, k1), [strip(j, k, 0), strip(j, k, 1)]));
+                }
+            }
+            if matches!(mode, SweepEdges::All | SweepEdges::Silhouette) {
+                let below = if j > 0 { strip(j - 1, k, 1) } else { None };
+                let above = if j + 1 < nr { strip(j, k, 0) } else { None };
+                edges.push(((j, k), (j, k1), [above, below]));
+            }
+        }
+    }
+    edges
+}
 
 fn sweep_edges() -> SweepEdges {
     static MODE: std::sync::OnceLock<SweepEdges> = std::sync::OnceLock::new();
@@ -741,7 +767,8 @@ impl ColumnContact {
                 sections.push(Section::new(st.half_width, st.thickness, &tune));
                 rings.push(st);
             }
-            elems.push(Elem { node: i, rings: first..rings.len() });
+            let edges = mesh_edges(n + 1, sections[first].len(), sweep_edges());
+            elems.push(Elem { node: i, rings: first..rings.len(), edges });
         }
         let nr = rings.len();
         let ne = elems.len();
@@ -962,8 +989,9 @@ impl ColumnContact {
         let mut vv = Buf::<Vec3>::take();
         let mut lower = Buf::<bool>::take();
         let mut outn = Buf::<Vec3>::take();
+        let rel = Station::rel_log(a, b);
         for ri in el.rings.clone() {
-            let (p, r) = self.rings[ri].pose(a, b);
+            let (p, r) = self.rings[ri].pose_rel(a, b, rel);
             let rv = r.val();
             let sec = &self.sections[ri];
             for (v, n) in sec.verts.iter().zip(&sec.normals) {
@@ -1000,16 +1028,17 @@ impl ColumnContact {
         // f64 pass splits it ([A, B, C], [A, C, D] with A = (j, k),
         // B = (j, k+1), C = (j+1, k+1), D = (j+1, k)), at the guess and at
         // the start.
-        let mut tn = Buf::filled((nr - 1) * nv, [[Vec3::ZERO; 2]; 2]);
+        let mut tn = Buf::take_len((nr - 1) * nv, [[Vec3::ZERO; 2]; 2]);
         for j in 0..nr - 1 {
             for k in 0..nv {
                 let k1 = (k + 1) % nv;
                 let o = outn[vi(j, k)];
                 let orient = |n: Vec3| if n.dot(o) < 0.0 { -n } else { n };
-                for (w, q) in [(0, &(|r: usize, m: usize| vv[vi(r, m)]) as &dyn Fn(usize, usize) -> Vec3), (1, &at0)] {
-                    let (a_, b_, c_, d_) = (q(j, k), q(j, k1), q(j + 1, k1), q(j + 1, k));
-                    tn[j * nv + k][w] = [orient((b_ - a_).cross(c_ - a_)), orient((c_ - a_).cross(d_ - a_))];
-                }
+                let normals = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| [orient((b - a).cross(c - a)), orient((c - a).cross(d - a))];
+                tn[j * nv + k] = [
+                    normals(vv[vi(j, k)], vv[vi(j, k1)], vv[vi(j + 1, k1)], vv[vi(j + 1, k)]),
+                    normals(at0(j, k), at0(j, k1), at0(j + 1, k1), at0(j + 1, k)),
+                ];
             }
         }
         // The swept edges: every mesh edge (along the ski, across it on a
@@ -1019,25 +1048,19 @@ impl ColumnContact {
         // translation only an edge whose two triangles lie on opposite
         // sides of the motion (a silhouette) can be on that bottom.
         let mode = sweep_edges();
-        let mut edges = Buf::<SweptEdge>::take();
-        for j in 0..nr {
-            for k in 0..nv {
-                let (k1, km) = ((k + 1) % nv, (k + nv - 1) % nv);
-                let strip = |jj: usize, kk: usize, t: usize| Some((jj * nv + kk, t));
-                if j + 1 < nr {
-                    edges.push(((j, k), (j + 1, k), [strip(j, k, 1), strip(j, km, 0)]));
-                    if matches!(mode, SweepEdges::All | SweepEdges::Silhouette) {
-                        edges.push(((j, k), (j + 1, k1), [strip(j, k, 0), strip(j, k, 1)]));
-                    }
-                }
-                if matches!(mode, SweepEdges::All | SweepEdges::Silhouette) {
-                    let below = if j > 0 { strip(j - 1, k, 1) } else { None };
-                    let above = if j + 1 < nr { strip(j, k, 0) } else { None };
-                    edges.push(((j, k), (j, k1), [above, below]));
-                }
+        // The wet footprint changes at every step. Its edge lengths are
+        // shared by all patches. Keep division by the original length.
+        let mut boundary = Buf::<Boundary>::take();
+        for i in 0..shape.len() {
+            let (a, b) = (shape[i], shape[(i + 1) % shape.len()]);
+            if a != b {
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                boundary.push(Boundary { a, dx, dy, len: (dx * dx + dy * dy).sqrt() });
             }
         }
-        for &((ja, ka), (jb, kb), adj) in edges.iter() {
+        let mut clipped = Buf::<[f64; 2]>::take();
+        let mut spare = Buf::<[f64; 2]>::take();
+        for &((ja, ka), (jb, kb), adj) in &el.edges {
             let mut tri_buf = [[Vec3::ZERO; 2]; 2];
             let mut nt = 0;
             for &(q, t) in adj.iter().flatten() {
@@ -1075,17 +1098,19 @@ impl ColumnContact {
             }
             let pl = |q: Vec3| [q.x, q.y];
             let pts = [pl(a0), pl(b0), pl(a1), pl(b1)];
-            let within = shape.len() >= 3 && pts.iter().all(|&q| (0..shape.len()).all(|m| inside_edge(shape[m], shape[(m + 1) % shape.len()], q) + reach >= 0.0));
+            let within = shape.len() >= 3 && pts.iter().all(|&q| boundary.iter().all(|edge| edge.inside(q) + reach >= 0.0));
             if !within {
                 patches.push(corners.map(|q| [q.x, q.y, q.z]));
             }
-            let clipped;
             let under: &[[f64; 2]] = if within {
                 &pts
             } else if shape.is_empty() {
                 &[]
             } else {
-                clipped = clip_convex(hull(pts.to_vec()), &shape, reach);
+                spare.clear();
+                spare.extend_from_slice(&pts);
+                hull_into(&mut spare, &mut clipped);
+                clip_convex(&mut clipped, &mut spare, &boundary, reach);
                 &clipped
             };
             // The plan map once per edge (`invert_bilinear`'s operations).
