@@ -239,6 +239,49 @@ Mössner's Δ at the Table 1 means: elastic 2.32 / 10.47 m and hypoplastic 0.85 
 
 **Open.** GS's early radius (about 12 % tight): the ski's bend under load on hard snow, or the load split between the skis at the start (outer 364 N, inner 483 N after settling).
 
+### The geometry from the figures, and the gate parked (2026-12-13)
+The sledge's dimensions came from two independent photogrammetric estimates made from the published figures: the 2006 CAD render and field photo, and the 2014 line drawing.
+- **Estimate 1** scaled by the ski's projected width against the gap between the skis, cross-checked against the weight disc.
+- **Estimate 2** recovered the viewing angle from the disc's ellipse and corrected the ski length for foreshortening.
+
+They agree:
+
+| Quantity | Estimate 1 | Estimate 2 |
+|---|---|---|
+| Stance (boot centre to boot centre) | 0.43 m (0.37–0.52) | 0.43 m (0.39–0.48) |
+| Centre of mass of the whole sledge, height | 0.33 m (0.28–0.42) | 0.345 m (0.29–0.41) |
+| Lateral position | centred | centred |
+
+`com_height` is the frame's own centre of mass, without the skis (`Sledge::build`), so the whole-sledge 0.34 m corresponds to about 0.375 m. The ballast's lateral position is adjustable on the real sledge (Mössner et al. 2006) and is not known for these runs.
+
+**Runs at that geometry** (stance 0.43 m, `COM_H` 0.375 m):
+
+| Run | μ_k | COM_LAT | Δ | Track time | Inner ski off |
+|---|---|---|---|---|---|
+| GS | 0.04 | 0.5 | 2.59 m | −14 % | 6.0 s at 10.8 m/s |
+| CA | 0.04 | 0.5 | 10.78 m | −13 % | 5.0 s at 7.3 m/s |
+| CA | 0.04 | 0.6 | 8.06 m | −17 % | 6.0 s at 8.2 m/s |
+| CA | 0.07 | 0.5 | 6.35 m | −1 % | 6.5 s at 6.5 m/s |
+
+A run at stance 0.39 m with `COM_H` 0.30 m, which is more stable than both estimates, gave Δ 3.06 / 4.89 m for GS (μ_k 0.04 / 0.08) and 11.36 / 6.17 m for CA (0.04 / 0.07).
+
+**What the bench builds and what the figures show.**
+- **The ankles.** The figures and the bench agree. The frame stands upright to the slope and each ski is held at the edge angle in its binding: the angled feet of the 2006 render and photo. The 2014 line drawing shows the skis flat under the legs, which can only edge if the frame leans 35°. On a plane, that would hold the inner ski about 0.25 m off the snow.
+- **Where the skis bite.** The bench measures stance between the ski centrelines. The edged skis bite about 2.7 cm inward of them, so relative to the support the centre of mass sits 2.7 cm toward the outside of the turn. The tipping limit falls from about 0.62 g to about 0.55 g.
+  - Whether the real feet offset the ski to compensate cannot be read from the figures.
+  - `COM_LAT` 0.6 (+4.3 cm inward) covers this: the tipping comes a second later, but it still happens.
+
+**Reading.**
+- **Geometry is not the lever.** Any geometry in the photographic range moves the tipping by about a second and Δ by under a metre, except where the tipping moves.
+- **The second half is too much lateral acceleration.** The sledge is too fast where friction is μ_k 0.04, and GS is too tight early. Nothing shows whether the real sledge stayed upright past the end of the measured track.
+- **The gate is parked as a detector,** at the 0007 geometry, which is inside the photographic range. It is not tuned further.
+
+**If it is reopened**, the cheap diagnostics are:
+- four radii on one run: sidecut × cos θ, the loaded edge's shape, the groove's curvature, and the binding's path;
+- a 2×2 crossover of the two skis on the two snows, at fixed speed, load and edge.
+
+Together they would tell whether the early GS tightness is the ski's bend or the contact.
+
 ## Open 4: columns along the normal, scoped and not built (2026-12-12)
 **What the law needs.** Take a column at plan (x, y) whose axis is the terrain's unit normal n there, under a face z = α + βx + γy with N_f = (−β, −γ, 1). Then:
 - **Depth.** Its depth along n is δ_n = κ·dv, with κ = 1/(n·N_f) and dv the vertical depth. This is exact for the face plane.
