@@ -72,7 +72,7 @@ use crate::math::{Real, Vec3};
 use crate::snow::{Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 use crate::scratch::Buf;
-use crate::snow::columns::{Bilinear, FixedMap, Patch, hull, hull_cells, hull_into, range_inv};
+use crate::snow::columns::{Bilinear, FixedMap, Patch, hull_cells, hull_into, range_inv};
 use crate::system::Stage;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -124,8 +124,15 @@ struct Collect {
     tiles: Vec<(i64, i64)>,
     max_sinkage: f64,
     columns: usize,
+    /// Only a commit needs the accepted geometry. A diagnostic has None.
+    accepted: Option<Accepted>,
     /// Snow force by section face (diagnostics).
     face: Vec<Vec3>,
+}
+
+struct Accepted {
+    poses: Vec<Vec3>,
+    verts: Vec<Vec<Vec3>>,
 }
 
 struct ElemEval<T: Real> {
@@ -244,13 +251,6 @@ const RIBBON_EPS: f64 = 0.05;
 /// 2026-12-10 every vertex counted on a curved terrain, so a ski in the air
 /// read the columns under its whole footprint; found by the prototype on
 /// the functional branch, decision 0013.)
-fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f64; 2]> {
-    let mut out = Vec::new();
-    wet_points_into(vv, nv, terrain, &mut out);
-    out
-}
-
-/// [`wet_points`] into `out` (cleared first).
 fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: &mut Vec<[f64; 2]>) {
     out.clear();
     let slack = if terrain.is_affine() {
@@ -841,7 +841,13 @@ impl ColumnContact {
         let nr = self.rings.len();
         let el = &self.elems[e];
         let (a, b) = self.elem_states(e, states);
-        let mut col = Collect::default();
+        let mut col = Collect {
+            accepted: Some(Accepted {
+                poses: Vec::with_capacity(el.rings.len()),
+                verts: std::mem::take(&mut *self.start_spare[e].lock().expect("start")),
+            }),
+            ..Collect::default()
+        };
         {
             let (r, t) = std::mem::take(&mut *self.pending[e].lock().expect("raises"));
             (col.raises, col.tiles) = (r, t);
@@ -856,16 +862,7 @@ impl ColumnContact {
                 col.tiles.push(k);
             }
         }
-        let rel = Station::rel_log(&a, &b);
-        let mut verts = std::mem::take(&mut *self.start_spare[e].lock().expect("start"));
-        verts.resize_with(el.rings.len(), Vec::new);
-        let mut poses = Vec::with_capacity(el.rings.len());
-        for (ri, vs) in el.rings.clone().zip(verts.iter_mut()) {
-            let (p, rot) = self.rings[ri].pose_rel(&a, &b, rel);
-            poses.push(p);
-            vs.clear();
-            vs.extend(self.sections[ri].verts.iter().map(|v| p + rot.mul_vec(Vec3::new(0.0, v[0], v[1]))));
-        }
+        let Accepted { poses, verts } = col.accepted.take().expect("accepted geometry");
         let pose = |ri: usize| -> Vec3 {
             if el.rings.contains(&ri) {
                 return poses[ri - el.rings.start];
@@ -900,12 +897,18 @@ impl ColumnContact {
         // Where the element will stand next (its wet points' hull),
         // from this step's motion.
         let nv = self.sections[el.rings.start].len();
-        let mut vv = Vec::with_capacity(el.rings.len() * nv);
+        let mut vv = Buf::<Vec3>::take();
         for ((ri, vs), &p) in el.rings.clone().zip(&verts).zip(&poses) {
             let d = self.ring_last[ri].map_or(Vec3::ZERO, |q| p - q);
             vv.extend(vs.iter().map(|&q| q + d));
         }
-        let ahead = (vv.len() == el.rings.len() * nv).then(|| hull(wet_points(&vv, nv, &ctx.snow.terrain)));
+        let ahead = (vv.len() == el.rings.len() * nv).then(|| {
+            let mut wet = Buf::<[f64; 2]>::take();
+            wet_points_into(&vv, nv, &ctx.snow.terrain, &mut wet);
+            let mut shape = Vec::new();
+            hull_into(&mut wet, &mut shape);
+            shape
+        });
         (ev, col, poses, verts, outline, ahead)
     }
 
@@ -1647,6 +1650,16 @@ impl ColumnContact {
             pv.push(p);
             rvs.push(r);
         }
+        // Always use this call's exact pose, even when the pressure pass
+        // can reuse a prior Newton iterate to within roundoff.
+        if let Some(accepted) = collect.as_deref_mut().and_then(|col| col.accepted.as_mut()) {
+            accepted.poses.extend_from_slice(&pv);
+            accepted.verts.resize_with(nr, Vec::new);
+            for (vs, src) in accepted.verts.iter_mut().zip(vv.chunks_exact(nv)) {
+                vs.clear();
+                vs.extend_from_slice(src);
+            }
+        }
         // Over T a vertex is lifted when first read (`vert!`): the contact
         // reads a few of a ring's vertices, and these buffers are left as
         // their last user left them (`Buf::take_len`) where not lifted. In
@@ -2018,7 +2031,7 @@ impl ColumnContact {
                         if crush {
                             fk -= c_hat * (kc * gate * crush_w * (l * c2));
                         }
-                        if let Some(col) = collect.as_deref_mut() {
+                        if let Some(col) = collect.as_deref_mut().filter(|c| c.accepted.is_none()) {
                             if col.face.len() < nv {
                                 col.face.resize(nv, Vec3::ZERO);
                             }
@@ -2047,7 +2060,7 @@ impl ColumnContact {
                 if crush {
                     fk -= c_hat * (kc * gate * (la * k0 + lb * kx + lc * ky) * c2);
                 }
-                if let Some(col) = collect.as_deref_mut() {
+                if let Some(col) = collect.as_deref_mut().filter(|c| c.accepted.is_none()) {
                     if col.face.len() < nv {
                         col.face.resize(nv, Vec3::ZERO);
                     }
@@ -2069,13 +2082,15 @@ impl ColumnContact {
         // Per-ring wrenches for the commit's reports and the diagnostics;
         // a Newton term (cached pass, nothing collected) discards them.
         let rings_out = cache.is_none() || collect.is_some();
-        let (mut ring_force, mut ring_moment) = if rings_out { (Vec::with_capacity(nr), Vec::with_capacity(nr)) } else { (Vec::new(), Vec::new()) };
+        let mut ring_force = if rings_out { Vec::with_capacity(nr) } else { Vec::new() };
+        // Only uncached diagnostic evaluations read per-ring moments.
+        let mut ring_moment = if cache.is_none() { Vec::with_capacity(nr) } else { Vec::new() };
         for r in 0..nr {
             let (mut f, mut m) = (Vec3::<T>::zero(), Vec3::<T>::zero());
             if !have[r] {
                 if rings_out {
                     ring_force.push(Vec3::ZERO);
-                    ring_moment.push(Vec3::ZERO);
+                    if cache.is_none() { ring_moment.push(Vec3::ZERO); }
                 }
                 continue;
             }
@@ -2092,7 +2107,7 @@ impl ColumnContact {
             }
             if rings_out {
                 ring_force.push(f.val());
-                ring_moment.push(m.val());
+                if cache.is_none() { ring_moment.push(m.val()); }
             }
             force += f;
             if f.val() == Vec3::ZERO && m.val() == Vec3::ZERO {
@@ -2274,7 +2289,7 @@ impl ForceSystem for ColumnContact {
             });
         }
         self.begun = false;
-        let pack = ctx.snow.pack.clone();
+        let pack = &ctx.snow.pack;
         let evs: Vec<CommitOut> = self.commit_out.iter_mut().map(|m| m.get_mut().expect("commit").take().expect("commit task")).collect();
         let max_sinkage = evs.iter().fold(0.0f64, |m, (_, c, ..)| m.max(c.max_sinkage));
         let mut columns = 0;
