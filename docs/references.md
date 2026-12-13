@@ -132,3 +132,8 @@ The repository is **public**, so no paper is committed here. What each paper gav
 | Tada & Hirano 2002, Mössner et al. 2014 | read in session (marked R above); not among the saved files |
 
 To keep them with the project without publishing them, the options are a **private** companion repository (Claude can create one and attach it to a session when asked), or making this repository private.
+
+## GS playtest comparisons
+
+- [Sidecut radius and the mechanics of turning](https://bjsm.bmj.com/content/50/1/14) reports a 26° pitch, 27 m average gate distance and 8 m offset.
+- [The Effect of Different Global Navigation Satellite System Methods on Positioning Accuracy in Elite Alpine Skiing](https://www.mdpi.com/1424-8220/14/10/18433) reports a 16 m minimum turn radius and 17 m/s average speed.

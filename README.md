@@ -1,4 +1,4 @@
-> **Playable branch · First Descent** — [Windows, controls and build instructions](descent/README.md). One physical ski, rendered as two. Run `cargo run --release -p edge-descent`. The original research overview follows.
+> **Playable branch · Larkspur GS** — [Windows, controls and build instructions](descent/README.md). One physical ski, rendered as two. Run `cargo run --release -p edge-descent`. The original research overview follows.
 
 # Edge
 

@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>EDGE · First Descent</title>
+<title>EDGE · Giant Slalom</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#102938;font:15px system-ui,sans-serif;overflow:hidden;background:#b5daeb;user-select:none}canvas{position:fixed;inset:0;width:100%;height:100%}
 header,footer,#hud,#pause,#intro,#banner{position:fixed}header,footer{left:3.4vw;right:3.4vw;display:flex;align-items:center;gap:20px}header{top:4vh;color:white;text-shadow:0 1px 8px #1c527458}footer{bottom:4vh}b,button,.label,small{font-weight:750;letter-spacing:.14em;font-size:11px;text-transform:uppercase}
@@ -71,19 +71,19 @@ h2{font-size:36px;margin:6px 0;letter-spacing:-.04em}.keys{display:grid;grid-tem
 @media(max-height:410px){.touch #pause{padding:9px 14px}.touch #read{margin:5px 0}.touch .keys{margin:5px 0;gap:3px}.touch #title{display:none}}
 </style>
 <canvas id="view"></canvas><div id="veil"></div>
-<header><div class="logo"><i></i>EDGE</div><b class="route">01 &nbsp; / &nbsp; Larkspur</b><small class="push" id="device"></small><button id="viewKey">View</button><button id="pauseKey">Controls</button></header>
-<section id="intro"><b>17° &nbsp; / &nbsp; 600 m &nbsp; / &nbsp; Soft piste</b><h1>First<br>Descent</h1>
-<p>Link turns through the blue gates or find your own line down Larkspur.</p>
+<header><div class="logo"><i></i>EDGE</div><b class="route">02 &nbsp; / &nbsp; Larkspur GS</b><small class="push" id="device"></small><button id="viewKey">View</button><button id="pauseKey">Controls</button></header>
+<section id="intro"><b>26° &nbsp; / &nbsp; 600 m &nbsp; / &nbsp; 22 gates</b><h1>Giant<br>Slalom</h1>
+<p>Race the clock on GS skis. Pass between each pair of flags. Miss a gate and the run won’t count.</p>
 <button id="start" class="primary">Start run &nbsp; →</button></section>
 <footer><b>← → &nbsp; Edge</b><b>Q E &nbsp; Pivot</b><b>↑ ↓ &nbsp; Stance</b><b>C &nbsp; View</b><b>R &nbsp; Reset</b></footer>
-<div id="hud"><span id="speed">0</span> <b>km/h</b><div id="tele"><b id="edge"></b><b id="slip"></b><b id="rate"></b></div></div>
-<div id="banner"><b id="distance"></b><div id="bar"><div id="progress"></div></div><b id="score"></b></div>
+<div id="hud"><span id="speed">0</span> <b>km/h</b><div id="tele"><b id="edge"></b><b id="slip"></b><b id="radius"></b><b id="rate"></b></div></div>
+<div id="banner"><b id="clock">0.00 s</b><br><b id="distance"></b><div id="bar"><div id="progress"></div></div><b id="score"></b></div>
 <div id="pads">
  <div class="pad" id="edgePad"><b>Edge</b><em></em><span>‹<strong>›</strong></span><i></i></div>
  <div class="pad" id="pivotPad"><b>Pivot</b><em></em><em></em><span>‹<strong>›</strong></span><small style="top:10%">Stiff</small><small style="bottom:10%">Tuck</small><i></i></div>
 </div>
 <div id="toast" hidden></div>
-<div id="pause" hidden><small id="title">Larkspur</small><h2 id="heading">Paused</h2>
+<div id="pause" hidden><small id="title">Larkspur GS</small><h2 id="heading">Paused</h2>
 <div class="keys"><span>Edge left / right</span><span>← → or left stick</span>
 <span>Pivot left / right</span><span>Q E or L2 R2</span>
 <span>Stiffen / tuck</span><span>↑ ↓ or right stick</span>
@@ -260,9 +260,14 @@ for(let k=-2;k<15;k++){
  }
  forest.push([50*k+25,mesh()])
 }
-const gates=Array.from({length:12},(_,i)=>[40+46*i, (i%2?-1:1)*(6+3*sin(i*1.6))]);
+// X is distance down the pitch. The offset refers to the inside turning
+// poles. Each opening extends another 6.5 m out from its turning pole.
+const halfGate=3.25;
+const gates=[3.5,3.5,4,4,4.25,4.25,3.75,4,4.5,4.5,4,3.5,3.75,4.5,4.5,4,3.5,4,4.25,4.25,4,3.75]
+ .map((offset,i)=>[32+25.5*i+1.5*sin(i*1.18),(i%2?-1:1)*(offset+halfGate)]);
 for(let [x,y] of [...gates,[600,0]])for(let side of [-1,1]){
- let finish=x===600,py=y+side*(finish?14:5),col=finish?red:blue;
+ let finish=x===600,py=y+side*(finish?29:halfGate),col=finish?dark:y>0?blue:red;
+ if(!finish)box(x,y,.008,.065,halfGate,.004,col);
  box(x,py,0,.048,.05,2.25,col);box(x,py,1.04,.055,.055,.23,white);
  box(x,py+side*.57,1.47,.032,.58,.75,col);
  box(x,py+side*1.04,1.47,.04,.044,.75,white);
@@ -312,7 +317,7 @@ function skis(f){
    }
    prev=row
   }
-  quad(pt(-.7,side*.14-.06,.012),pt(.97,side*.14-.06,.012),pt(.97,side*.14+.092,.012),pt(-.7,side*.14+.092,.012),shadow);
+  quad(pt(-.82,side*.14-.06,.012),pt(1.09,side*.14-.06,.012),pt(1.09,side*.14+.092,.012),pt(-.82,side*.14+.092,.012),shadow);
   for(let s of [-.14,.13]){
    let c=[pt(s-.048,side*.14-.05,.06),pt(s+.048,side*.14-.05,.06),pt(s+.048,side*.14+.05,.06),pt(s-.048,side*.14+.05,.06)];
    let d=c.map(([x,y])=>[x,y,.138]);
@@ -358,7 +363,7 @@ function sound(){
 function note(s){clearTimeout(flash);$('toast').textContent=s;$('toast').hidden=false;flash=setTimeout(()=>$('toast').hidden=true,1350)}
 const touch=navigator.maxTouchPoints>0||matchMedia('(any-pointer: coarse)').matches;
 document.documentElement.classList.toggle('touch',touch);
-if(touch)$('intro').querySelector('p').textContent='Slide your left thumb to carve. Use the right pad to pivot or change stance.';
+if(touch)$('intro').querySelector('p').textContent='Carve with your left thumb. Pivot with your right. Pass between all 22 pairs of flags.';
 $('viewKey').onclick=camera;
 // Each thumb owns one pad until release, even when dragged across the screen.
 function thumb(el,vertical){
@@ -402,7 +407,7 @@ function change(next,reason){
  $('resume').textContent=state==='done'?'New run':state==='help'?'Start run':'Resume';
  $('reset').hidden=state!=='pause';
  $('read').textContent=frame&&state!=='help'?
-   score+' / 12 gates  ·  '+frame[0].toFixed(1)+' s  ·  '+Math.round(peak*3.6)+' km/h peak · '+Math.round(frame[7])+' N · '+pace.toFixed(2)+'× real time':
+   score+' / '+gates.length+' gates  ·  '+frame[0].toFixed(1)+' s  ·  '+Math.round(peak*3.6)+' km/h peak · '+Math.round(frame[7])+' N · '+pace.toFixed(2)+'× real time':
    touch?'Lift either thumb to center its control. Try landscape for a wider view.':'Edge gently to carve. Hold Q + ← or E + → for a braking skid. Press any pad button to connect.';
  keys.clear();debt=0;mark=performance.now();simMark=frame?.[0]||0;
  if(next!=='playing'&&gain)gain.gain.setTargetAtTime(0,audio.currentTime,.04)
@@ -419,8 +424,20 @@ function play(){
  change('playing');audio?.resume().catch(()=>{})
 }
 function restart(){
- score=gate=peak=heading=pace=0;trailIndex=trailCount=0;lastTrail=null;
+ arc=[];radius=0;score=gate=peak=heading=pace=0;trailIndex=trailCount=0;lastTrail=null;
  change('playing');ready=false;resetting=true;queue()
+}
+// Course change over a rolling 200 ms window, independent of ski yaw.
+let arc=[],radius=0;
+function measure(f){
+ const last=arc.at(-1);
+ const delta=last?(f[9]-last.heading+540)%360-180:0;
+ const turn=(last?.turn||0)+delta;
+ const distance=(last?.distance||0)+(last?(last.speed+f[8])*.5*(f[0]-last.t):0);
+ arc.push({t:f[0],heading:f[9],speed:f[8],turn,distance});
+ while(arc.length>2&&arc[1].t<f[0]-.2)arc.shift();
+ const angle=Math.abs(turn-arc[0].turn)*rad;
+ radius=f[0]-arc[0].t>.16&&angle>.001&&f[8]>2?(distance-arc[0].distance)/angle:0
 }
 let assist=true;
 $('assist').onclick=()=>{
@@ -429,18 +446,19 @@ $('assist').onclick=()=>{
  $('assist').querySelector('span').textContent=assist?'Auto · 0–5°':'Manual';
 };
 // Smaller batches across flat keep controls fresh while contact changes rapidly.
-// Steps are always 1/750 s. Do not reset integrator history at edge changes.
+// Budget in 1/750 s units. At high edge the solver takes two half steps.
 function batchSize(edge,rate,cmd){
- const crossing=Math.abs(edge)<11 && (Math.abs(rate)>30 || Math.abs(cmd*40-edge)>6);
+ const crossing=Math.abs(edge)<11 && (Math.abs(rate)>30 || Math.abs(cmd*62-edge)>6);
  return crossing?2:6
 }
+let requested=0;
 function queue(){
  if(busy)return;
  if(resetting){
     resetting=false;busy=true;worker.postMessage([0,0,0,0,+assist]);return
  }
  if(state!=='playing'||!ready||debt<1)return;
- const n=Math.min(batchSize(frame[3],frame[4],nowInput[0]),Math.floor(debt));debt-=n;
+ const n=Math.min(batchSize(frame[3],frame[4],nowInput[0]),Math.floor(debt));debt-=n;requested=n;
  busy=true;worker.postMessage([n,...nowInput,+assist])
 }
 function receive({data:f}){
@@ -448,19 +466,20 @@ function receive({data:f}){
  if(resetting)return queue();
  if(typeof f==='string'){ready=true;change('done','Run interrupted');$('read').textContent=f+' · Restart to retry';return}
  const prev=frame;frame=f;
+ if(ready&&state==='playing')debt=Math.min(18,debt+Math.max(0,requested-750*(f[0]-prev[0])));
  previous=ready?prev:null;arrived=performance.now();
  if(!ready){
   ready=true;debt=0;simMark=f[0];mark=performance.now();$('start').textContent='Start run   →';
   return
  }
  if(state!=='playing')return;
- imprint(f);peak=Math.max(peak,f[8]);
+ measure(f);imprint(f);peak=Math.max(peak,f[8]);
  if(gate<gates.length&&f[11]>=gates[gate][0]){
    let [x,y]=gates[gate++];
    let lat=prev[12]+(f[12]-prev[12])*clamp((x-prev[11])/Math.max(1e-6,f[11]-prev[11]),0,1);
-   if(Math.abs(lat-y)<=5){score++;note('Gate '+gate+'   +1')}else note('Gate '+gate+'   missed')
+   if(Math.abs(lat-y)<=halfGate){score++;note('Gate '+gate+'   +1')}else note('Missed '+gate+' · training run')
  }
- if(f[11]>=600)change('done','Finish');
+ if(f[11]>=600)change('done',score===gates.length?'Clean finish':'Finish · '+(gates.length-score)+' missed');
  else if(Math.abs(f[12])>29||f[11]<-8)change('done','Off piste');
  else if(f[27])change('done','Edge caught');
  else if(f[8]<.68)change('done','Stopped');
@@ -535,9 +554,12 @@ function loop(ms){
      $('edge').textContent='Edge '+Math.round(frame[3])+'°';
      $('slip').textContent='Slip '+Math.round(frame[10])+'°';
      $('rate').textContent=pace&&pace<.9?pace.toFixed(2)+'× speed':'';
-     $('distance').textContent=Math.max(0,Math.round(frame[11]))+' / 600 m';
+     $('radius').textContent=radius&&radius<100?'R '+Math.round(radius)+' m':'R —';
+     $('clock').textContent=frame[0].toFixed(2)+' s';
+     const next=gates[gate];
+     $('distance').textContent=next?(next[1]>frame[12]?'← ':'→ ')+Math.ceil(next[0]-frame[11])+' m  ·  G'+(gate+1):'Finish '+Math.max(0,Math.round(600-frame[11]))+' m';
      $('progress').style.width=clamp(frame[11]/6,0,100)+'%';
-     $('score').textContent=score+' / 12 gates';
+     $('score').textContent=score+' / '+gates.length+' gates';
      if(audio){
        const skid=Math.abs(sin(frame[10]*rad));
        filter.frequency.setTargetAtTime(330+frame[8]*35+skid*2800,audio.currentTime,.06);

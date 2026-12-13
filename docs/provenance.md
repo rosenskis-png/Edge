@@ -98,3 +98,7 @@ Received and used: Tada 2014 (J. Ski Sci. 11(1):81–86, compacted-snow cutting 
 Controller adapted from codex/single-ski-lab 198b0b2. The roll couple is external. The internal yaw actuator uses trigger effort plus feedback on slip and estimated slip rate. The rate combines plate rotation with filtered acceleration of the translating mass. No bound on rotor travel. These are gameplay choices. AirDrag is the quadratic force system in bench/src/sledge.rs, applied to the suspended mass. The game reuses column contact unchanged and rotates gravity over flat snow. See descent/README.md for limitations.
 
 The 17° pitch and optional 0–5° edge bias follow first mobile playtest feedback. This approximates a skier keeping the leading edge clear during a slide. It only changes the requested roll moment through the existing target and slew limit. No new drag or surface roughness is imposed.
+
+## Larkspur GS
+
+The GS field experiment in docs/references.md inspired the pitch and average turning pole geometry. The spacing variations, gate widths, high-edge controller range and integration thresholds are game design choices. The GNSS study tracked helmets, while the game uses the simulated carriage trajectory. Their radii serve only as a scale comparison.

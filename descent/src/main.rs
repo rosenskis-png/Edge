@@ -52,7 +52,7 @@ fn main() -> io::Result<()> {
     let listener=TcpListener::bind("127.0.0.1:0")?;
     let addr=listener.local_addr()?.to_string();
     let url=format!("http://{addr}/");
-    println!("EDGE   /   First Descent\nOpen {url}\nKeep this window open to ski. Ctrl+C quits.");
+    println!("EDGE   /   Giant Slalom\nOpen {url}\nKeep this window open to ski. Ctrl+C quits.");
     #[cfg(windows)]
     let _=std::process::Command::new("cmd").args(["/c","start","",&url]).spawn();
     let game=Arc::new(Mutex::new(None));

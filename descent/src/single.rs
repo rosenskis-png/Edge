@@ -27,6 +27,7 @@ pub enum Yaw {
 
 #[derive(Clone, Copy)]
 pub struct Config {
+    pub race_ski: bool,
     pub mode: Mode,
     pub yaw: Yaw,
     pub rigid: bool,
@@ -45,6 +46,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            race_ski: false,
             mode: Mode::Direct,
             yaw: Yaw::Servo,
             rigid: false,
@@ -173,7 +175,7 @@ struct Unit {
     mass: f64,
     last: Vec3,
     accel: Vec3,
-    sat: usize,
+    sat: f64,
     target: f64,
 }
 pub struct Single {
@@ -191,7 +193,7 @@ fn build(w: &mut World, c: Config, p: Vec3, side: f64) -> Unit {
     let x = (f - n * f.dot(n)).normalized();
     let y = n.cross(x);
     let r = Mat3::from_cols(x, y, n).mul(&Mat3::exp_rot(Vec3::new(-c.initial, 0., 0.)));
-    let profile = SkiProfile::new(mossner_ski("ca"));
+    let profile = SkiProfile::new(mossner_ski(if c.race_ski {"gs"} else {"ca"}));
     let sm = profile.s_mount();
     let origin = p + y * side - x * sm;
     let ski = SkiModel::build(
@@ -288,7 +290,7 @@ fn build(w: &mut World, c: Config, p: Vec3, side: f64) -> Unit {
         ski,
         last: Vec3::ZERO,
         accel: Vec3::ZERO,
-        sat: 0,
+        sat: 0.,
         target: c.initial,
     }
 }
@@ -341,7 +343,7 @@ impl Single {
         for u in &mut sim.units {
             u.last = v;
             u.accel = Vec3::ZERO;
-            u.sat = 0;
+            u.sat = 0.;
         }
         sim.t = 0.;
         Ok(sim)
@@ -385,6 +387,13 @@ impl Single {
     fn advance(&mut self, stick: f64, trigger: f64, settle: bool) -> Result<Vec<Row>, String> {
         let w = &mut self.world;
         let c = self.cfg;
+        // Discrete step changes avoid resetting the BDF history every frame.
+        let high = c.yaw == Yaw::Player && self.units.iter().any(|u| {
+            let angle = u.target.abs().to_degrees();
+            angle >= 43. || (w.h() < H && angle > 37.)
+        });
+        let h = if high { 1./1500. } else { H };
+        if w.h() != h { w.set_h(h); }
         for (k, u) in self.units.iter_mut().enumerate() {
             let id = w.system::<Mount>(u.mount).a;
             let a = w.bodies[id].state();
@@ -394,12 +403,12 @@ impl Single {
             let velocity_now = velocity(w, w.system::<Mount>(u.mount));
             let m = w.system_mut::<Mount>(u.mount);
             m.contact = (load / (u.mass * g)).clamp(0., 1.);
-            m.stance += (c.stance - m.stance).clamp(-3. * H, 3. * H);
+            m.stance += (c.stance - m.stance).clamp(-3. * h, 3. * h);
             m.weight = MASS * g;
             m.n = n;
-            let wanted = stick.clamp(-1., 1.) * 45_f64.to_radians();
+            let wanted = stick.clamp(-1., 1.) * 62_f64.to_radians();
             if !settle {
-                u.target += (wanted - u.target).clamp(-3. * H, 3. * H);
+                u.target += (wanted - u.target).clamp(-3. * h, 3. * h);
             }
             m.target = u.target;
             // Equal and opposite changes in goal pressure, left ski inside on positive edge.
@@ -436,7 +445,7 @@ impl Single {
             m.damping = if matches!(c.yaw,Yaw::Free|Yaw::Player) { 0. } else { 10. };
         }
         w.step_retry(RETRY_DEPTH).map_err(|e| format!("at {} {e:?}", self.t))?;
-        self.t += H;
+        self.t += h;
         let mut rows = Vec::new();
         for (k, u) in self.units.iter_mut().enumerate() {
             let m = w.system::<Mount>(u.mount);
@@ -447,7 +456,7 @@ impl Single {
             let vt = v - n * v.dot(n);
             let x = if vt.norm() > 0.5 { vt.normalized() } else { a.r.col(0) };
             let lat = n.cross(x);
-            u.accel += ((v - u.last) * (1. / H) - u.accel) * (H / (0.15 + H));
+            u.accel += ((v - u.last) * (1. / h) - u.accel) * (h / (0.15 + h));
             u.last = v;
             let f = u.accel - w.gravity;
             let bal = det::atan2(f.dot(lat), f.dot(n).max(0.1)).to_degrees();
@@ -455,7 +464,7 @@ impl Single {
             let alpha = (e - bal) * if e < -0.5 || (e.abs() <= 0.5 && bal < 0.) { -1. } else { 1. };
             let (raw, cap) = m.roll(&a);
             let sat = cap > 0. && raw.abs() >= cap;
-            u.sat = if sat { u.sat + 1 } else { 0 };
+            u.sat = if sat { u.sat + h } else { 0. };
             let mut force = Vec3::ZERO;
             let mut torque = Vec3::ZERO;
             // Sum the wrenches on the ski nodes, transported to the midpoint of the binding.
@@ -472,7 +481,7 @@ impl Single {
             let (rear, front) = reports.split_at(reports.len() / 2);
             let tip: f64 = front.iter().map(|r| r.load).sum();
             let tail: f64 = rear.iter().map(|r| r.load).sum();
-            let twist = m.twist + H * (b.w - a.w).dot(n);
+            let twist = m.twist + h * (b.w - a.w).dot(n);
             rows.push([
                 self.t,
                 k as f64,
@@ -500,7 +509,7 @@ impl Single {
                 alpha,
                 (!(-10.0..=40.).contains(&alpha)) as u8 as f64,
                 (bal.abs() > 65.) as u8 as f64,
-                (u.sat as f64 * H >= 0.3) as u8 as f64,
+                (u.sat >= 0.3) as u8 as f64,
                 (e.abs() > 70.) as u8 as f64,
                 sat as u8 as f64,
                 tip,

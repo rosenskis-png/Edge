@@ -144,3 +144,7 @@ See [First Descent](../descent/README.md) for the playable slice on ab4189f. The
 ### First Descent · 17° update
 
 The 10° results above describe the original slice. At 17° on the same snow, the line regression reversed course from +26.2° to −20.3°, then braked from 17.41 m/s at 6.27 s to 3.27 at 9.27 s. A straight run passed 600 m in 25.95 s. Alternating pivot input sin(i·0.05236) with zero manual edge, 12 steps per sample for i=1..374 after a one-step launch, ended at 16.90 m/s in Auto and 18.96 in Manual, against 18.79 straight. The physics step stays fixed. Render requests span at most six steps and two near fast edge transitions. A repeated alternating ±0.76 edge script (62 samples per side) gave identical frames at every common sample. Near flat (|edge| < 10°), the local WASM compute time per reply in this test fell from 54 to 8 ms at p95 and 127 to 83 ms worst. The smaller packets improve response, but individual solver stalls remain. No device FPS claim.
+
+## Larkspur GS · playable branch
+
+Use descent/README.md for the new course and controls. The line example checks a high-edge reversal and a braking skid. The opening two gates can be linked with early edge changes. A clean 22-gate run and high-edge frame pacing on physical phones remain playtest questions. The snow model is unchanged.

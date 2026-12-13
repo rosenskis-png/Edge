@@ -9,7 +9,7 @@ pub struct Run {
 impl Run {
     pub fn start() -> Result<Self,String> {
         let sim = Single::new(Config {
-            slope: 17_f64.to_radians(), speed: 8., yaw: Yaw::Player, spring: 45.,
+            race_ski:true, slope: 26_f64.to_radians(), speed: 8., yaw: Yaw::Player, spring: 45.,
             ..Config::default()
         })?;
         Ok(Self {sim, assist:true, frame: [0.; SIZE]})
@@ -17,9 +17,9 @@ impl Run {
     pub fn tick(&mut self, steps: usize, edge: f64, rotary: f64, stance: f64) -> Result<(),String> {
         self.sim.cfg.stance = stance.clamp(-1.,1.);
         for _ in 0..steps {
-            let manual = edge.clamp(-1.,1.)*0.89;
+            let manual = edge.clamp(-1.,1.);
             let extra = if self.assist {
-                slip_edge(self.frame[10],self.frame[8],manual*45.)/45.
+                slip_edge(self.frame[10],self.frame[8],manual*62.)/62.
             } else {0.};
             let row = self.sim.step(manual+extra, rotary.clamp(-1.,1.))?[0];
             if !row.iter().all(|x|x.is_finite()) {return Err("Non-finite pose".into())}

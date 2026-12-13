@@ -1,6 +1,14 @@
-# EDGE · First Descent
+# EDGE · Larkspur GS
 
-Larkspur is a 600 m downhill playground on a 17° planar pitch. Link turns through twelve optional gates or free ski. The finish reports time, gates and peak speed. This prototype simulates one flexible ski and renders two copies. No physical skier or independent wedge.
+Race 600 m down a 26° planar pitch through 22 alternating gates. Misses let you continue as a training run. Aim for a clean time. The finish reports time, gates and peak speed. This prototype simulates one flexible ski and renders two copies. No physical skier or independent wedge.
+
+## Race line
+
+The 6.5 m openings extend outward from the turning poles. Adjacent turning poles average about 27 m apart with about 8 m of lateral offset. The arrow points toward the next opening and the distance counts down along the slope. A scripted opening with full left from 7 m, full right from 18 m and full left again from 43 m clears the first two gates. Use a braking skid before you run out of room.
+
+The GS profile has a 33 m sidecut. Full input requests 62°. The R display estimates path radius over roughly 0.2 seconds from distance travelled divided by the change in travel direction in radians. Pivoting the ski alone will not tighten the reading. The display suppresses nearly straight sections.
+
+In a straight launch followed by full edge after 2.6 s, the browser simulation reached about 61.5° at 18 m/s. The path tightened to about 17 m over 0.2 s and opened to 25–28 m. This is one scripted turn. Speed, slope and the timing of pressure all matter.
 
 ## Sideslip edge
 
@@ -14,8 +22,8 @@ Open the standalone HTML on a phone, preferably in landscape. Slide the left pad
 
 1. Extract the Windows zip. Run edge-descent.exe and leave its console open. The executable is unsigned. It serves the game only on the computer's loopback address and opens your default browser. If needed, copy the printed URL into Edge or Chrome. Use one tab per host.
 2. Connect a DualSense over USB and press a button while the tab has focus, or use the keyboard. Look for Gamepad in the top right. Only standard browser mappings are read. Click Start run for audio.
-3. Begin with small inputs. Release the edge before changing sides. To brake, pivot first with L2 or Q, then progressively edge left while holding the pivot. Mirror with R2 or E and right. The red poles bound the run.
-4. Close the console to quit. The separate First-Descent.html build works offline without a server and runs physics in a browser worker. Use only one build at a time.
+3. Start left toward blue, then switch to the right edge before reaching the blue gate. To brake, pivot first with L2 or Q, then progressively edge left while holding the pivot. Mirror with R2 or E and right. The red poles bound the run.
+4. Close the console to quit. The separate HTML build works offline without a server and runs physics in a browser worker. Use only one build at a time.
 
 |Action|DualSense|Keyboard|
 |---|---|---|
@@ -42,7 +50,7 @@ cargo build --locked --release --target wasm32-unknown-unknown --lib -p edge-des
 python descent/pack.py
 ```
 
-The last command writes target/First-Descent.html. Use EDGE_THREADS=1 for native timings. The Windows host defaults to one physics thread. On Linux open the printed URL. The line example asserts turn direction, slip on release, opposite edge engagement, pivot and braking. The benchmark uses fixed script inputs, independent of gate placement.
+The last command writes target/First-Descent.html. Use EDGE_THREADS=1 for native timings. The Windows host defaults to one physics thread. On Linux open the printed URL. The line example asserts turn direction, low slip during carving, opposite edge engagement, pivot and braking. The benchmark uses fixed script inputs, independent of gate placement.
 
 ## Mechanics and limitations
 
