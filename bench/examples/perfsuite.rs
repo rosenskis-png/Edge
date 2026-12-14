@@ -736,7 +736,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     // One scenario per file. Buffer telemetry outside timed solves.
     let impact = std::env::var("IMPACT_CSV").ok();
     let mut flight = if std::env::var_os("FLIGHT").is_some() {
-        Some(flight::Flight::new(impact.as_ref().expect("FLIGHT needs IMPACT_CSV"), skis(&c).len()))
+        Some(flight::Flight::new(impact.as_ref().expect("FLIGHT needs IMPACT_CSV"), skis(&c).len(), h))
     } else { None };
     let mut samples = Vec::new();
     let mut counts = Vec::new();
