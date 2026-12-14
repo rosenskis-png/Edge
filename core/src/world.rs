@@ -444,8 +444,9 @@ impl World {
             m.iter().fold(0.0f64, |a, &b| a.max(b))
         };
         let dot = |a: &[Vec6], b: &[Vec6]| a.iter().zip(b).map(|(x, y)| (0..6).map(|k| x[k] * y[k]).sum::<f64>()).sum::<f64>();
-        let (mut raw, mut lm) = (mat.clone(), mat.clone());
-        let mut d_lm = vec![[0.0; 6]; nv];
+        // A failed direction needs the unfactored blocks, never the
+        // previous diagonal factors. Keep the snapshot across chord steps.
+        let mut raw = crate::scratch::Buf::<Mat6>::take();
         let mut stats = StepStats { bdf2, ..Default::default() };
         let settings = self.newton;
         let x_scale = topo.body_of_var.iter().map(|&b| self.bodies[b].x).fold(1.0f64, |m, x| m.max(x.x.abs()).max(x.y.abs()).max(x.z.abs()));
@@ -474,7 +475,8 @@ impl World {
                     break;
                 }
                 let tq = crate::stats::mark();
-                raw.clone_from(&mat);
+                raw.clear();
+                raw.extend_from_slice(&mat.blocks);
                 let factored = mat.factor(&topo.pattern);
                 phase(stats::FACTOR, tq);
                 factored.map_err(|Singular { var }| {
@@ -517,10 +519,14 @@ impl World {
             // instead lets the two merits undo each other's steps (measured:
             // A → B on Φ, B → A on ‖G‖, forever; 2026-12-07).
             if dot(&d, &g) >= 0.0 {
+                // Only allocate a second factorization if regularizing.
+                let mut lm = BlockMatrix::new(&topo.pattern);
+                let mut d_lm = vec![[0.0; 6]; nv];
                 let mut lam = 1e-4;
                 for _ in 0..8 {
                     lam *= 10.0;
-                    lm.clone_from(&raw);
+                    // factor() overwrites every diagonal before solve().
+                    lm.blocks.copy_from_slice(&raw);
                     let mut big = 0.0f64;
                     for v in 0..nv {
                         let b = lm.get(&topo.pattern, v, v);
@@ -665,16 +671,17 @@ impl World {
         Ok(stats)
     }
 
-    fn states_from_u(&self, topo: &Topology, pred: &[Pred], u: &[Vec6], gh: f64) -> Vec<BodyState<f64>> {
-        // Bodies that are variables are set below; only the others' states
-        // are read from them.
-        let mut out: Vec<BodyState<f64>> = self.bodies.iter().zip(&topo.var_of_body).map(|(b, v)| if v.is_some() { BodyState { x: b.x, r: Mat3::identity(), v: b.v, w: b.w } } else { b.state() }).collect();
-        for (k, &bi) in topo.body_of_var.iter().enumerate() {
+    fn states_from_u(&self, topo: &Topology, pred: &[Pred], u: &[Vec6], gh: f64) -> crate::scratch::Buf<BodyState<f64>> {
+        // Write each state once, in body order. Fixed bodies retain their
+        // actual pose. Variable bodies use the same predictor as before.
+        let mut out = crate::scratch::Buf::take();
+        out.extend(self.bodies.iter().zip(&topo.var_of_body).map(|(b, &slot)| {
+            let Some(k) = slot else { return b.state() };
             let p = &pred[k];
             let v = Vec3::new(u[k][0], u[k][1], u[k][2]);
             let w = Vec3::new(u[k][3], u[k][4], u[k][5]);
-            out[bi] = BodyState { x: p.xh + v * gh, r: Mat3::exp_rot(p.xi_h + w * gh).mul(&p.rn), v, w };
-        }
+            BodyState { x: p.xh + v * gh, r: Mat3::exp_rot(p.xi_h + w * gh).mul(&p.rn), v, w }
+        }));
         out
     }
 
@@ -992,8 +999,10 @@ fn seed<const N: usize>(s: &BodyState<f64>, slot: Option<usize>, ax: f64, av: f6
 /// Adds `scale`·W to `g` and `scale`·∂W/∂u to the matrix for every term.
 #[allow(clippy::too_many_arguments)]
 /// Every (system, term) pair, in assembly order.
-fn term_list(systems: &[Box<dyn ForceSystem>]) -> Vec<(usize, usize)> {
-    systems.iter().enumerate().flat_map(|(si, s)| (0..s.term_count()).map(move |i| (si, i))).collect()
+fn term_list(systems: &[Box<dyn ForceSystem>]) -> crate::scratch::Buf<(usize, usize)> {
+    let mut terms = crate::scratch::Buf::take();
+    terms.extend(systems.iter().enumerate().flat_map(|(si, s)| (0..s.term_count()).map(move |i| (si, i))));
+    terms
 }
 
 /// Worker threads for term evaluation: EDGE_THREADS, else the machine's
