@@ -126,3 +126,24 @@ fn jointed_pair_momentum() {
     assert!(dl1 < 1e-3 && dl1 / dl2 > 3.0, "angular momentum drift {dl1} → {dl2} must converge at second order");
     assert!(emax1 <= e0 * (1.0 + 1e-6) && emax2 <= e0 * (1.0 + 1e-6), "energy grew");
 }
+
+#[test]
+fn logging_a_strayed_step_preserves_the_split_and_state() {
+    let run = |logging: bool| {
+        let mut w = World::new(0.01);
+        w.add_body(Body::new("free fall", 1.0, Mat3::identity(), Vec3::ZERO, Quat::IDENTITY));
+        // Gravity moves this body 0.981 mm in one implicit Euler step.
+        // Two half steps stay inside the threshold on the first half.
+        w.max_stray = Some(0.0005);
+        w.retry_log = logging.then(Vec::new);
+        let (_, count) = w.step_retry(1).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(w.t, 0.01);
+        if let Some(log) = w.retry_log {
+            assert_eq!(log.len(), 1);
+            assert!(log[0].contains("Strayed"));
+        }
+        (w.bodies[0].x.z.to_bits(), w.bodies[0].v.z.to_bits())
+    };
+    assert_eq!(run(false), run(true));
+}

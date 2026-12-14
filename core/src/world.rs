@@ -359,7 +359,11 @@ impl World {
                     // again and leaves the state alone) with diagnostics on.
                     self.newton_trace = Some(Vec::new());
                     self.jump_report = Some(Vec::new());
+                    // A Strayed step only rejects while splitting is enabled.
+                    // Replaying without that guard would commit it and panic.
+                    self.split_left = true;
                     let again = self.step_inner(topo, h);
+                    self.split_left = false;
                     let rows = self.newton_trace.take().unwrap_or_default();
                     let jumps = self.jump_report.take().unwrap_or_default();
                     assert!(again.is_err(), "a repeated step must fail as before");
