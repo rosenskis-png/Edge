@@ -2094,7 +2094,11 @@ impl ColumnContact {
         let mut out = [Wrench::<T>::zero(), Wrench::<T>::zero()];
         // Per-ring wrenches for the commit's reports and the diagnostics;
         // a Newton term (cached pass, nothing collected) discards them.
-        let rings_out = cache.is_none() || collect.is_some();
+        // Only term() reads the two nodal wrenches. The commit needs
+        // ring forces, total force, load, trial bristle and friction, but
+        // projecting forces back through the pose Jacobian serves no caller.
+        let nodes_out = cache.is_some() && collect.is_none();
+        let rings_out = !nodes_out;
         let mut ring_force = if rings_out { Vec::with_capacity(nr) } else { Vec::new() };
         // Only uncached diagnostic evaluations read per-ring moments.
         let mut ring_moment = if cache.is_none() { Vec::with_capacity(nr) } else { Vec::new() };
@@ -2116,14 +2120,16 @@ impl ColumnContact {
                     continue;
                 }
                 f += fk;
-                m += (verts[vi(r, k)] - ps[r]).cross(fk);
+                if nodes_out || cache.is_none() {
+                    m += (verts[vi(r, k)] - ps[r]).cross(fk);
+                }
             }
             if rings_out {
                 ring_force.push(f.val());
                 if cache.is_none() { ring_moment.push(m.val()); }
             }
             force += f;
-            if f.val() == Vec3::ZERO && m.val() == Vec3::ZERO {
+            if !nodes_out || (f.val() == Vec3::ZERO && m.val() == Vec3::ZERO) {
                 continue;
             }
             let w = [f.x, f.y, f.z, m.x, m.y, m.z];
@@ -2168,11 +2174,13 @@ impl ColumnContact {
             let zn = z_trial.norm();
             let z = if zn.val() > lim { z_trial * (T::cst(lim) / zn) } else { z_trial };
             friction = z * (-load / pack.z_ref);
-            let (fa, fb) = (friction * (T::cst(1.0) - w), friction * w);
-            out[0].f += fa;
-            out[0].t += (centroid - a.x).cross(fa);
-            out[1].f += fb;
-            out[1].t += (centroid - b.x).cross(fb);
+            if nodes_out {
+                let (fa, fb) = (friction * (T::cst(1.0) - w), friction * w);
+                out[0].f += fa;
+                out[0].t += (centroid - a.x).cross(fa);
+                out[1].f += fb;
+                out[1].t += (centroid - b.x).cross(fb);
+            }
         }
         if let Some(col) = collect {
             // Every column swept this step keeps its swept depth (filtered
