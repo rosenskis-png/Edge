@@ -726,6 +726,10 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     let kw = ((0.1 / h).round() as usize).max(1);
     let (mut win, mut win_sum) = (std::collections::VecDeque::with_capacity(kw + 1), 0.0);
     let mut free_head = c.world.bodies[c.carriage].rot().col(0);
+    // One scenario per file. Buffer telemetry outside timed solves.
+    let impact = std::env::var("IMPACT_CSV").ok();
+    let mut samples = Vec::new();
+    if impact.is_some() { samples.reserve(n); }
     for i in 1..=n {
         let trace = env("TRACE").is_some_and(|k| (i as f64 - k).abs() < 3.0);
         if trace {
@@ -793,6 +797,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
                 }
             }
         }
+        let before = impact.as_ref().map(|_| edge_core::stats::snapshot());
         let t0 = Instant::now();
         let res = c.world.step_retry(RETRY_DEPTH);
         if let (true, Some(t)) = (trace, c.world.newton_trace.take()) {
@@ -815,6 +820,27 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         }
         match res {
             Ok((st, solves)) => {
+                if let Some(old) = before {
+                    let now = edge_core::stats::snapshot();
+                    let phases = [1,2,4,5,6,9].map(|j| now.phase_ns[j] - old.phase_ns[j]);
+                    let mut hash = 0u64;
+                    let mut add = |v: f64| {
+                        assert!(v.is_finite());
+                        hash = hash.wrapping_mul(0x100000001b3) ^ v.to_bits();
+                    };
+                    for b in &c.world.bodies {
+                        for v in [b.x,b.v,b.w] { for x in v.to_array() { add(x); } }
+                        for x in [b.q.w,b.q.x,b.q.y,b.q.z] { add(x); }
+                    }
+                    for (_, id) in skis(&c) {
+                        for r in c.world.system::<ColumnContact>(id).reports() {
+                            add(r.load);
+                            for x in r.force.to_array() { add(x); }
+                        }
+                    }
+                    add(st.residual);
+                    samples.push((i, dt, snow_load(&c)/w0, st.guess_dev, st.iterations, st.line_evals, solves, hash, phases));
+                }
                 out.iters += st.iterations as f64;
                 if pred_log {
                     devs.push(st.guess_dev);
@@ -916,6 +942,14 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             last_head = hd;
             last_pos = x;
         }
+    }
+    if let Some(path) = impact {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+        writeln!(file,"step,h,seconds,load_weight,guess_m,iterations,line_evals,solves,hash,begin_ns,jac_ns,line_ns,commit_ns,imprint_ns,settle_ns").unwrap();
+        for (i,dt,load,dev,it,ls,num,hash,[a,b,c,d,e,f]) in samples {
+            writeln!(file,"{i},{h},{dt},{load},{dev},{it},{ls},{num},{hash:016x},{a},{b},{c},{d},{e},{f}").unwrap();
+        }
+        file.flush().unwrap();
     }
     out.sim = out.steps as f64 * h;
     if std::env::var("POOLSTAT").is_ok() {
@@ -1089,6 +1123,7 @@ fn main() {
         }
         return;
     }
+    if std::env::var_os("IMPACT_CSV").is_some() { assert_eq!(list.len(), 1); }
     let t_run = env("T").unwrap_or(1.0);
     let threads = std::env::var("EDGE_THREADS").unwrap_or("auto".into());
     println!("perfsuite: {} scenarios, {t_run} s each after a 0.3 s settle, threads {threads}", list.len());
