@@ -838,7 +838,8 @@ impl ColumnContact {
     /// its buffer.
     fn begin_task(&self, e: usize, ctx: &EvalCtx, guess: &[BodyState<f64>]) {
         let (a, b) = self.elem_states(e, guess);
-        self.scan_into(e, ctx.snow, &a, &b, &mut self.sweep_buf[e].lock().expect("sweep"));
+        let mut cache = self.passes[e].lock().expect("pass cache");
+        self.scan_into(e, ctx.snow, &a, &b, &mut self.sweep_buf[e].lock().expect("sweep"), &mut cache);
     }
 
     /// Commit stage, element `e`: its evaluation (each element
@@ -970,16 +971,51 @@ impl ColumnContact {
         col.face
     }
 
+    fn geometry_key(a: &BodyState<f64>, b: &BodyState<f64>) -> [f64; 24] {
+        let mut k = [0.0; 24];
+        for (s, o) in [(a, 0), (b, 12)] {
+            k[o..o + 3].copy_from_slice(&[s.x.x, s.x.y, s.x.z]);
+            for i in 0..3 {
+                k[o + 3 + 3 * i..o + 6 + 3 * i].copy_from_slice(&s.r.m[i]);
+            }
+        }
+        k
+    }
+
+    // The sweep's prediction is normally the first Newton pose. Keep its
+    // geometry, never its pressure or derivatives, across begin_step.
+    // The mesh is immutable and pose_rel uses only x and r.
+    fn prepare_geometry(&self, e: usize, a: &BodyState<f64>, b: &BodyState<f64>, key: &[f64; 24], cache: &mut ElementCache) -> bool {
+        let bits = key.map(f64::to_bits);
+        if cache.pose == Some(bits) {
+            return true;
+        }
+        cache.centres.clear();
+        cache.axes.clear();
+        cache.vertices.clear();
+        let rel = Station::rel_log(a, b);
+        for ri in self.elems[e].rings.clone() {
+            let (p, r) = self.rings[ri].pose_rel(a, b, rel);
+            for v in &self.sections[ri].verts {
+                cache.vertices.push(p + r.mul_vec(Vec3::new(0.0, v[0], v[1])));
+            }
+            cache.centres.push(p);
+            cache.axes.push(r);
+        }
+        cache.pose = Some(bits);
+        false
+    }
+
     /// The columns the lower creases of element `e` swept between the last
     /// commit and the poses `a`, `b`, each with its deepest swept sinkage
     /// and where on the sweep that was, and the plan boxes of the sweeps.
     fn scan(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>) -> Sweep {
         let mut sw = Sweep::default();
-        self.scan_into(e, snow, a, b, &mut sw);
+        self.scan_into(e, snow, a, b, &mut sw, &mut ElementCache::default());
         sw
     }
     /// [`ColumnContact::scan`] into `sw`, reusing its allocations.
-    fn scan_into(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>, sw: &mut Sweep) {
+    fn scan_into(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>, sw: &mut Sweep, cache: &mut ElementCache) {
         let el = &self.elems[e];
         let mut cands = std::mem::take(&mut sw.map);
         cands.clear();
@@ -1001,17 +1037,16 @@ impl ColumnContact {
         let mut reader = cols.reader_with(&mem);
         let nr = el.rings.len();
         let nv = self.sections[el.rings.start].len();
-        let mut vv = Buf::<Vec3>::take();
+        self.prepare_geometry(e, a, b, &Self::geometry_key(a, b), cache);
+        let vv = &cache.vertices;
+        let mode = sweep_edges();
         let mut lower = Buf::<bool>::take();
         let mut outn = Buf::<Vec3>::take();
-        let rel = Station::rel_log(a, b);
-        for ri in el.rings.clone() {
-            let (p, r) = self.rings[ri].pose_rel(a, b, rel);
-            let rv = r.val();
-            let sec = &self.sections[ri];
-            for (v, n) in sec.verts.iter().zip(&sec.normals) {
-                vv.push(p + r.mul_vec(Vec3::new(0.0, v[0], v[1])));
-                lower.push(rv.m[2][1] * n[0] + rv.m[2][2] * n[1] < 0.0);
+        for (ri, rv) in el.rings.clone().zip(&cache.axes) {
+            for n in &self.sections[ri].normals {
+                if mode == SweepEdges::Lines {
+                    lower.push(rv.m[2][1] * n[0] + rv.m[2][2] * n[1] < 0.0);
+                }
                 outn.push(rv.mul_vec(Vec3::new(0.0, n[0], n[1])));
             }
         }
@@ -1026,7 +1061,7 @@ impl ColumnContact {
         // on the wave scenarios, where the old every-vertex rule on curved
         // terrain had covered it (0014).
         let (mut wet, mut shape) = (Buf::<[f64; 2]>::take(), Buf::<[f64; 2]>::take());
-        wet_points_into(&vv, nv, &snow.terrain, &mut wet);
+        wet_points_into(vv, nv, &snow.terrain, &mut wet);
         if el.rings.clone().all(|ri| self.start[ri].is_some()) {
             let mut sv = Buf::<Vec3>::take();
             sv.extend(el.rings.clone().flat_map(|ri| self.start[ri].as_deref().unwrap_or_default().iter().copied()));
@@ -1062,7 +1097,6 @@ impl ColumnContact {
         // (plain columns) and the patches these edges sweep. Under
         // translation only an edge whose two triangles lie on opposite
         // sides of the motion (a silhouette) can be on that bottom.
-        let mode = sweep_edges();
         // The wet footprint changes at every step. Its edge lengths are
         // shared by all patches. Keep division by the original length.
         let mut boundary = Buf::<Boundary>::take();
@@ -1585,7 +1619,9 @@ impl ColumnContact {
         // Planes z = a + b·x + c·y of the lower triangles, for the columns
         // near a crease (a face turned up bounds nothing: −∞).
         let mut planes = Buf::<[f64; 3]>::take();
-        planes.extend(fr.lower.iter().map(|&t3| lower_plane(vv, t3)));
+        if !fr.near_tris.is_empty() {
+            planes.extend(fr.lower.iter().map(|&t3| lower_plane(vv, t3)));
+        }
         for ft in &fr.tris {
             let t3 = ft.t3;
             let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
@@ -1655,39 +1691,12 @@ impl ColumnContact {
         let nv = self.sections[el.rings.start].len();
         let first_ring = el.rings.start;
         // The f64 pass: shared by every evaluation at this pose.
-        let key = {
-            let mut k = [0.0; 24];
-            for (s, o) in [(&av, 0), (&bv, 12)] {
-                k[o..o + 3].copy_from_slice(&[s.x.x, s.x.y, s.x.z]);
-                for i in 0..3 {
-                    k[o + 3 + 3 * i..o + 6 + 3 * i].copy_from_slice(&s.r.m[i]);
-                }
-            }
-            k
-        };
+        let key = Self::geometry_key(&av, &bv);
         let mut local = ElementCache::default();
         let mut guard = cache.map(|m| m.lock().expect("pass cache"));
-        let ElementCache { pass, pose, centres: pv, axes: rvs, vertices: vv } = guard.as_deref_mut().unwrap_or(&mut local);
-        // pose_rel uses only positions, rotation matrices and the immutable
-        // ski mesh. A cleared pass key also invalidates geometry on reset,
-        // a new step or an origin shift. Derivatives are always lifted anew.
-        let bits = key.map(f64::to_bits);
-        let reuse = pass.key.is_some() && pose.as_ref() == Some(&bits);
-        if !reuse {
-            pv.clear();
-            rvs.clear();
-            vv.clear();
-            let rel = Station::rel_log(&av, &bv);
-            for ri in el.rings.clone() {
-                let (p, r) = self.rings[ri].pose_rel(&av, &bv, rel);
-                for v in &self.sections[ri].verts {
-                    vv.push(p + r.mul_vec(Vec3::new(0.0, v[0], v[1])));
-                }
-                pv.push(p);
-                rvs.push(r);
-            }
-            *pose = Some(bits);
-        }
+        let cache_entry = guard.as_deref_mut().unwrap_or(&mut local);
+        let reuse = self.prepare_geometry(e, &av, &bv, &key, cache_entry);
+        let ElementCache { pass, centres: pv, axes: rvs, vertices: vv, .. } = cache_entry;
         // Always use this call's exact pose, even when the pressure pass
         // can reuse a prior Newton iterate to within roundoff.
         if let Some(accepted) = collect.as_deref_mut().and_then(|col| col.accepted.as_mut()) {
@@ -1737,7 +1746,7 @@ impl ColumnContact {
         // FREEZE_MOVE of its lists, and a chord iterate sees what a full
         // iteration would.
         let moved = |f: &Frozen| f.vv.iter().zip(vv.iter()).fold(0.0f64, |m, (a, b)| m.max((a.x - b.x).abs()).max((a.y - b.y).abs()).max((a.z - b.z).abs()));
-        let stale = !reuse && pass.frozen.as_ref().is_some_and(|f| moved(f) > freeze_move());
+        let stale = (!reuse || pass.key.is_none()) && pass.frozen.as_ref().is_some_and(|f| moved(f) > freeze_move());
         if !same || stale {
             match pass.frozen.take() {
                 Some(fr) if !stale => {
