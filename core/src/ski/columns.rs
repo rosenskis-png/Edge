@@ -449,6 +449,31 @@ struct Sweep {
 }
 
 impl Sweep {
+    /// Append a unique cell in (row, column) order on either storage path.
+    fn append_sorted(&mut self, i: i64, j: i64, cd: Cand) {
+        if self.cands.is_empty() {
+            self.row0 = j;
+            self.bounds = [i, i, j, j];
+        }
+        let r = (j - self.row0) as usize;
+        if r >= self.rows.len() {
+            self.rows.resize(r+1, (0,0));
+            self.rows[r].0 = self.runs.len();
+            self.bounds[3] = j;
+        } else if let Some(last) = self.runs.last_mut()
+            && last.1.checked_add(1) == Some(i) {
+            last.1 = i;
+            self.bounds[1] = self.bounds[1].max(i);
+            self.cands.push(cd);
+            return;
+        }
+        self.runs.push((i, i, self.cands.len()));
+        self.rows[r].1 = self.runs.len();
+        self.bounds[0] = self.bounds[0].min(i);
+        self.bounds[1] = self.bounds[1].max(i);
+        self.cands.push(cd);
+    }
+
     fn is_empty(&self) -> bool {
         self.cands.is_empty()
     }
@@ -1022,6 +1047,8 @@ impl ColumnContact {
         sw.row0 = 0;
         sw.rows.clear();
         sw.runs.clear();
+        // Only a sizing hint. This buffer can be from a different step.
+        let previous = sw.cands.len();
         sw.cands.clear();
         sw.bounds = [0; 4];
         sw.patches.clear();
@@ -1099,6 +1126,25 @@ impl ColumnContact {
         // sides of the motion (a silhouette) can be on that bottom.
         // The wet footprint changes at every step. Its edge lengths are
         // shared by all patches. Keep division by the original length.
+        // The last scan predicts density only. Irregular footprints and
+        // overflow cells always have the exact hash path available.
+        let mut slots = Buf::<u32>::take();
+        let mut dense = Buf::<Cand>::take();
+        let (mut left, mut top, mut stride) = (0_i64, 0_i64, 0_usize);
+        if previous >= 128 && !shape.is_empty() {
+            let mut extent = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
+            for &[x, y] in shape.iter() {
+                extent = [extent[0].min(x), extent[1].max(x), extent[2].min(y), extent[3].max(y)];
+            }
+            let (l, r) = cols.range(extent[0] - reach, extent[1] + reach);
+            let (t, b) = cols.range(extent[2] - reach, extent[3] + reach);
+            let w = r.abs_diff(l).saturating_add(1);
+            let size = w.saturating_mul(b.abs_diff(t).saturating_add(1));
+            if size <= 65536 && size <= 16 * previous as u64 {
+                (left, top, stride) = (l, t, w as usize);
+                slots.resize(size as usize, 0);
+            }
+        }
         let mut boundary = Buf::<Boundary>::take();
         for i in 0..shape.len() {
             let (a, b) = (shape[i], shape[(i + 1) % shape.len()]);
@@ -1175,39 +1221,43 @@ impl ColumnContact {
                     return;
                 }
                 let cand = Cand { b: bd, ja, ka, jb, kb, sigma: s, tau: t };
-                let ent = cands.entry((ii, jj)).or_insert(Cand { b: f64::NEG_INFINITY, ..cand });
-                if bd > ent.b {
-                    *ent = cand;
+                if stride != 0 && ii >= left && jj >= top && ii.abs_diff(left) < stride as u64
+                    && jj.abs_diff(top) < (slots.len() / stride) as u64
+                {
+                    let slot = &mut slots[(jj - top) as usize * stride + (ii - left) as usize];
+                    if *slot == 0 {
+                        dense.push(cand);
+                        *slot = dense.len() as u32;
+                    } else {
+                        let old = &mut dense[*slot as usize - 1];
+                        if bd > old.b { *old = cand; }
+                    }
+                } else {
+                    let ent = cands.entry((ii, jj)).or_insert(cand);
+                    if bd > ent.b { *ent = cand; }
                 }
             });
         }
-        // Dense by row: runs of consecutive columns.
-        let mut keys = Buf::<(i64, i64)>::take();
-        keys.extend(cands.keys().map(|&(ii, jj)| (jj, ii)));
-        keys.sort_unstable();
-        let Some(&(jlo, _)) = keys.first() else {
-            sw.map = cands;
-            return;
-        };
-        let jhi = keys.last().expect("nonempty").0;
-        sw.row0 = jlo;
-        sw.rows.resize((jhi - jlo + 1) as usize, (0, 0));
-        sw.bounds = [i64::MAX, i64::MIN, jlo, jhi];
-        for (n, &(jj, ii)) in keys.iter().enumerate() {
-            let r = (jj - jlo) as usize;
-            let cont = n > 0 && keys[n - 1] == (jj, ii - 1);
-            if cont {
-                sw.runs.last_mut().expect("run").1 = ii;
-            } else {
-                if sw.rows[r].1 == 0 {
-                    sw.rows[r].0 = sw.runs.len();
+        if !dense.is_empty() {
+            // Out-of-grid candidates are disjoint. Merge them only when
+            // necessary. The common path walks rows in canonical order.
+            let overflow = !cands.is_empty();
+            for (y, row) in slots.chunks_exact(stride).enumerate() {
+                for (x, &slot) in row.iter().enumerate() {
+                    if slot == 0 { continue; }
+                    let (i, j) = (left + x as i64, top + y as i64);
+                    let cd = dense[slot as usize - 1];
+                    if overflow { cands.insert((i,j), cd); } else { sw.append_sorted(i,j,cd); }
                 }
-                sw.runs.push((ii, ii, sw.cands.len()));
             }
-            sw.rows[r].1 = sw.runs.len();
-            sw.cands.push(cands[&(ii, jj)]);
-            sw.bounds[0] = sw.bounds[0].min(ii);
-            sw.bounds[1] = sw.bounds[1].max(ii);
+        }
+        if !cands.is_empty() {
+            let mut keys = Buf::<(i64, i64)>::take();
+            keys.extend(cands.keys().map(|&(ii, jj)| (jj, ii)));
+            keys.sort_unstable();
+            for &(jj, ii) in keys.iter() {
+                sw.append_sorted(ii, jj, cands[&(ii, jj)]);
+            }
         }
         sw.map = cands;
     }
@@ -2383,4 +2433,20 @@ impl ForceSystem for ColumnContact {
         columns.ahead(&self.ahead, SWEEP_MARGIN);
     }
     crate::forward_terms!();
+}
+
+#[test]
+fn sweep_order_with_gaps_and_negative_coordinates() {
+    let mut sw = Sweep::default();
+    let cells = [(-5,-3), (-4,-3), (0,-3), (1,0), (2,0), (-20,1)];
+    for (n, &(i,j)) in cells.iter().enumerate() {
+        sw.append_sorted(i, j, Cand { b: n as f64, ja: 0, ka: 0, jb: 1, kb: 1, sigma: 0.0, tau: 0.0 });
+    }
+    assert_eq!(sw.bounds, [-20, 2, -3, 1]);
+    assert_eq!(sw.row(-3), &[(-5,-4,0), (0,0,2)]);
+    assert!(sw.row(-2).is_empty());
+    assert_eq!(sw.row(0), &[(1,2,3)]);
+    assert_eq!(sw.row(1), &[(-20,-20,5)]);
+    let got: Vec<_> = sw.iter().map(|(coord,c)| (coord,c.b as usize)).collect();
+    assert_eq!(got, cells.into_iter().zip(0..cells.len()).collect::<Vec<_>>());
 }
