@@ -685,6 +685,11 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     }
     let load_trace = std::env::var("LOADTRACE").is_ok();
     let n = (t_run / h).round() as usize;
+    let limit = std::env::var("IMPACT_STEPS").ok().map(|s| s.parse::<usize>().expect("positive IMPACT_STEPS"));
+    let n = if let Some(limit) = limit {
+        assert!(limit > 0 && std::env::var("IMPACT_CSV").is_ok());
+        limit.min(n)
+    } else { n };
     let stats0 = edge_core::stats::snapshot();
     let per_frame = ((1.0 / 60.0) / h).round() as usize;
     let start = c.world.origin + c.world.bodies[c.carriage].x;
@@ -729,6 +734,8 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     // One scenario per file. Buffer telemetry outside timed solves.
     let impact = std::env::var("IMPACT_CSV").ok();
     let mut samples = Vec::new();
+    let mut counts = Vec::new();
+    if impact.is_some() { counts.reserve(n); }
     if impact.is_some() { samples.reserve(n); }
     for i in 1..=n {
         let trace = env("TRACE").is_some_and(|k| (i as f64 - k).abs() < 3.0);
@@ -822,6 +829,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             Ok((st, solves)) => {
                 if let Some(old) = before {
                     let now = edge_core::stats::snapshot();
+                    counts.push(now.since(&old).counts);
                     let phases = [1,2,4,5,6,9].map(|j| now.phase_ns[j] - old.phase_ns[j]);
                     let mut hash = 0u64;
                     let mut add = |v: f64| {
@@ -944,6 +952,12 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         }
     }
     if let Some(path) = impact {
+        let mut work = std::io::BufWriter::new(std::fs::File::create(format!("{path}.work")).unwrap());
+        writeln!(work,"step,{}",edge_core::stats::COUNTS.join(",")).unwrap();
+        for (i,[a,b,c,d,e,f,g]) in counts.into_iter().enumerate() {
+            writeln!(work,"{},{a},{b},{c},{d},{e},{f},{g}",i+1).unwrap();
+        }
+        work.flush().unwrap();
         let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
         writeln!(file,"step,h,seconds,load_weight,guess_m,iterations,line_evals,solves,hash,begin_ns,jac_ns,line_ns,commit_ns,imprint_ns,settle_ns").unwrap();
         for (i,dt,load,dev,it,ls,num,hash,[a,b,c,d,e,f]) in samples {
@@ -952,6 +966,8 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         file.flush().unwrap();
     }
     out.sim = out.steps as f64 * h;
+    // A truncated trace cannot be scored against the full catalogue.
+    if limit.is_some() { return out; }
     if std::env::var("POOLSTAT").is_ok() {
         // Per step (ms): each phase, and how much of the wall time ran on
         // the pool (task time over pool time: the parallelism achieved).
@@ -1126,7 +1142,7 @@ fn main() {
     if std::env::var_os("IMPACT_CSV").is_some() { assert_eq!(list.len(), 1); }
     let t_run = env("T").unwrap_or(1.0);
     let threads = std::env::var("EDGE_THREADS").unwrap_or("auto".into());
-    println!("perfsuite: {} scenarios, {t_run} s each after a 0.3 s settle, threads {threads}", list.len());
+    println!("perfsuite: {} scenarios after a 0.3 s settle, threads {threads}", list.len());
     println!("{:<40} {:>4} {:>7} {:>6} {:>6} {:>5} {:>5} {:>3}  behaviour", "scenario", "h", "ms/step", "RT", "frame", "its", "line", "rty");
     let (mut sum_rt, mut worst_rt, mut nflag, mut nfail) = (0.0, 0.0f64, 0, 0);
     let (mut npass, mut ncfail) = (0, 0);
@@ -1139,6 +1155,11 @@ fn main() {
     let order: Vec<String> = free_scenarios().into_iter().chain(skier_scenarios()).chain(scenarios()).map(|s| s.name).collect();
     for sc in &list {
         let o = run(sc, if sc.t > 0.0 { sc.t } else { t_run });
+        if std::env::var_os("IMPACT_STEPS").is_some() {
+            assert!(o.failed.is_none(), "trace failed: {:?}", o.failed);
+            println!("{}: {} traced steps, {:.3} simulated seconds, unscored", sc.name, o.steps, o.sim);
+            return;
+        }
         let h = if o.steps > 0 { o.sim / o.steps as f64 } else { 0.0 };
         let rt = o.wall / o.sim.max(1e-12);
         sum_rt += rt;
