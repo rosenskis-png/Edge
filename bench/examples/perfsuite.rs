@@ -42,6 +42,8 @@
 //! RECORD=dir writes each scenario's motion at 60 Hz to `dir/<slug>.bin`
 //! and an index to `dir/index.json`, for the replay viewer
 //! (`bench/viewer.sh`, `bench/viewer/index.html`).
+#[path = "perfsuite/flight.rs"]
+mod flight;
 use edge_bench::corner::{Corner, CornerSpec, SkierSpec};
 use edge_core::skier::{Balance, LegMode, Legs, Sense};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
@@ -733,6 +735,9 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     let mut free_head = c.world.bodies[c.carriage].rot().col(0);
     // One scenario per file. Buffer telemetry outside timed solves.
     let impact = std::env::var("IMPACT_CSV").ok();
+    let mut flight = if std::env::var_os("FLIGHT").is_some() {
+        Some(flight::Flight::new(impact.as_ref().expect("FLIGHT needs IMPACT_CSV"), skis(&c).len()))
+    } else { None };
     let mut samples = Vec::new();
     let mut counts = Vec::new();
     if impact.is_some() { counts.reserve(n); }
@@ -862,6 +867,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             }
         }
         out.steps = i;
+        if let Some(f) = &mut flight { f.observe(&c, i, w0); }
         if rec_dir.is_some() && i % per_frame == 0 {
             record(&c, &mut rec);
             let p = c.world.origin + c.world.bodies[c.carriage].x;
@@ -951,6 +957,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             last_pos = x;
         }
     }
+    if let Some(f) = &mut flight { f.finish(); }
     if let Some(path) = impact {
         let mut work = std::io::BufWriter::new(std::fs::File::create(format!("{path}.work")).unwrap());
         writeln!(work,"step,{}",edge_core::stats::COUNTS.join(",")).unwrap();
