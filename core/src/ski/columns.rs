@@ -642,6 +642,17 @@ const FREEZE_MOVE: f64 = 10e-6;
 
 /// Plan distance (m) from a crease within which a frozen column takes its
 /// depth under the true surface ([`FCol`]): twice the largest travel.
+/// The crush front's K = ρ*·v_n² (0021) of a face with unit normal `nh`
+/// whose rings travelled `d3` (their mean) since the last commit, in a step
+/// of `h`: the value [`ColumnContact::eval`] takes over T, in the same f64
+/// operations, so a pass may skip the crush weights where it is zero.
+fn front_k(d3: Vec3, nh: Vec3, eps: f64, rho_star: f64, h: f64) -> f64 {
+    if h <= 0.0 {
+        return 0.0;
+    }
+    crate::snow::ramp_r(d3.dot(nh), eps).sq() * (rho_star / (h * h))
+}
+
 fn crease_band() -> f64 {
     2.0 * freeze_move()
 }
@@ -1387,7 +1398,7 @@ impl ColumnContact {
     /// to evaluate over T (swept, near a crease), and the plain columns'
     /// raises.
     #[allow(clippy::too_many_arguments)]
-    fn f64_pass(&self, e: usize, snow: &Snow, sw: &Sweep, pv: &[Vec3], rvs: &[crate::math::Mat3], vv: &[Vec3], creases: &[Vec<(usize, [f64; 5])>], out: &mut Pass, mut rec: Option<&mut Frozen>) {
+    fn f64_pass(&self, e: usize, snow: &Snow, h: f64, sw: &Sweep, pv: &[Vec3], rvs: &[crate::math::Mat3], vv: &[Vec3], creases: &[Vec<(usize, [f64; 5])>], out: &mut Pass, mut rec: Option<&mut Frozen>) {
         // Recording: reach FREEZE_MARGIN further into the air.
         let mg = if rec.is_some() { freeze_margin() } else { 0.0 };
         out.tris.clear();
@@ -1432,6 +1443,7 @@ impl ColumnContact {
         // The crush front's momentum (0021): only with a travel to give
         // the faces a speed.
         let inert_pack = self.settings.inertia && pack.front_density() > 0.0;
+        let rho_star = pack.front_density();
         // Recording: every lower triangle of each strip with its plan box,
         // for the depth of columns near a crease (`FCol`).
         let band = crease_band();
@@ -1560,7 +1572,9 @@ impl ColumnContact {
                     let check_sweep = !sw.is_empty() && i0 <= bd[1] && i1 >= bd[0] && j0 <= bd[3] && j1 >= bd[2];
                     let has_rel = rel1 > rel0;
                     let (mut mo, mut mc, mut mi) = (Moments::default(), Moments::default(), Moments::default());
-                    let inert = inert_pack && tr_v.is_some();
+                    // The crush weights only where the front's K will
+                    // be positive over T as well (eval's own value).
+                    let inert = inert_pack && tr_v.is_some_and(|d3| front_k(d3, nval * (1.0 / nl), law.eps, rho_star, h) > 0.0);
                     let sw0 = out.swept.len();
                     let (fc0, fs0) = rec.as_ref().map_or((0, 0), |r| (r.cols.len(), r.special.len()));
                     // The depth (plus margin) is linear over the plan
@@ -1785,9 +1799,10 @@ impl ColumnContact {
     /// recorded it must reproduce the recording pass (same triangles, same
     /// depths), or a Newton iteration sees a jump where the evaluations
     /// switch between them. Prints any mismatch.
-    fn check_frozen(&self, e: usize, snow: &Snow, vv: &[Vec3], fr: &Frozen, full: &Pass) {
+    #[allow(clippy::too_many_arguments)]
+    fn check_frozen(&self, e: usize, snow: &Snow, h: f64, pv: &[Vec3], vv: &[Vec3], fr: &Frozen, full: &Pass) {
         let mut tmp = Pass::default();
-        self.frozen_pass(e, snow, vv, fr, &mut tmp);
+        self.frozen_pass(e, snow, h, pv, vv, fr, &mut tmp);
         let key = |p: &Pass| p.tris.iter().map(|t| (t.j, t.k, t.t3, t.mo.s[0])).collect::<Vec<_>>();
         let (a, b) = (key(full), key(&tmp));
         let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * x.abs().max(1.0);
@@ -1806,7 +1821,8 @@ impl ColumnContact {
         }
     }
 
-    fn frozen_pass(&self, e: usize, snow: &Snow, vv: &[Vec3], fr: &Frozen, out: &mut Pass) {
+    #[allow(clippy::too_many_arguments)]
+    fn frozen_pass(&self, e: usize, snow: &Snow, h: f64, pv: &[Vec3], vv: &[Vec3], fr: &Frozen, out: &mut Pass) {
         out.tris.clear();
         out.swept.clear();
         out.rel.clear();
@@ -1837,7 +1853,11 @@ impl ColumnContact {
             let dv_ = nval * (1.0 / nval.z);
             let (al, be, ga) = (q[0].z, -dv_.x, -dv_.y);
             let (mut mo, mut mc, mut mi) = (Moments::default(), Moments::default(), Moments::default());
-            let inert = inert_pack && self.ring_last[first_ring + ft.j].is_some() && self.ring_last[first_ring + ft.j + 1].is_some();
+            let inert = inert_pack
+                && match (self.ring_last[first_ring + ft.j], self.ring_last[first_ring + ft.j + 1]) {
+                    (Some(a), Some(b)) => front_k(((pv[ft.j] - a) + (pv[ft.j + 1] - b)) * 0.5, nval * (1.0 / nval.norm()), law.eps, snow.pack.front_density(), h) > 0.0,
+                    _ => false,
+                };
             let cross = if law.is_linear() { &[][..] } else { &fr.cross[ft.cols.0..ft.cols.1] };
             for (ci, &FCol { ii, jj, x, y, zg, m, kr, near }) in fr.cols[ft.cols.0..ft.cols.1].iter().enumerate() {
                 let (xr, yr) = (x - o_x, y - o_y);
@@ -2016,7 +2036,7 @@ impl ColumnContact {
         if !same || stale {
             match pass.frozen.take() {
                 Some(fr) if !stale => {
-                    self.frozen_pass(e, snow, &vv, &fr, pass);
+                    self.frozen_pass(e, snow, h, &pv, &vv, &fr, pass);
                     crate::stats::count(crate::stats::N_FROZEN, 1);
                     crate::stats::count(crate::stats::N_FROZEN_COLS, (fr.cols.len() + fr.special.len()) as u64);
                     pass.frozen = Some(fr);
@@ -2025,17 +2045,17 @@ impl ColumnContact {
                     // Record anew, into the stale lists' allocations.
                     let mut fr = old.or_else(|| pass.spare.take()).unwrap_or_default();
                     fr.clear();
-                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr));
+                    self.f64_pass(e, snow, h, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr));
                     crate::stats::count(crate::stats::N_RECORD, 1);
                     crate::stats::count(crate::stats::N_RECORD_COLS, pass.ncols as u64);
                     fr.vv.clone_from(&vv);
                     if *CHECK_FROZEN.get_or_init(|| std::env::var("COL_CHECK_FROZEN").is_ok()) {
-                        self.check_frozen(e, snow, &vv, &fr, pass);
+                        self.check_frozen(e, snow, h, &pv, &vv, &fr, pass);
                     }
                     pass.frozen = Some(fr);
                 }
                 _ => {
-                    self.f64_pass(e, snow, sw, &pv, &rvs, &vv, &creases, pass, None);
+                    self.f64_pass(e, snow, h, sw, &pv, &rvs, &vv, &creases, pass, None);
                     crate::stats::count(crate::stats::N_PLAIN, 1);
                 }
             }
@@ -2188,6 +2208,8 @@ impl ColumnContact {
                 let tt = |r: usize| ps[r] - Vec3::cst(self.ring_last[first_ring + r].expect("travel"));
                 let d3 = (tt(j) + tt(j + 1)) * T::cst(0.5);
                 let nhat = nt * (T::cst(1.0) / nt.norm());
+                // Its value is `front_k`'s, by which the passes skip the
+                // crush weights where it is zero: keep the two in step.
                 let tn = crate::snow::ramp_r(d3.dot(nhat), law.eps);
                 (tn.sq() * (rho_star / (h * h)), tn.val() / (-nhat.z.val()))
             } else {

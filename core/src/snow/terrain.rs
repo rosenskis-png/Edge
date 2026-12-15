@@ -188,7 +188,9 @@ impl Terrain {
     pub fn is_none(&self) -> bool {
         matches!(self, Terrain::None)
     }
-    /// Surface height at (x, y). `-∞` where there is no snow.
+    /// Surface height at (x, y). `-∞` where there is no snow. Inlined: the
+    /// contact asks it once per column, and on a plane it is a few flops.
+    #[inline(always)]
     pub fn height<T: Real>(&self, x: T, y: T) -> T {
         match self {
             Terrain::None => T::cst(f64::NEG_INFINITY),

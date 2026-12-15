@@ -36,6 +36,8 @@
 //! from the solver's guess (`StepStats::guess_dev`). LOADTRACE=1 prints the summed load of every
 //! sampled step (second half) to stderr; STEPTRACE=1 the carriage's x, y,
 //! z, v_z and ω_z after every step, to stderr (to find where two builds part);
+//! MARK=path touches path when a scenario's settle ends, or at run step
+//! MARK_STEP, for starting a profiler there (`callgrind_control -i on`).
 //! BODYTRACE=1 the body's height, tilt, spin, energy and step, and each leg's
 //! wrench, length and twist from its target, after every step, to stderr. A
 //! fall (the body's up axis past `corner::FALL_TILT` from the snow normal)
@@ -621,6 +623,16 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             return out;
         }
     }
+    // MARK=path: touched when the run reaches step MARK_STEP (0: the
+    // settle is done), for a profiler to start there.
+    let mark = |i: usize| {
+        if let Ok(p) = std::env::var("MARK")
+            && env("MARK_STEP").unwrap_or(0.0) as usize == i
+        {
+            std::fs::write(p, "").expect("MARK");
+        }
+    };
+    mark(0);
     let r0 = c.edge_radius();
     let tan_e = det::tan(sc.edge.to_radians());
     // V=bal: the speed at which the snow carries the whole centripetal
@@ -750,6 +762,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     let (mut win, mut win_sum) = (std::collections::VecDeque::with_capacity(kw + 1), 0.0);
     let mut free_head = c.world.bodies[c.carriage].rot().col(0);
     for i in 1..=n {
+        mark(i);
         let trace = env("TRACE").is_some_and(|k| (i as f64 - k).abs() < 3.0);
         if trace {
             c.world.newton_trace = Some(Vec::new());
