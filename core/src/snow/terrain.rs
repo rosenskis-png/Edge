@@ -14,12 +14,15 @@ pub struct HeightField {
     /// Control points along x and along y.
     pub nx: usize,
     pub ny: usize,
-    /// Grid spacing (m).
+    /// Grid spacing (m). Read it, don't set it: [`HeightField::new`] keeps
+    /// its reciprocal for the lookups.
     pub spacing: f64,
     /// Control heights (m), row-major: `z[j * nx + i]` at
     /// (i·spacing, j·spacing) from the field's origin.
     pub z: Vec<f64>,
     curvature: f64,
+    /// 1/spacing, kept for the lookups.
+    inv: f64,
 }
 
 impl core::fmt::Debug for HeightField {
@@ -67,7 +70,7 @@ impl HeightField {
             }
         }
         let curvature = (a + b) / (spacing * spacing);
-        Self { nx, ny, spacing, z, curvature }
+        Self { nx, ny, spacing, z, curvature, inv: 1.0 / spacing }
     }
     /// The span (m) the surface covers along x and y from the field's
     /// origin: the B-spline is defined one spacing in from each edge.
@@ -92,7 +95,7 @@ impl HeightField {
     }
     /// Height at (x, y) in the field's own coordinates.
     pub fn height<T: Real>(&self, x: T, y: T) -> T {
-        let inv = 1.0 / self.spacing;
+        let inv = self.inv;
         let (i, tx, _) = Self::cell(x * inv, self.nx);
         let (j, ty, _) = Self::cell(y * inv, self.ny);
         let (bx, by) = (basis(tx), basis(ty));
@@ -107,7 +110,7 @@ impl HeightField {
     }
     /// Gradient (∂z/∂x, ∂z/∂y) at (x, y) in the field's own coordinates.
     pub fn gradient<T: Real>(&self, x: T, y: T) -> (T, T) {
-        let inv = 1.0 / self.spacing;
+        let inv = self.inv;
         let (i, tx, in_x) = Self::cell(x * inv, self.nx);
         let (j, ty, in_y) = Self::cell(y * inv, self.ny);
         let (bx, by, dx, dy) = (basis(tx), basis(ty), basis_d(tx), basis_d(ty));
@@ -184,6 +187,20 @@ impl Terrain {
     }
     pub fn is_none(&self) -> bool {
         matches!(self, Terrain::None)
+    }
+    /// Whether `o` is the same surface, bit for bit (a field by identity,
+    /// not by its heights): what a store of heights may key on.
+    pub fn same(&self, o: &Terrain) -> bool {
+        let v = |a: &Vec3, b: &Vec3| a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits() && a.z.to_bits() == b.z.to_bits();
+        let f = |a: f64, b: f64| a.to_bits() == b.to_bits();
+        match (self, o) {
+            (Terrain::None, Terrain::None) => true,
+            (Terrain::Slope { origin: a, slope: s, grade: g, waves: w }, Terrain::Slope { origin: b, slope: t, grade: h, waves: u }) => {
+                v(a, b) && f(*s, *t) && f(*g, *h) && w.len() == u.len() && w.iter().zip(u).all(|(p, q)| f(p.amplitude, q.amplitude) && f(p.kx, q.kx) && f(p.ky, q.ky) && f(p.phase, q.phase))
+            }
+            (Terrain::Field { origin: a, field: p }, Terrain::Field { origin: b, field: q }) => v(a, b) && Arc::ptr_eq(p, q),
+            _ => false,
+        }
     }
     /// Surface height at (x, y). `-∞` where there is no snow.
     pub fn height<T: Real>(&self, x: T, y: T) -> T {

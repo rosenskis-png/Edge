@@ -69,7 +69,7 @@ use super::model::{SkiModel, Station};
 use super::section::Section;
 use crate::body::{BodyId, BodyState, Wrench};
 use crate::math::{Real, Vec3};
-use crate::snow::{ColumnEval, Cross, Snow, Snowpack};
+use crate::snow::{ColumnEval, Cross, Snow, Snowpack, Terrain};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 use crate::scratch::Buf;
 use crate::snow::columns::{Bilinear, Decay, FixedMap, Patch, hull, hull_into, hull_spans, range_inv};
@@ -260,12 +260,13 @@ const RIBBON_EPS: f64 = 0.05;
 /// the functional branch, decision 0013.)
 fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f64; 2]> {
     let mut out = Vec::new();
-    wet_points_into(vv, nv, terrain, &mut out);
+    wet_points_into(vv, nv, terrain, &mut out, None);
     out
 }
 
-/// [`wet_points`] into `out` (cleared first).
-fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: &mut Vec<[f64; 2]>) {
+/// [`wet_points`] into `out` (cleared first); each vertex's (x, y) and
+/// terrain height into `heights` if given.
+fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: &mut Vec<[f64; 2]>, mut heights: Option<&mut Vec<[f64; 3]>>) {
     out.clear();
     let slack = if terrain.is_affine() {
         0.0
@@ -290,7 +291,13 @@ fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: 
         terrain.curvature_bound() * l2 / 6.0
     };
     let mut dz = Buf::<f64>::take();
-    dz.extend(vv.iter().map(|q| terrain.height(q.x, q.y) - q.z + slack));
+    dz.extend(vv.iter().map(|q| {
+        let h = terrain.height(q.x, q.y);
+        if let Some(hs) = heights.as_deref_mut() {
+            hs.push([q.x, q.y, h]);
+        }
+        h - q.z + slack
+    }));
     for r in 0..vv.len() / nv {
         for k in 0..nv {
             let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
@@ -448,6 +455,10 @@ struct Sweep {
     patches: Vec<Patch>,
     /// Scratch of [`ColumnContact::scan_into`], kept for its allocation.
     map: FixedMap<(i64, i64), Cand>,
+    /// On curved terrain: the guess's vertices, (x, y) and terrain height,
+    /// for the step's first pass, which is at the guess (the f64 pass
+    /// takes a height only where x and y match bit for bit).
+    vz: Vec<[f64; 3]>,
 }
 
 impl Sweep {
@@ -532,6 +543,55 @@ struct Pass {
     /// The last step's lists, cleared: their allocations, for the next
     /// recording.
     spare: Option<Frozen>,
+    /// Terrain heights at column centres, on curved terrain.
+    zc: ZCache,
+}
+
+/// Terrain heights at column centres, kept across passes and steps: on a
+/// curved terrain a height costs a bicubic or a few sines, and a column
+/// stays under an element for several passes. Each stored height is the
+/// terrain's own, bit for bit, so the store changes no result. Direct
+/// mapped by a hash of the column (an element's strip of contact runs to
+/// 110 columns at 0.5 mm cells, so a window of columns would map it onto
+/// itself); it forgets everything when the terrain or the cell changes
+/// (an origin shift moves the terrain). Off in a pass made on the spot.
+#[derive(Default)]
+struct ZCache {
+    on: bool,
+    of: Option<(Terrain, f64)>,
+    slots: Vec<(i64, i64, f64)>,
+}
+
+impl ZCache {
+    const BITS: u32 = 12;
+    fn persistent() -> Self {
+        Self { on: true, ..Self::default() }
+    }
+    /// Ready for a pass over `terrain` with cell `c`; whether to use it.
+    fn begin(&mut self, terrain: &Terrain, c: f64) -> bool {
+        if !self.on || terrain.is_affine() {
+            return false;
+        }
+        if !self.of.as_ref().is_some_and(|(t, cc)| cc.to_bits() == c.to_bits() && t.same(terrain)) {
+            self.of = Some((terrain.clone(), c));
+            self.slots.clear();
+            self.slots.resize(1 << Self::BITS, (i64::MIN, i64::MIN, 0.0));
+        }
+        true
+    }
+    /// The height at column (ii, jj), from `z` on a miss.
+    #[inline]
+    fn get(&mut self, ii: i64, jj: i64, z: impl FnOnce() -> f64) -> f64 {
+        let k = ((ii as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (jj as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> (64 - Self::BITS);
+        let k = k as usize;
+        let s = &mut self.slots[k];
+        if s.0 == ii && s.1 == jj {
+            return s.2;
+        }
+        let v = z();
+        *s = (ii, jj, v);
+        v
+    }
 }
 
 /// A column for the commit under the series element (decision 0022): its
@@ -826,7 +886,7 @@ impl ColumnContact {
             sweep_buf: (0..ne).map(|_| Mutex::default()).collect(),
             commit_out: (0..ne).map(|_| Mutex::default()).collect(),
             staged: [AtomicBool::new(false), AtomicBool::new(false)],
-            passes: (0..ne).map(|_| Mutex::new(Pass::default())).collect(),
+            passes: (0..ne).map(|_| Mutex::new(Pass { zc: ZCache::persistent(), ..Pass::default() })).collect(),
             begun: false,
             t: 0.0,
             reload: Default::default(),
@@ -1038,6 +1098,7 @@ impl ColumnContact {
         sw.cands.clear();
         sw.bounds = [0; 4];
         sw.patches.clear();
+        sw.vz.clear();
         if !self.settings.step_sweep || !el.rings.clone().all(|ri| self.start[ri].is_some()) {
             sw.map = cands;
             return;
@@ -1075,12 +1136,13 @@ impl ColumnContact {
         // on the wave scenarios, where the old every-vertex rule on curved
         // terrain had covered it (0014).
         let (mut wet, mut shape) = (Buf::<[f64; 2]>::take(), Buf::<[f64; 2]>::take());
-        wet_points_into(&vv, nv, &snow.terrain, &mut wet);
+        let vz = (!snow.terrain.is_affine()).then_some(&mut sw.vz);
+        wet_points_into(&vv, nv, &snow.terrain, &mut wet, vz);
         if el.rings.clone().all(|ri| self.start[ri].is_some()) {
             let mut sv = Buf::<Vec3>::take();
             sv.extend(el.rings.clone().flat_map(|ri| self.start[ri].as_deref().unwrap_or_default().iter().copied()));
             let mut ws = Buf::<[f64; 2]>::take();
-            wet_points_into(&sv, nv, &snow.terrain, &mut ws);
+            wet_points_into(&sv, nv, &snow.terrain, &mut ws, None);
             wet.extend(ws.iter().copied());
         }
         hull_into(&mut wet, &mut shape);
@@ -1383,6 +1445,7 @@ impl ColumnContact {
         let vi = |r: usize, k: usize| r * nv + k;
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         let affine = snow.terrain.is_affine();
+        let zcache = out.zc.begin(&snow.terrain, c);
         let slack = snow.terrain.curvature_bound();
         let half = 0.5 * self.settings.crease_filter * c;
         let mem = |x: f64, y: f64, z: f64| law.swept_memory(z0(x, y) - z);
@@ -1390,7 +1453,17 @@ impl ColumnContact {
         static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
         // Depth of each vertex below the undisturbed surface.
-        let dz: Vec<f64> = vv.iter().map(|q| z0(q.x, q.y) - q.z).collect();
+        let dz: Vec<f64> = vv
+            .iter()
+            .enumerate()
+            .map(|(k, q)| {
+                let h = match sw.vz.get(k) {
+                    Some(&[x, y, h]) if x.to_bits() == q.x.to_bits() && y.to_bits() == q.y.to_bits() => h,
+                    _ => z0(q.x, q.y),
+                };
+                h - q.z
+            })
+            .collect();
         // Crushing friction: travel since the last commit.
         let travel = |r: usize| -> Option<Vec3> { self.ring_last[first_ring + r].map(|q0| pv[r] - q0) };
         // The crush front's momentum (0021): only with a travel to give
@@ -1621,7 +1694,7 @@ impl ColumnContact {
                             }
                             nvisits += 1;
                             let (xr, yr) = (x - o_x, y - o_y);
-                            let zg = z0(x, y);
+                            let zg = if zcache { out.zc.get(ii, jj, || z0(x, y)) } else { z0(x, y) };
                             let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ii, jj);
                             // Contact onset: the memory, or under the series
                             // element the memory and its Kelvin strain (the
