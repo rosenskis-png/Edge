@@ -40,6 +40,13 @@ EdgePad.cpp reads standard USB DualSense reports. Use Unreal's gamepad fallback 
 
 The first-person camera uses travel direction, ski slip and suspension. Eye height is provisional. Groom.hlsl and the track ribbons are presentation only. Timing covers the game-thread sample to the first camera/mesh update using that sample, plus queue and worker durations. It excludes USB polling before sampling and GPU/display delay. Measure those separately. Prioritize testing input order and high-edge pacing, then improve snow and camera feel before changing terrain. Document any solver changes with convergence evidence and provenance.
 
+## Windows test checkpoint
+
+- A physical USB DualSense was recognized in Unreal. The player confirmed controls worked throughout. The earlier log included transient reconnects. The reader now ignores unrelated reports and retains a timeout for stale input. Bluetooth and force feedback remain unverified.
+- The first interactive timing run produced 6,106 distinct samples. Median sample-to-pose was 3.280 ms, p95 4.051 ms, maximum 871.535 ms. The long outlier was outside worker computation. Pause handling changed afterward. Repeat with Tools/timing.py after a fresh interactive run. Never mix the older screenshot stress run with controller timings.
+- TestSki.cmd is now automated and closes itself. A capture stall previously held a stale steering command. The corrected test chooses inputs at each Rust step by position, waits for each requested pose, and cleared both opening gates. Check EdgeLive.log for 2/2, status 0. Demo time is frame-stepped and unsuitable for latency claims. Interactive mode pauses across focus loss or a frame gap above 250 ms.
+- EdgeHorizon.cpp and Tools/horizon.py provide provisional scenery outside the piste. Tools/snow.py and Groom.hlsl create a separate groom material. Keep the visual meshes out of the physics. Inspect Saved/EdgeView1.png and EdgeView2.png after TestSki.cmd. The final live chase framing and ridge adjustments need a fresh visual check. The replay camera stays independent.
+
 ---
 
 ## Historical research handoff from 2026-12-13
