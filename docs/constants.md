@@ -106,7 +106,7 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | `station_spacing` | 0.04 m | provisional | Set by the contact convergence gate |
 
 ## Skier (core/src/skier.rs; `SkierSpec` in bench/src/corner.rs; decision 0017)
-**Game feel, not provenance.** The body is tuned for an expert's responsiveness (0017, the user's direction of 2026-12-10). Its forces are internal to the skier, so none of these values touches the snow or the skis. Sources give a scale only.
+**Game feel, not provenance.** The body is tuned for an expert's responsiveness (0017, the user's direction of 2026-12-10). Its forces are internal to the skier, so none of these values touches the snow or the skis. Sources give a scale only. The exception is the air drag (the last two rows): an external force, sourced (0023).
 
 | Constant | Value | Status | Notes |
 |---|---|---|---|
@@ -121,6 +121,8 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | v₀ | 3 m/s | scale from Samozino et al. 2012 (not re-read) | Extension speed at which the push vanishes |
 | Pull | 300 N | game feel | Lifting a boot |
 | Skeleton stops | 0.35 m (squat), 0.86 m (straight); 5·10⁶ N/m² onset, 2·10⁴ N·s/m² | game feel | Force k·x² + c·x·ẋ at penetration x |
+| Drag area C_dA (`AirDrag::skier`) | 0.23 m² at hip–ankle 0.50 m (the tuck's target), 0.66 m² at 0.86 m (straight); linear between, held outside | sourced range, linear form | The ends are the catalogue's field range (D.2). Linear in shoulder height per skier (Supej et al. 2013, r > 0.94); the body's shoulders stand at the legs' length plus a constant. At the absorbing stance (0.70 m) it is 0.47 m². Physics, not game feel: it is an external force (0023) |
+| Air density ρ | 1.0 kg/m³ | standard atmosphere | 1.007 kg/m³ at 2000 m; 1.05 at 2000 m and −10 °C; 1.11 at 1000 m, 0.86 at 3500 m. A game sets it from the altitude (0023) |
 
 ## Test rig (bench/src/rig.rs)
 Fixture properties of the testing machine, not of the ski or the snow. No source: chosen stiff enough not to dominate the ski's response.

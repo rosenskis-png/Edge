@@ -75,6 +75,7 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 | Push along the leg falls with extension speed (force–velocity) | form after Samozino et al. 2012 | Linear F–v of ballistic leg extension; it caps jump height without a scripted impulse |
 | Skeleton stops on the hip–ankle distance | geometry | Full squat and straight leg |
 | The brain: perfect state, no delay or noise | game feel | 0017; `docs/controls.md` for the intended mapping of the pad |
+| Air drag −½ρ·C_dA·|u|·u on the body, u relative to the wind; C_dA linear in the legs' mean hip–ankle length, read at each accepted step | form sourced (quadratic drag; C_dA linear in shoulder height, Supej et al. 2013), values the catalogue's range (D.2) | 0023. The whole skier's drag (skis and boots included, as a wind tunnel measures it) acts at the body's centre of mass, so it pitches the body back against the legs. Not modelled: the trunk's own fold (the box does not bend at the hip), arm position, the centre of pressure's height, yaw of the body to the air, lift. The posture lags one step |
 
 ## Design claims not yet in code
 | Claim | Status | Where |

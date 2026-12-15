@@ -220,6 +220,118 @@ impl ForceSystem for Legs {
     forward_terms!();
 }
 
+/// Air drag on the skier (0023): F = −½ρ·C_dA·|u|·u at the body's centre
+/// of mass, u the body's velocity relative to the air. The drag area
+/// follows the posture: linear in the legs' mean hip–ankle distance, from
+/// a tuck's to a straight stance's, held at the ends outside them. Wind
+/// tunnels find each skier's C_dA linear in shoulder height (Supej et al.
+/// 2013, r > 0.94), and the body's shoulders stand at the legs' length
+/// plus a constant, since the box does not fold at the hip.
+/// The whole skier's drag (skis and boots with it, as wind tunnels measure
+/// it) acts at the centre of mass of the body and the boots, from its
+/// velocity, shared among them by mass: the centre of pressure is put at
+/// the centre of mass, which a skier's frontal area roughly is (0023), so
+/// drag turns no one in the air. On the snow it still pitches the skier
+/// back about the feet, as much as a force at the centre of mass does. The
+/// posture is read at each accepted step and held through the next, so the
+/// Jacobian is over the velocities alone.
+#[derive(Clone, Debug)]
+pub struct AirDrag {
+    pub body: BodyId,
+    /// The bodies the drag acts on and their masses (kg): the body, then
+    /// the boots.
+    pub on: Vec<(BodyId, f64)>,
+    /// Air density (kg/m³).
+    pub rho: f64,
+    /// The wind (m/s, world frame).
+    pub wind: Vec3,
+    /// Drag area (m²) at the hip–ankle distance (m) of a tuck and of a
+    /// straight stance.
+    pub cda: (f64, f64),
+    pub len: (f64, f64),
+    /// The legs that read the posture: each boot, the hip in the body's
+    /// coordinates and the ankle in the boot's.
+    pub legs: Vec<(BodyId, Vec3, Vec3)>,
+    /// The drag area held through the step (m²).
+    pub area: f64,
+}
+
+impl AirDrag {
+    /// Air at about 2000 m (standard atmosphere: 1.007 kg/m³; 1.05 at
+    /// −10 °C) on a skier on `legs`, whose drag area runs from 0.23 m² in a
+    /// tuck (hip–ankle 0.50 m, the tuck's target) to 0.66 m² straight
+    /// (0.86 m, the skeleton's stop): the catalogue's range (D.2).
+    /// `bodies` are the world's, indexed by `BodyId`.
+    pub fn skier(legs: &[Leg], bodies: &[crate::body::Body], states: &[BodyState<f64>]) -> Self {
+        assert!(!legs.is_empty() && legs.len() <= 2, "a skier on one or two legs");
+        let body = legs[0].body;
+        let on = std::iter::once(body).chain(legs.iter().map(|l| l.boot)).map(|b| (b, bodies[b].mass)).collect();
+        let legs = legs.iter().map(|l| (l.boot, l.hip, l.ankle)).collect();
+        let mut d = Self { body, on, rho: 1.0, wind: Vec3::ZERO, cda: (0.23, 0.66), len: (0.50, 0.86), legs, area: 0.0 };
+        d.area = d.posture_area(states);
+        d
+    }
+
+    /// The legs' mean hip–ankle distance (m) in `states`.
+    pub fn posture(&self, states: &[BodyState<f64>]) -> f64 {
+        let sa = &states[self.body];
+        let sum: f64 = self.legs.iter().map(|&(b, hip, ankle)| ((states[b].x + states[b].r.mul_vec(ankle)) - (sa.x + sa.r.mul_vec(hip))).norm()).sum();
+        sum / self.legs.len() as f64
+    }
+
+    /// The drag area (m²) of the posture in `states`.
+    pub fn posture_area(&self, states: &[BodyState<f64>]) -> f64 {
+        let q = ((self.posture(states) - self.len.0) / (self.len.1 - self.len.0)).clamp(0.0, 1.0);
+        self.cda.0 + (self.cda.1 - self.cda.0) * q
+    }
+
+    /// The drag force (N) on a body moving at `v` (m/s).
+    pub fn force<T: Real>(&self, v: Vec3<T>) -> Vec3<T> {
+        let u = v - Vec3::cst(self.wind);
+        // |u| smoothed at 1 mm/s so the Jacobian stays finite in still air.
+        let speed = (u.dot(u) + T::cst(1e-6)).sqrt();
+        u * (-(speed * (0.5 * self.rho * self.area)))
+    }
+
+    /// The velocity (m/s) of the centre of mass of the bodies it acts on.
+    pub fn velocity<T: Real>(&self, s: &[BodyState<T>]) -> Vec3<T> {
+        let m: f64 = self.on.iter().map(|o| o.1).sum();
+        let mut v = Vec3::cst(Vec3::ZERO);
+        for (st, &(_, mi)) in s.iter().zip(&self.on) {
+            v += st.v * T::cst(mi / m);
+        }
+        v
+    }
+
+    fn term<T: Real>(&self, _i: usize, _ctx: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
+        let m: f64 = self.on.iter().map(|o| o.1).sum();
+        let f = self.force(self.velocity(s));
+        for (w, &(_, mi)) in out.iter_mut().zip(&self.on) {
+            *w = Wrench { f: f * T::cst(mi / m), t: Vec3::cst(Vec3::ZERO) };
+        }
+    }
+}
+
+impl ForceSystem for AirDrag {
+    fn name(&self) -> &str {
+        "air drag"
+    }
+    fn term_count(&self) -> usize {
+        1
+    }
+    fn term_bodies(&self, _i: usize) -> TermBodies {
+        match self.on[..] {
+            [(a, _), (b, _)] => TermBodies::two(a, b),
+            [(a, _), (b, _), (c, _)] => TermBodies::three(a, b, c),
+            _ => unreachable!("a skier on one or two legs"),
+        }
+    }
+    fn commit(&mut self, _ctx: &EvalCtx, states: &[BodyState<f64>]) {
+        self.area = self.posture_area(states);
+    }
+    forward_terms!();
+}
+
 /// What the skier's brain reads each step (perfect state, 0017): the
 /// centre of mass of everything the snow carries (skier and skis) and its
 /// velocity, the snow's force on the skis, the middle of the support (the
@@ -369,6 +481,31 @@ mod tests {
             assert!(f.norm() < 1e-9 * scale, "pose {i}: net force {f:?}");
             assert!(m.norm() < 1e-9 * scale, "pose {i}: net moment {m:?}");
             assert!(wa.f.norm() > 1.0, "pose {i}: the leg pushes");
+        }
+    }
+
+    /// The drag area follows the legs' length between a tuck's and a
+    /// straight stance's, and the force is ½ρC_dA|u|² against the air.
+    #[test]
+    fn air_drag_follows_posture() {
+        let leg = |boot, y: f64| Leg { body: 0, boot, hip: Vec3::new(0.0, y, -0.15), ankle: Vec3::ZERO, target_pos: Vec3::ZERO, target_rot: Mat3::identity(), preload: 0.0, p: LegParams::expert(86.0) };
+        let legs = [leg(1, 0.09), leg(2, -0.09)];
+        let state = |x: Vec3| BodyState { x, r: Mat3::identity(), v: Vec3::new(20.0, 0.0, 0.0), w: Vec3::ZERO };
+        let bodies: Vec<crate::body::Body> = [72.6, 6.7, 6.7].iter().map(|&m| crate::body::Body::new("b", m, Mat3::identity(), Vec3::ZERO, crate::math::Quat::IDENTITY)).collect();
+        for (len, area) in [(0.30, 0.23), (0.50, 0.23), (0.68, 0.445), (0.86, 0.66), (1.0, 0.66)] {
+            let s = [state(Vec3::new(0.0, 0.0, len + 0.15)), state(Vec3::new(0.0, 0.09, 0.0)), state(Vec3::new(0.0, -0.09, 0.0))];
+            let mut d = AirDrag::skier(&legs, &bodies, &s);
+            assert!((d.posture(&s) - len).abs() < 1e-12 && (d.area - area).abs() < 1e-12, "len {len}: area {}", d.area);
+            d.wind = Vec3::new(-5.0, 0.0, 0.0);
+            let f = d.force(d.velocity(&s));
+            assert!((f.x + 0.5 * area * 25.0 * 25.0).abs() < 1e-3 && f.y == 0.0, "len {len}: {f:?}");
+            // Shared by mass: every body decelerates alike.
+            let mut out = [Wrench { f: Vec3::ZERO, t: Vec3::ZERO }; 3];
+            let snow = crate::snow::Snow::none();
+            d.eval_f64(0, &EvalCtx { t: 0.0, h: 1e-3, snow: &snow }, &s, &mut out);
+            for (w, b) in out.iter().zip(&bodies) {
+                assert!((w.f.x / b.mass - f.x / 86.0).abs() < 1e-9, "len {len}: {w:?}");
+            }
         }
     }
 }

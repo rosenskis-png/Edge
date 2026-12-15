@@ -182,6 +182,8 @@ pub struct Corner {
     /// carriage is then the skier's body.
     pub boots: Vec<BodyId>,
     pub legs: Option<SystemId>,
+    /// The skier's air drag ([`edge_core::skier::AirDrag`]), when on.
+    pub drag: Option<SystemId>,
 }
 
 /// A ski's toe and heel binding bodies and their world points.
@@ -201,11 +203,13 @@ pub struct SkierSpec {
     /// A balanced skier leans less than the skis are edged; the difference
     /// is angulation.
     pub lean: Option<f64>,
+    /// Air drag on the body (0023).
+    pub drag: bool,
 }
 
 impl Default for SkierSpec {
     fn default() -> Self {
-        Self { boot_mass: 6.7, leg_len: 0.70, com_above_hip: 0.15, hip_half_width: 0.09, lean: None }
+        Self { boot_mass: 6.7, leg_len: 0.70, com_above_hip: 0.15, hip_half_width: 0.09, lean: None, drag: true }
     }
 }
 
@@ -243,7 +247,7 @@ impl Corner {
     /// drive acts on the body, so the legs stand between it and the skis.
     /// Total mass `spec.load` per ski, as on the carriage.
     pub fn build_skier(spec: &CornerSpec, stance: f64, sk: &SkierSpec) -> Self {
-        use edge_core::skier::{Leg, LegParams, Legs};
+        use edge_core::skier::{AirDrag, Leg, LegParams, Legs};
         let offsets: Vec<f64> = if stance > 0.0 { vec![0.5 * stance, -0.5 * stance] } else { vec![0.0] };
         let n = offsets.len() as f64;
         let (mut world, skis, rot) = Self::place_skis(spec, &offsets);
@@ -276,8 +280,10 @@ impl Corner {
                 Leg { body, boot: b, hip, ankle: Vec3::ZERO, target_pos, target_rot: sa.r.transpose().mul(&sb.r), preload: m_body * 9.81 / n, p: params }
             })
             .collect();
+        let drag = sk.drag.then(|| AirDrag::skier(&legs, &world.bodies, &states));
         let legs = world.add_system(Box::new(Legs { legs }));
         let mut c = Self::finish(world, spec, skis, &bound, rot, body, n, boots, Some(legs));
+        c.drag = drag.map(|d| c.world.add_system(Box::new(d)));
         // The drive's roll hold, while it holds, holds the body's lean.
         c.drive_mut().edge = sk.lean.unwrap_or(spec.edge_angle);
         c
@@ -350,7 +356,7 @@ impl Corner {
         let contact = world.add_system(Box::new(contact));
         let second = skis.next().map(|(s, c)| (s, world.add_system(Box::new(c))));
         let drive = world.add_system(Box::new(Drive { body: driven, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, c_n: 0.0, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0, fallen: None }));
-        Self { world, ski, contact, carriage: driven, drive, second, boots, legs }
+        Self { world, ski, contact, carriage: driven, drive, second, boots, legs, drag: None }
     }
 
     pub fn contact(&self) -> &dyn ContactView {

@@ -34,18 +34,18 @@ GS ski (Mössner), 43 kg per ski, Stuben snow unless named. R_sc = 33.0 m is the
 **Carve radius bias.** The ski carves on its own edge line: R_path equals the edge line's radius within 0.3 m, with no slip. That edge line lies 7–19 % inside R_sc cos θ, and the gap is largest at low edge. The edge sinks deeper under the boot than at the tip and tail, which bends the line past the sidecut. Pulling the radius in from 31 to 25 m at 20° takes about 9 mm more depth under the boot (estimate). The catalogue's relation is the geometric ideal of a fully pressed ski on a rigid surface. The gap should close on harder snow. That is untested.
 
 ## The skier on legs (0017, stage 1)
-`SET=skier` runs ten scenarios with a skier on legs, two skis 0.25 m apart, absorbing unless named. The bench still holds the edge; balance is stage 2. All checks pass (first run 2026-12-10).
+`SET=skier` runs ten scenarios with a skier on legs, two skis 0.25 m apart, absorbing unless named. The bench still holds the edge; balance is stage 2. All checks passed at the first run (2026-12-10). With air drag on the skier (0023, 2026-12-15), 6 pass and 1 fails: 3.11, at the band's edge. `DRAG=0` runs without drag. The values below are with drag.
 
 | Entry | Scenario | Measured | |
 |---|---|---|---|
-| 3.01 | straight, 15°, 10 m/s | μ 0.040, as the carriage | pass |
-| S7 | standing, Stuben | 0.08 mm | pass |
-| 3.11 | carve on the flat, 35°, 8 m/s | R_path 23.9 m against 27.1 (± 20 %) | pass |
-| 3.36 | held hockey stop, 30°, 15 m/s | stops in 2.44 s, 0.63 g; load peaks at 1.2 W (the carriage hops) | pass |
+| 3.01 | straight, 15°, 10 m/s | μ 0.040, as the carriage, with the air drag's 0.49 m/s² added back (10 → 16.8 m/s in 4 s; 18.6 without drag) | pass |
+| S7 | standing, Stuben | 0.09 mm | pass |
+| 3.11 | carve on the flat, 35°, 8 m/s | R_path 21.3 m against 27.1 (± 20 %, so 21.7–32.5); the edged ski's line is 21.2 m. Without drag it reads 22.6 m and passes: the slower skier follows the ski's line more closely (0023) | fail |
+| 3.36 | held hockey stop, 30°, 15 m/s | stops in 2.13 s, 0.72 g with the air's share; load peaks at 1.2 W (the carriage hops) | pass |
 | 10.05 | 1.5 m crest at 6 and 11 m/s | stays on; off the snow 0.16 s (the legs extend to follow the snow) | pass ×2 |
-| 10.06 | 1 m dip at 7 m/s | 1.64 W against 1.66 | pass |
-| 11.13 (set) | 0.4 m kicker at 20 m/s: absorbing against stiff legs and the rigid carriage | absorbing leaves lower and flies shorter (0.68 s against 0.69 and 2.08 s; the body rises 0.77 m against 0.94 m stiff) | set check |
-| 11.19 | the same kicker, by eye | absorbing lands at 4.2 W; stiff legs land pitched 42° forward at 4.6 W and fall at 1.20 s (0017, "The stiff landing, examined") | by eye |
+| 10.06 | 1 m dip at 7 m/s | 1.62 W against 1.66 | pass |
+| 11.13 (set) | 0.4 m kicker at 20 m/s: absorbing against stiff legs and the rigid carriage | absorbing leaves lower and flies shorter (0.69 s against 0.70 and 2.08 s; the body rises 0.76 m against 0.93 m stiff) | set check |
+| 11.19 | the same kicker, by eye | absorbing lands pitched 3° forward at 4.3 W; stiff legs land pitched 31° forward at 4.6 W and fall at 1.25 s (0017, "The stiff landing, examined"; 0023 for the change with drag) | by eye |
 | 11.02 | jump on the flat at 10 m/s: tuck, then extend | 0.40 s in the air, from the legs' power alone | by eye |
 
 ## Snow presets against the snow types (S7)
@@ -76,7 +76,7 @@ The driven suite's airs (`wave5 carve v30`, `roller150 carve v15`, `roller400 ca
 | Missing | Entries it blocks |
 |---|---|
 | **The skier's balance and active pressure** (legs exist: 0017, stage 1) | 7.x turn phases (initiation, transition, unweighting), 7.22 and 8.x (the balance limit v² = g·R·tan φ), 10.05's back seat, jump turns (7.27), pivots (7.32), Appendix B's named moves; chapter 12's failures as falls |
-| **Air drag** | 3.01's drag term; terminal speed in a tuck or upright (CdA 0.23–0.66 m², D.2) |
+| **Air drag** (built for the skier, 0023; not for the rigid carriage) | Terminal speed in a tuck or upright follows from the inputs (CdA 0.23–0.66 m², D.2), so it is no independent check. 3.01 on the skier now adds the drag back |
 | **Displaced snow**: flotation, plowing, spray, sluff | 9.12–9.20 (M6, M7), 3.38's tail digging into soft snow, 4.14's plow, the spray of 3.36, the terrain document's chapter 8 (sluff) |
 | **Snow state beyond hardness** | friction with temperature and water (M1, S3–S4; 9.10, 9.19–9.21), suction (M16, 9.30), static friction at a crawl (4.16, 4.17), grain (S5) |
 | **Ice grip** | 9.03–9.05: see the failing check above. The grip cap falls with hardness (0.79 on groomed to 0.51 on ice at 45°, HANDOFF), but μ_c, the crushing friction, does not depend on the snow state (`constants.md`), so a skid on ice brakes at 0.81× hardpack. **The edge decides it (2026-12-15):** on ice the held stop at 30° brakes at 0.71 / 0.58 / 0.34 g with a 5 / 50 / 200 µm edge radius (stopping in 2.15 / 2.64 / 4.47 s), and is converged in the cell (2.62 s at 0.25 mm, 2.64 s at 0.5 mm). The edge's contact on ice is about as wide as its corner, so a round corner turns the force toward vertical: a dull edge skids long on ice, and a sharp one holds nearly as on hardpack. That is the racers' reason to sharpen. The check's "long and fast" fits a dull edge; how sharp the catalogue's ski is, it does not say |

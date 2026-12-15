@@ -58,6 +58,7 @@ docs/      this file, decisions, constants, provenance, references, validation;
 - **Flowing snow (0004).** A depth-averaged flowing layer, verified (exact Coulomb acceleration, static rest, dam break). Not coupled.
 - **Floating origin (0012).** Built, off by default.
 - **Skier, stage 1: legs (0017).** A rigid body on two legs above the boots. Each leg is an actuated 6-DOF joint: an impedance toward a target pose, saturating strength, a force–velocity limit along the leg and skeleton stops. Its modes are absorb, stiff, tuck and extend. The body acts on the skis only through the legs; its values are game feel. On the bench (`Corner::build_skier`) the drive still holds the body's roll, so the edge.
+- **Air drag on the skier ([0023](decisions/0023-air-drag-on-the-skier.md), 2026-12-15; on by default, `DRAG=0` off).** The drag is −½ρ·C_dA·|u|·u. C_dA is linear in the legs' mean length, 0.23 m² in a tuck to 0.66 m² straight: the catalogue's range, in the form of Supej et al. 2013. ρ is 1.0 kg/m³, and the wind is a field. It acts at the centre of mass of the body and boots, so it turns no one in the air. The posture lags one step. The rigid carriage has no drag, so its runs read the snow alone.
 - **Dev viewer.** `clients/dev` runs the cornering bench in a browser on the WASM core: the turn from above, load along the ski, groove sections. Single-threaded, about 8× slower than real time on a desktop browser. Published privately as the artifact "Edge carve bench".
 
 ## What the bench shows (one ski or two on a carriage, or a skier on legs)
@@ -81,10 +82,10 @@ docs/      this file, decisions, constants, provenance, references, validation;
 - **The skier on legs (0017).**
   - Glide, carve, dip and sinkage match the carriage: the legs add nothing to the snow.
   - The held hockey stop no longer hops: 1.2 W against 1.7 W on the pair carriage.
-  - Absorbing over a 0.4 m kicker at 20 m/s, the skier flies 0.67 s and lands at 4.2 W, against 2.2 s and 8.1 W for the carriage (catalogue 11.13).
-  - Stiff legs on that kicker pitch the skier forward off the lip (0.84 rad/s). It lands 42° over and falls at 1.20 s, which is physics. The earlier spin and 10⁵ J came from the bench's roll hold, whose frame reverses past 90° of pitch. The bench now lets go of a skier tilted past 80°, and the run ends there. It cost 25× real time with 1755 retries, and now 7× with 4 (0017, "The stiff landing, examined", 2026-12-15).
+  - Absorbing over a 0.4 m kicker at 20 m/s, the skier flies 0.69 s and lands at 4.3 W, against 2.2 s and 8.1 W for the carriage (catalogue 11.13; with air drag, 0023).
+  - Stiff legs on that kicker pitch the skier forward off the lip. It lands 31° over and falls at 1.25 s, which is physics. Without drag it landed 42° over and fell at 1.20 s: on the ramp the drag pitches the skier back. With the drag put on the body, above the centre of mass, the stiff skier landed, so this fall is marginal (0023). The earlier spin and 10⁵ J came from the bench's roll hold, whose frame reverses past 90° of pitch. The bench now lets go of a skier tilted past 80°, and the run ends there. It cost 25× real time with 1755 retries, and now 7× with 4 (0017, "The stiff landing, examined", 2026-12-15).
   - A tuck-then-extend jump on the flat gives 0.40 s of air.
-  - All 7 skier checks pass. The legs add no measurable cost per step.
+  - With air drag, 6 of 7 skier checks pass. 3.11 fails at the band's edge: R_path 21.3 m against a lower end of 21.7 m, with the ski's own line at 21.2 m. Without drag it reads 22.6 m. The slower skier follows the line more closely (0023). The legs and the drag add no measurable cost per step.
 
 ## Cost
 - **Budget (decided 2026-12-09):** the ski physics is openly the game's main CPU cost. Target machine: a ~$3k desktop, 16 cores, single-thread speed ≈ 1.7× this VM.
@@ -132,7 +133,7 @@ The pushed game branch leaves `core/`, `bench/` and `wasm/` byte-identical to `a
 - **External roll couple** (PD 1200 N·m/rad, 24 N·m·s/rad, capped at 120 N·m) toward an edge-angle target. This departs from Principles 1 and 4, within 0018's skier-side change.
 - **Hidden yaw rotor with unlimited travel.** It is internal and conserves momentum, but its feedback on slip straightens a flat ski in neutral, and no skier can counter-rotate without limit. It needs a travel limit.
 - **Sideslip edge assist, on by default:** up to 5° of extra edge request from the measured slip. It is in the request path, so it is game side under AGENTS.md, but it is an assist and should be named as one.
-- One ski is solved and two are drawn. Air drag uses the sledge's quadratic law on the suspended mass.
+- One ski is solved and two are drawn. Air drag uses the sledge's quadratic law on the suspended mass, at ½ρC_dA = 0.115 kg/m: C_dA 0.23 m², a held tuck. Core now has the drag that follows the legs (`edge_core::skier::AirDrag::skier`, 0023) for when the game's skier has them.
 - Not reviewable: `codex/pc-launch` (base `b76f938`, the Rust bridge `descent/src/bridge.rs`) is only on the Windows machine.
 
 ## Next

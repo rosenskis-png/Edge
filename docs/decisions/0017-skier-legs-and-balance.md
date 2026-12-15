@@ -115,6 +115,7 @@ Skier against the carriage with the same two skis 0.25 m apart (`PAIR=0.25`), St
 - **The reading.** The crash is physics: stiff legs off a 0.4 m kicker at 20 m/s pitch the skier onto its nose. What the run reported after the landing was the hold's: the spin, 6.4 W and the 1.87 s off the snow (the skis thrown about). The run now reads 0.69 s off the snow, 4.6 W, fell at 1.20 s. It costs 7× real time with 4 retries.
   - Catalogue 11.13 still passes, but by 0.01 s: absorbing 0.68 s, stiff 0.69 s, the rigid carriage 2.08 s. Air is counted at the skis, and the stiff skier's pitched tips find the snow early. The body separates the two modes: it rises 0.77 m above its start absorbing and 0.94 m stiff.
 - **Still open.** A fallen skier needs contact between the body and the snow, or the game ends the run (0013).
+- **Standing (2026-12-15, [0023](0023-air-drag-on-the-skier.md)):** with air drag on the skier, the stiff skier leaves the lip turning at 0.66 rad/s, lands pitched 31° forward and falls at 1.25 s; absorbing lands at 3°. With the drag put on the body, 0.15 m above the centre of mass, the stiff skier landed: the fall is marginal.
 
 ## Open
 1. The stiff landing's spin (Reading 4). **Standing (2026-12-15):** found, the bench's hold ("The stiff landing, examined").

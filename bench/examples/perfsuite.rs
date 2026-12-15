@@ -47,7 +47,7 @@
 //! and an index to `dir/index.json`, for the replay viewer
 //! (`bench/viewer.sh`, `bench/viewer/index.html`).
 use edge_bench::corner::{Corner, CornerSpec, SkierSpec};
-use edge_core::skier::{Balance, LegMode, Legs, Sense};
+use edge_core::skier::{AirDrag, Balance, LegMode, Legs, Sense};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Quat, Vec3, det};
 use edge_core::ski::{ColumnContact, ColumnSettings, Discretization, SkiModel};
@@ -540,7 +540,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     let mut c = match (rider, pair) {
         (Rider::Carriage, Some(st)) => Corner::build_pair(&spec, st),
         (Rider::Carriage, None) => Corner::build(&spec),
-        (_, st) => Corner::build_skier(&spec, st.unwrap_or(0.0), &SkierSpec { lean: Some(lean), ..SkierSpec::default() }),
+        (_, st) => Corner::build_skier(&spec, st.unwrap_or(0.0), &SkierSpec { lean: Some(lean), drag: std::env::var("DRAG").as_deref() != Ok("0"), ..SkierSpec::default() }),
     };
     let nski = if pair.is_some() { 2.0 } else { 1.0 };
     if sc.wave > 0.0 {
@@ -738,8 +738,13 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     // the largest load over any 0.1 s.
     let (mut run_len, mut stop_t, mut stop_s, mut turn) = (0.0, None, f64::NAN, 0.0);
     let mut speeds: Vec<(f64, f64)> = Vec::new();
+    // The speed the skier's air drag has taken (m/s): its force along the
+    // body's velocity over every body's mass, summed over the steps. The
+    // glides add it back, so their μ reads the snow alone.
+    let m_all = c.world.bodies.iter().map(|b| b.mass).sum::<f64>();
+    let (mut drag_lost, mut drag_pts): (f64, Vec<(f64, f64)>) = (0.0, Vec::new());
     // The weight across the snow: every body's mass at g cos α.
-    let w0 = c.world.bodies.iter().map(|b| b.mass).sum::<f64>() * g_n;
+    let w0 = m_all * g_n;
     let (mut air, mut peak) = (0.0, 0.0f64);
     let kw = ((0.1 / h).round() as usize).max(1);
     let (mut win, mut win_sum) = (std::collections::VecDeque::with_capacity(kw + 1), 0.0);
@@ -874,8 +879,15 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             if stop_t.is_none() && vh < 0.2 && sc.v > 1.0 {
                 (stop_t, stop_s) = (Some(c.world.t), run_len);
             }
+            if let Some(id) = c.drag {
+                let vn = b.v.norm().max(1e-9);
+                let d = c.world.system::<AirDrag>(id);
+                let vd = d.velocity(&d.on.iter().map(|o| c.world.bodies[o.0].state()).collect::<Vec<_>>());
+                drag_lost -= d.force(vd).dot(b.v) / vn / m_all * h;
+            }
             if i % every == 0 {
-                speeds.push((c.world.t, b.v.norm()));
+                speeds.push((c.world.t, b.v.norm() + drag_lost));
+                drag_pts.push((c.world.t, drag_lost));
             }
             let load = snow_load(&c);
             if load < 0.01 * w0 {
@@ -1052,7 +1064,13 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             let a = fit_slope(&speeds, 0.5, t_end);
             let mu = (g * sa - a) / (g * ca);
             out.val = mu;
-            Some((format!("a = g(sin α − μ cos α), {mu_txt} (no air drag here)"), format!("a {a:.2} m/s², μ {mu:.3}"), in_mu(mu)))
+            match c.drag {
+                Some(_) => {
+                    let ad = fit_slope(&drag_pts, 0.5, t_end);
+                    Some((format!("a = g(sin α − μ cos α), less air drag, {mu_txt}"), format!("a {:.2} m/s² (air drag {ad:.2}), μ {mu:.3}", a - ad), in_mu(mu)))
+                }
+                None => Some((format!("a = g(sin α − μ cos α), {mu_txt} (no air drag here)"), format!("a {a:.2} m/s², μ {mu:.3}"), in_mu(mu))),
+            }
         }
         Check::GlideOut => {
             let (ms, mt) = stop_t.map_or((f64::NAN, f64::NAN), |t| (sc.v * sc.v / (2.0 * g * stop_s), sc.v / (g * t)));
