@@ -2,6 +2,14 @@
 
 Edge is a ski game built on real ski–snow physics. Read `docs/HANDOFF.md` first: the current state, open items and the next step. The game is planned in decision 0018 (ski-first, offline on a phone); it changes some README principles for the skier side, at the user's request. `README.md` holds the vision and the principles every change is judged against.
 
+## Division of work (the user, 2026-12-15)
+Two agents work here. Claude owns the physics and realism and keeps `main` clean. Codex (ChatGPT) owns the game: graphics, Blender, Unreal, gameplay. `AGENTS.md` sets the boundary, and the game agent reads it. In short:
+- Claude's area is `core/`, `bench/`, `wasm/`, `clients/dev/`, `docs/`, `README.md`, `CLAUDE.md` and `AGENTS.md`, on `main` and `claude/*`. Codex's area is `descent/` and the off-repo Unreal project, on `codex/*`.
+- The game decides what the skier asks for, and the physics decides what that does. Code that turns a request into force (the game's mount, roll couple, yaw rotor, suspension, air drag), snow and ski parameters, the tolerance and the step are physics. When they sit in game code, review them; don't leave them to the game.
+- Don't edit `descent/` or push to `codex/*`. Read the game branches to review physics departures, and record the review in `docs/HANDOFF.md` ("The game: physics review"). Answer requests in `descent/REQUESTS.md` on `main`.
+- Physics flows one way: the game merges `main`. Nothing merges from a game branch into `main`. A piece of game code that becomes physics is rewritten or moved here, with provenance.
+- When the boundary moves, update `AGENTS.md` in the same commit.
+
 ## Build and check
 - `cargo build --release` and `cargo test --release --workspace`. A full release build takes ~1–2 min on 4 cores.
 - **Quick tier, after every change:** `bench/golden.sh`. These are bit-identical digests of four short runs. A change meant to leave the physics alone must leave them unchanged. Use `bench/golden.sh threads` when touching threading.

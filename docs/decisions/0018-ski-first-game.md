@@ -2,6 +2,7 @@
 
 **Status:** planned 2026-12-11, revised the same day after discussion with the user.
 - **Standing (2026-12-13, the user):** the game's target is a desktop computer. The phone was always a development tool and stays one. So real time on a phone no longer holds the step at 2 ms (0020).
+- **Standing (2026-12-15, the user):** the game is now built by a second agent (Codex) on `codex/*` branches, on a pinned `main` (`AGENTS.md`). The snow and skier work this record gives to the game's thread now belongs to the physics thread. The game sends it as requests (`descent/REQUESTS.md`), and its departures are reviewed in `docs/HANDOFF.md`.
 - It is for a new thread, on its own branch, deployed to GitHub Pages. It is a tangent to learn from, not the core game, and nothing in it is built on `claude/column-contact`.
 - It replaces 0013's plan for the playable build.
 - The snow work it needs, it does itself ("Snow work the tangent does itself"), with every departure in a ledger. Whatever proves out comes back to main through the snow thread later.

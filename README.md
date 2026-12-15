@@ -2,7 +2,7 @@
 
 A big-mountain freeride ski game built on real ski–snow physics: a body standing on two flexible skis, on snow that behaves like a layered material. It is not a vehicle driving down a road.
 
-**Status (2026-12-10):** Milestone 1 is mostly passed on the bench (below). The physics core (flexible ski, column snow contact with plastic memory, implicit solver) runs on test rigs with no skier; there is no game yet. A playable prototype exists on a separate branch, with departures for speed ([decision 0013](docs/decisions/0013-playable-prototype.md)); its snow and ski lessons are on main ([0014](docs/decisions/0014-curved-terrain-and-airtime.md)). For the current state, see [docs/HANDOFF.md](docs/HANDOFF.md). This document is the vision and the rules everything gets measured against.
+**Status (2026-12-15):** Milestone 1 is mostly passed on the bench (below). The physics core (flexible ski, column snow contact with plastic memory, implicit solver) runs on test rigs. A playable slice with one physical ski (Larkspur GS) is built on the game branch `codex/edge-replay`, on a pinned core, with departures for play that are reviewed in [docs/HANDOFF.md](docs/HANDOFF.md). The physics is on `main` and the game on `codex/*`; [AGENTS.md](AGENTS.md) says who owns what. For the current state, see [docs/HANDOFF.md](docs/HANDOFF.md). This document is the vision and the rules everything gets measured against.
 
 ---
 

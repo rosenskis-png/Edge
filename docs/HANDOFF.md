@@ -1,6 +1,6 @@
-# Handoff: state at 2026-12-13
+# Handoff: state at 2026-12-15
 
-Edge is a ski game built on real ski–snow physics ([README](../README.md): the vision and the rules). The physics core runs on test benches; there is no game yet. The next step is a dev-playable prototype: [decision 0013](decisions/0013-playable-prototype.md).
+Edge is a ski game built on real ski–snow physics ([README](../README.md): the vision and the rules). The physics core runs on test benches. The game is built by a second agent (Codex) on `codex/*` branches, on a pinned `main` ([AGENTS.md](../AGENTS.md) sets the division, 2026-12-15). This file is the physics state. The game's state lives in `descent/HANDOFF.md` on the game branch.
 
 This file is the current state only. History lives in the decision records ([index](decisions/README.md)) and in git. Earlier versions of this file were a running log; it was rewritten on 2026-12-09 when the replaced station contact was removed from the code.
 
@@ -9,13 +9,14 @@ This file is the current state only. History lives in the decision records ([ind
 - [decisions/0010-column-contact.md](decisions/0010-column-contact.md): the contact, its results, its open items, and the cost work (long; read its Status, Design and Open sections first).
 - [constants.md](constants.md): every value and its source. [provenance.md](provenance.md): every mechanism and what it rests on. [references.md](references.md): every source, and where the full texts are.
 - [validation.md](validation.md): how changes are checked (quick tier after every change, reference tier after a physics change).
-- `CLAUDE.md` at the repo root: working rules for Claude sessions.
+- `CLAUDE.md` at the repo root: working rules for Claude sessions. `AGENTS.md`: who owns what, and the rules for the game agent.
 
 ## Archive points
 - Branch `claude/archive-2026-12-09-before-cleanup` (commit d07e816): the last state with the station contact (`core/src/ski/contact.rs` in full), the grid-edge memory (`core/src/snow/memory.rs`, decision 0009), its tests (`core/tests/contact.rs`) and the station-only examples (`machining`, `lateral_shear`, `contactcmp`, `jaccheck`, `touchdown`, `settle`). Results quoted in decisions 0002, 0003, 0007 and 0009 were run on that code.
 - `claude/funny-planck-msb690` and `claude/youthful-mayer-q9rsw9` are fully contained in `main`. `claude/confident-carson-fyu2wi` is an abandoned line: never merge it.
 - `claude/bold-faraday-88cxv9` and `claude/functional-game`: the playable prototype (0013), built in another session as an iPhone browser game. It departs from main on purpose (an upright assist, coarse fidelity, early Newton acceptance); its `docs/functional-branch.md` lists each departure. Don't merge it into main. Its snow and ski lessons moved to main in [0014](decisions/0014-curved-terrain-and-airtime.md).
 - Day-to-day work is on `claude/column-contact`, pushed to `main` as well.
+- The game: `codex/edge-replay` is the live game branch on GitHub (First Descent, then Larkspur GS, on `ab4189f`). The Windows machine is ahead of it on `codex/pc-launch`, which is not pushed. `codex/first-descent` is contained in it. `codex/single-ski-lab` is the earlier lab, built on `claude/stoic-allen-7311eq` (0018's thread).
 
 ## Repository map
 ```
@@ -111,6 +112,17 @@ docs/      this file, decisions, constants, provenance, references, validation;
 7. **The sledge gate (0007)**, re-run on columns with the aged reload ([0019](decisions/0019-free-yaw-and-grip-cap.md), 2026-12-12; the bench now tilts gravity over flat snow): Δ 2.46 m (GS) and 10.56 m (CA) with μ_k 0.04, 13–15 % fast. With μ_k fitted to the light-barrier times (0.08 / 0.07): Δ 3.64 m / 6.51 m. Mössner's elastic model gives 2.32 / 10.47 m, their hypoplastic 0.85 / 0.70 m. **Parked 2026-12-13:** two independent photogrammetric estimates put the stance at 0.43 m and the whole-sledge centre of mass at 0.34 m, centred, which brackets the assumed geometry. At that geometry Δ barely moves and the sledge still tips late. The gate stays a detector and is not fitted further; 0019 lists the two diagnostics to run if it is reopened. GS carves about 12 % tighter than the track from the start, the same at every μ. Past the fall line the sledge tips: the unsourced stance and centre-of-mass height decide it. About 4 min per run at 1 ms.
 8. **Landings and fast skids at fine cells** (0014 Open 2–6): a flat landing touches the whole base (10⁵ columns or more at sub-mm cells). Fast skids pay for their swept trail (2–2.7× since 0014). The end pose can stray past the 2 mm sweep margin at a landing. Height-field lookups run per column.
 9. **Smaller items:** lateral-force aliasing at section creases (0010 Open); the γ effect on steep faces (0003 d); μ_c's dependence on snow state; elastic-branch damping (Mellor tan δ); the crust coupled to the moving contact (0011); unsourced constants (μ_s, z_ref, rig constants, ski torsion and loss factors); the rig's energy total omits the bristle's stored energy; `World::solve_static` has no friction.
+
+## The game: physics review (2026-12-15, `codex/edge-replay` at cfe0a07)
+The pushed game branch leaves `core/`, `bench/` and `wasm/` byte-identical to `ab4189f`. (`b1a5238` rolled back 0019/0020, and `4b6e079` restored them, so nothing built in between ran on the current snow.) Its speed comes from play settings, not from faster physics. Departures from the physics defaults, for review:
+- **Tolerance 1e-3** on both Newton tolerances (core default 1e-12), inherited from 0018's game defaults. It is fine for play. Its results are not evidence.
+- **Snow:** `Snowpack::crush("Soft 1 cm", 1.5 kPa, 0.2 MPa/m)`, 50× softer in hardening than Federolf's soft piste. 0018 allowed a soft snow that sinks 1–5 cm. On a GS course at 62° edge it is far from race snow, and it is probably also what keeps the step and the cell cheap. It is the first thing to revisit for realism.
+- **The step:** 1/750 s, switching to 1/1500 s at 43° of *requested* edge and back at 37°. This meets 0020's rule today: 0.745 ms allowed at 62°, and 1/750 s is legal to 46.4°. But the thresholds are fixed by hand on the request, not the actual edge, with about 3° of margin. Asked: use `Snowpack::step_limit` on the actual edge.
+- **External roll couple** (PD 1200 N·m/rad, 24 N·m·s/rad, capped at 120 N·m) toward an edge-angle target. This departs from Principles 1 and 4, within 0018's skier-side change.
+- **Hidden yaw rotor with unlimited travel.** It is internal and conserves momentum, but its feedback on slip straightens a flat ski in neutral, and no skier can counter-rotate without limit. It needs a travel limit.
+- **Sideslip edge assist, on by default:** up to 5° of extra edge request from the measured slip. It is in the request path, so it is game side under AGENTS.md, but it is an assist and should be named as one.
+- One ski is solved and two are drawn. Air drag uses the sledge's quadratic law on the suspended mass.
+- Not reviewable: `codex/pc-launch` (base `b76f938`, the Rust bridge `descent/src/bridge.rs`) is only on the Windows machine.
 
 ## Next
 **The game is planned in [0018](decisions/0018-ski-first-game.md)** (the user, 2026-12-11): skis first. A point-mass body sits on two legs whose force acts along a line through the centre of mass, with capped joint moments, goal-pressure absorption and no reflex delay. The skier's efforts stay human-sized, and there is no jointed body until the skis feel right. A lift-served mountain, played offline on an iPhone at close to real time. **Standing (the user, 2026-12-13):** the target is a desktop computer; the phone was always a development tool and stays one. It is a tangent to learn from, built by a new thread on its own branch and GitHub Pages. That thread does the snow work it needs itself, with a departure ledger: a soft snow that sinks 1–5 cm, columns along the normal (Open 4), the angulation hold, free-yaw stability. What proves out comes back here. Before 0018: the skier was to be rebuilt in a separate thread (the user, 2026-12-10). Stage 1's legs and a parked stage-2 attempt are in 0017, with its lessons and the user's notes: the ankle is locked in a ski boot, and the start pose needs revisiting. This thread continues on snow physics. Then decision [0013](decisions/0013-playable-prototype.md): a dev-playable prototype with a simple skier (balance and strength), body controls with a moderate rider assist, simple graphics, and a recorder for every stretch where the physics falls behind real time.
