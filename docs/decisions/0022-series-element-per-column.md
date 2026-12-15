@@ -120,6 +120,7 @@ The three conditions above are met: the cycle is the driven rig's, the cost is m
       - age rule: 13.16 / 12.23 / 11.19 / 10.37 at 1 / 0.125 / 0.0625 / 0.03125 ms, still moving by 0.8 a halving.
       - The windows after it (the hop) agree within about 10 % from 1 ms down: 0.94–1.15, 0.48–0.57 and 0.94–1.07 m/s² for 20–80 ms, series element.
       - So at 1 ms an impact on stiff snow reads about 23 % harder than converged: the implicit step damps the fast contact mode, and more of the kick's momentum goes into the snow. The element converges faster in h than the age rule, whose ages are counted in steps.
+      - A skier on legs does not see it: the absorbing skier's kicker landing (0017) reads 4.2 W and 0.67–0.68 s of air at h 2, 1, 0.5 and 0.25 ms.
 - **Two tests changed with the law, neither loosened.**
   - `flat_press_gives_hardness_times_volume` pressed virgin hard snow 0.15 mm in one 1 ms step. Under the element that press is fast and reads 10 % stiffer (the rate effect above). Mössner's presses are quasi-static, so it now presses over a 1 s step, in which the Kelvin strain relaxes, and holds to 1e-9 as before.
   - `plunge_gains_rho_star_v_squared` took its crushing area from the force over p_v at the depth. A 5 m/s crush now stands above p_v, so that estimate ran 0.4 % high. It now takes the flat face's area and holds to 1e-9 (was 1e-3).
