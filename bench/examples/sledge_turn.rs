@@ -174,7 +174,7 @@ fn main() {
         pitch_kr: env("PITCH_KR").unwrap_or(0.0),
         h,
         disc: Discretization::default(),
-        columns: ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ..ColumnSettings::default() },
+        columns: ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), inertia: std::env::var("INERTIA").as_deref() != Ok("0"), ..ColumnSettings::default() },
     };
     let prof = SkiProfile::new(r.ski.clone());
     let mut sl = Sledge::build(&spec);

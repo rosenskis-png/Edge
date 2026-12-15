@@ -29,7 +29,7 @@ run() {
 }
 CO=$B/cornering
 # Native/WASM identity (needs the wasm32 target and node).
-run identity "identical, 9dda74c3be7d7325 at 1000 steps" "identical|native|wasm" sh wasm/identity.sh 1000
+run identity "identical, e2ebd547f7b69b14 at 1000 steps" "identical|native|wasm" sh wasm/identity.sh 1000
 # Carve at 8 m/s, 35°, DEMAND 0.5, pitch free: cell and step ladders, reference sweep (0010 Results).
 for cell in 0.5 0.25 0.125; do
     run "carve8-cell$cell" "R_path 21.9 m, ratio 1.00 (0.5 mm; 22.2 before the aged reload, 0019)" "second half" PITCH_FREE=1 V=8 DEMAND=0.5 EDGE=35 CELL=$cell $CO gs
@@ -44,10 +44,10 @@ run carve40-sweep-all "R_path 27.4 m (h 1 ms, Newton 1e-7 with chord; 26.8 befor
 for v in 8 14; do
     run "speed$v" "v 8: R_path 22.3, ratio 1.00; v 14: R_path 31.6, ratio 0.71 (before 0019: 22.7, 0.99; 37.1–37.2, 0.61)" "second half" V=$v EDGE=35 $CO gs
 done
-run hold170 "drift 1.388 mm at 0.3 s, 1.647 mm at 1.5 and at 3 s (no creep), Newton 1e-7 with chord (before 0019: 1.070, 1.195; at 1e-6 0.955, 1.135)" "^ +(0\.30|1\.50|3\.00) " V=0 F=-170 T=3 EDGE=35 $CO gs
+run hold170 "drift 1.302 mm at 0.3 s, 1.584 mm at 1.5 and at 3 s (no creep), Newton 1e-7 with chord (before 0021: 1.388, 1.647; before 0019: 1.070, 1.195; at 1e-6 0.955, 1.135)" "^ +(0\.30|1\.50|3\.00) " V=0 F=-170 T=3 EDGE=35 $CO gs
 # Steady skid (0010 Results), cell and step ladders and the reference sweep.
 for args in "CELL=0.5 H=2" "CELL=0.25 H=2" "CELL=0.5 H=1" "CELL=0.5 H=2 SWEEP_EDGES=all"; do
-    run "skid45-$(echo $args | tr ' =' '_-')" "drag 0.445, side +0.682 (−30°, 45 m/s; the all sweep 0.449, +0.689; before 0019 0.391, +0.588)" "snow force|second half" $args V=45 EDGE=35 DRIVE=path SLIP=-30 PITCH_FREE=1 T=0.5 $CO gs
+    run "skid45-$(echo $args | tr ' =' '_-')" "drag 0.417, side +0.634 (−30°, 45 m/s; 0.418, +0.635 at 0.25 mm; the all sweep 0.420, +0.640; before 0021 0.445, +0.682; before 0019 0.391, +0.588)" "snow force|second half" $args V=45 EDGE=35 DRIVE=path SLIP=-30 PITCH_FREE=1 T=0.5 $CO gs
 done
 # Machining with crushing friction against Tada (0010 Results).
 run tada "average piste at 0.25 mm, 15/30/45/60°: F_c/N 0.414 / 0.723 / 1.084 / 1.789 (tan Ψ + 0.146 / 0.146 / 0.084 / 0.057; before 0019 0.408 / 0.711 / 1.068 / 1.776)" "F_c/N" MU_CRUSH=0.15 CELLS=0.5,0.25 STATE=1 $B/colmachining 700

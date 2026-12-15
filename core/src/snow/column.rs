@@ -28,11 +28,19 @@ pub struct Layer {
     pub capacity: f64,
 }
 
+/// [`ColumnLaw`]'s inversion table: decades of σ from 1 Pa, and points per decade.
+const TABLE_DECADES: usize = 9;
+const TABLE_PER_DECADE: usize = 16;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnLaw {
     layers: Vec<Layer>,
     /// [`ColumnLaw::linear_hardness`], kept: the pressure asks it per call.
     linear: Option<f64>,
+    /// A nonlinear law's (δ(σ), σ) at σ = 10^(k/16) Pa, 1 Pa to 1 GPa:
+    /// each inversion starts inside its bracket, so Newton takes a few
+    /// steps where a cold start took tens (numerical only: the same root).
+    table: Vec<(f64, f64)>,
 }
 
 impl ColumnLaw {
@@ -40,8 +48,11 @@ impl ColumnLaw {
         assert!(!layers.is_empty(), "a snowpack needs at least one layer");
         assert!(layers.iter().any(|l| l.capacity.is_infinite()), "the bottom of the column must stay finite-stiff (one layer with infinite capacity)");
         assert!(layers.iter().all(|l| l.hardness > 0.0 && l.capacity > 0.0));
-        let mut law = Self { layers, linear: None };
+        let mut law = Self { layers, linear: None, table: Vec::new() };
         law.linear = law.layers.iter().all(|l| l.capacity.is_infinite()).then(|| law.max_slope());
+        if law.linear.is_none() {
+            law.table = (0..=TABLE_DECADES * TABLE_PER_DECADE).map(|k| det::exp(k as f64 * (std::f64::consts::LN_10 / TABLE_PER_DECADE as f64))).map(|s| (law.sinkage(s).0, s)).collect();
+        }
         law
     }
 
@@ -91,7 +102,10 @@ impl ColumnLaw {
         if let Some(h) = self.linear_hardness() {
             return ke * dp / (ke - h);
         }
-        let mut s = 0.0;
+        // From the table's last σ below the root (h is increasing, so the
+        // start stays below it and Newton still rises monotonically).
+        let k = self.table.partition_point(|&(d, s)| ke * d - s - ke * dp < 0.0);
+        let mut s = if k == 0 { 0.0 } else { self.table[k - 1].1 };
         for _ in 0..100 {
             let (d, dd) = self.sinkage(s);
             let next = s - (ke * d - s - ke * dp) / (ke * dd - 1.0);
@@ -150,15 +164,30 @@ impl ColumnLaw {
         if let Some(h) = self.linear_hardness() {
             return h * delta;
         }
-        // δ(σ) is increasing and concave; bracket and Newton.
-        let mut lo = 0.0;
-        let mut hi = delta * self.layers.iter().map(|l| l.hardness).fold(0.0, f64::max).max(1.0);
+        // δ(σ) is increasing and concave; bracket and Newton. The table
+        // brackets δ where it reaches.
+        let k = self.table.partition_point(|&(d, _)| d < delta);
+        let (mut lo, mut hi) = if k > 0 && k < self.table.len() {
+            (self.table[k - 1].1, self.table[k].1)
+        } else {
+            (0.0, delta * self.layers.iter().map(|l| l.hardness).fold(0.0, f64::max).max(1.0))
+        };
+        if k == self.table.len() && k > 0 {
+            lo = self.table[k - 1].1;
+            hi = hi.max(lo * 2.0);
+        }
         // Grow `hi` until it brackets (saturating layers can need more).
         while self.sinkage(hi).0 < delta {
             lo = hi;
             hi *= 4.0;
         }
-        let mut s = delta * self.initial_hardness();
+        let mut s = if k > 0 && k < self.table.len() {
+            // Linear in δ across the bracket.
+            let ((d0, s0), (d1, s1)) = (self.table[k - 1], self.table[k]);
+            s0 + (s1 - s0) * (delta - d0) / (d1 - d0)
+        } else {
+            delta * self.initial_hardness()
+        };
         if !(s > lo && s < hi) {
             s = 0.5 * (lo + hi);
         }

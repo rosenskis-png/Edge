@@ -97,6 +97,12 @@ pub struct ColumnSettings {
     /// Half-width ε (m) over which the column law's corners are rounded
     /// ([`edge_core::snow::ColumnEval`]; 0: sharp).
     pub round: f64,
+    /// The momentum of the snow the crush front takes up (decision 0021):
+    /// the crushing part of each face (crush weight χ) carries ρ*·v_n²
+    /// more, v_n = t_n/h its advance along its normal since the last
+    /// commit, ρ* = [`Snowpack::front_density`]. On by default; a snow
+    /// with no density has none.
+    pub inertia: bool,
 }
 
 /// Default [`ColumnSettings::round`] (decision 0010, 2026-12-09): 1 µm
@@ -105,7 +111,7 @@ pub const COLUMN_ROUND: f64 = 1.0e-6;
 
 impl Default for ColumnSettings {
     fn default() -> Self {
-        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false, round: COLUMN_ROUND }
+        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false, round: COLUMN_ROUND, inertia: true }
     }
 }
 
@@ -137,6 +143,10 @@ struct ElemEval<T: Real> {
     load: T,
     z_trial: Vec3<T>,
     friction: Vec3<T>,
+    /// The part of `force` that is the momentum of crushed snow (0021),
+    /// and the mass the crush front took up this step (kg).
+    inertia: Vec3<f64>,
+    front_mass: f64,
 }
 
 /// Sweep candidate of one column: the deepest swept point and where it is.
@@ -472,6 +482,9 @@ struct TriRec {
     crush: bool,
     mo: Moments,
     mc: Moments,
+    /// Moments of the columns' crush weight χ (the crush front's momentum,
+    /// decision 0021), with its slope in δ.
+    mi: Moments,
     swept: (usize, usize),
     rel: (usize, usize),
 }
@@ -639,6 +652,10 @@ pub struct ColumnContact {
     reload: crate::snow::columns::Reload,
     /// Columns in contact at the last commit.
     pub last_columns: usize,
+    /// At the last commit: the snow force's inertial part (0021) and the
+    /// mass the crush front took up that step (kg).
+    pub last_inertia: Vec3,
+    pub last_front_mass: f64,
 }
 
 /// a × b for a over T and b in f64.
@@ -770,6 +787,8 @@ impl ColumnContact {
             t: 0.0,
             reload: Default::default(),
             last_columns: 0,
+            last_inertia: Vec3::ZERO,
+            last_front_mass: 0.0,
         }
     }
 
@@ -890,11 +909,16 @@ impl ColumnContact {
     /// Snow force on the whole ski without friction, and the friction load
     /// N, at `states` (for prescribed-motion benches).
     pub fn snow_force(&self, snow: &Snow, states: &[BodyState<f64>]) -> (Vec3, f64) {
+        self.snow_force_h(snow, states, 0.0)
+    }
+    /// [`Self::snow_force`] at the end of a step of `h` (s) from the last
+    /// commit: with the crush front's momentum (0021) where it is on.
+    pub fn snow_force_h(&self, snow: &Snow, states: &[BodyState<f64>], h: f64) -> (Vec3, f64) {
         let (mut f, mut n) = (Vec3::ZERO, 0.0);
         for e in 0..self.elems.len() {
             let (a, b) = self.elem_states(e, states);
             let sw = self.scan(e, snow, &a, &b);
-            let ev = self.eval(e, snow, &a, &b, 0.0, &sw, None, None);
+            let ev = self.eval(e, snow, &a, &b, h, &sw, None, None);
             f += ev.force;
             n += ev.load;
         }
@@ -1174,6 +1198,9 @@ impl ColumnContact {
         let dz: Vec<f64> = vv.iter().map(|q| z0(q.x, q.y) - q.z).collect();
         // Crushing friction: travel since the last commit.
         let travel = |r: usize| -> Option<Vec3> { self.ring_last[first_ring + r].map(|q0| pv[r] - q0) };
+        // The crush front's momentum (0021): only with a travel to give
+        // the faces a speed.
+        let inert_pack = self.settings.inertia && pack.front_density() > 0.0;
         // Recording: every lower triangle of each strip with its plan box,
         // for the depth of columns near a crease (`FCol`).
         let band = crease_band();
@@ -1301,7 +1328,8 @@ impl ColumnContact {
                     let bd = sw.bounds;
                     let check_sweep = !sw.is_empty() && i0 <= bd[1] && i1 >= bd[0] && j0 <= bd[3] && j1 >= bd[2];
                     let has_rel = rel1 > rel0;
-                    let (mut mo, mut mc) = (Moments::default(), Moments::default());
+                    let (mut mo, mut mc, mut mi) = (Moments::default(), Moments::default(), Moments::default());
+                    let inert = inert_pack && tr_v.is_some();
                     let sw0 = out.swept.len();
                     let (fc0, fs0) = rec.as_ref().map_or((0, 0), |r| (r.cols.len(), r.special.len()));
                     // The depth (plus margin) is linear over the plan
@@ -1455,9 +1483,14 @@ impl ColumnContact {
                             }
                             let (p, kp, ds) = law.pressure_k(dv, m, kr);
                             mo.add(p, kp, xr, yr);
-                            if crush && p > 0.0 {
+                            if (crush || inert) && p > 0.0 {
                                 let (chi, dchi) = law.crush_weight_k(dv, m, ds, kr);
-                                mc.add(chi * p, chi * kp + dchi * p, xr, yr);
+                                if crush {
+                                    mc.add(chi * p, chi * kp + dchi * p, xr, yr);
+                                }
+                                if inert && (chi > 0.0 || dchi > 0.0) {
+                                    mi.add(chi, dchi, xr, yr);
+                                }
                             }
                             out.raises.push((ii, jj, dv, m));
                             out.ncols += 1;
@@ -1473,11 +1506,11 @@ impl ColumnContact {
                             r.tris.push(FrozenTri { j, k, t3, crush, cols: (fc0, fc1), special: (fs0, fs1), rel: (fr0, r.rel.len()) });
                         }
                     }
-                    if mo.s[0] == 0.0 && sw0 == sw1 {
+                    if mo.s[0] == 0.0 && mi.s[0] == 0.0 && sw0 == sw1 {
                         out.rel.truncate(rel0);
                         continue;
                     }
-                    out.tris.push(TriRec { j, k, t3, o: [o_x, o_y], crush, mo, mc, swept: (sw0, sw1), rel: (rel0, rel1) });
+                    out.tris.push(TriRec { j, k, t3, o: [o_x, o_y], crush, mo, mc, mi, swept: (sw0, sw1), rel: (rel0, rel1) });
                 }
             }
         }
@@ -1529,6 +1562,7 @@ impl ColumnContact {
         let nv = self.sections[first_ring].len();
         let law = snow.pack.column_eval(self.settings.round);
         let half = 0.5 * self.settings.crease_filter * snow.columns.cell();
+        let inert_pack = self.settings.inertia && snow.pack.front_density() > 0.0;
         static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
         // Planes z = a + b·x + c·y of the lower triangles, for the columns
@@ -1544,7 +1578,8 @@ impl ColumnContact {
             let (o_x, o_y) = (q[0].x, q[0].y);
             let dv_ = nval * (1.0 / nval.z);
             let (al, be, ga) = (q[0].z, -dv_.x, -dv_.y);
-            let (mut mo, mut mc) = (Moments::default(), Moments::default());
+            let (mut mo, mut mc, mut mi) = (Moments::default(), Moments::default(), Moments::default());
+            let inert = inert_pack && self.ring_last[first_ring + ft.j].is_some() && self.ring_last[first_ring + ft.j + 1].is_some();
             for &FCol { ii, jj, x, y, zg, m, kr, near } in &fr.cols[ft.cols.0..ft.cols.1] {
                 let (xr, yr) = (x - o_x, y - o_y);
                 let mut zs = al + be * xr + ga * yr;
@@ -1558,9 +1593,14 @@ impl ColumnContact {
                 }
                 let (p, kp, ds) = law.pressure_k(dv, m, kr);
                 mo.add(p, kp, xr, yr);
-                if ft.crush && p > 0.0 {
+                if (ft.crush || inert) && p > 0.0 {
                     let (chi, dchi) = law.crush_weight_k(dv, m, ds, kr);
-                    mc.add(chi * p, chi * kp + dchi * p, xr, yr);
+                    if ft.crush {
+                        mc.add(chi * p, chi * kp + dchi * p, xr, yr);
+                    }
+                    if inert && (chi > 0.0 || dchi > 0.0) {
+                        mi.add(chi, dchi, xr, yr);
+                    }
                 }
                 out.raises.push((ii, jj, dv, m));
                 out.ncols += 1;
@@ -1581,12 +1621,12 @@ impl ColumnContact {
                 out.swept.push(*w);
             }
             let sw1 = out.swept.len();
-            if mo.s[0] == 0.0 && sw0 == sw1 {
+            if mo.s[0] == 0.0 && mi.s[0] == 0.0 && sw0 == sw1 {
                 continue;
             }
             let rel0 = out.rel.len();
             out.rel.extend_from_slice(&fr.rel[ft.rel.0..ft.rel.1]);
-            out.tris.push(TriRec { j: ft.j, k: ft.k, t3, o: [o_x, o_y], crush: ft.crush, mo, mc, swept: (sw0, sw1), rel: (rel0, out.rel.len()) });
+            out.tris.push(TriRec { j: ft.j, k: ft.k, t3, o: [o_x, o_y], crush: ft.crush, mo, mc, mi, swept: (sw0, sw1), rel: (rel0, out.rel.len()) });
         }
     }
 
@@ -1805,13 +1845,16 @@ impl ColumnContact {
         let mut first = Vec3::<T>::zero();
         let mut ncols = *pncols;
         let mut max_sink = *pmax;
+        let inert = self.settings.inertia && pack.front_density() > 0.0;
+        let rho_star = pack.front_density();
+        let (mut inertia, mut front) = (Vec3::ZERO, 0.0);
         if let Some(col) = collect.as_deref_mut() {
             // A column reloaded within its memory keeps it (the memory
             // holds the max): only those pushed past it are raised.
             col.raises.extend(praises.iter().map(|&(ii, jj, dv, m)| (ii, jj, plastic(pack, dv), m)).filter(|r| r.2 > r.3).map(|(ii, jj, v, _)| (ii, jj, v)));
         }
         for rec in tris.iter() {
-            let TriRec { j, k, t3, o: [o_x, o_y], crush, mo, mc, .. } = *rec;
+            let TriRec { j, k, t3, o: [o_x, o_y], crush, mo, mc, mi, .. } = *rec;
             let swept = &sweptv[rec.swept.0..rec.swept.1];
             let rel = &relv[rec.rel.0..rec.rel.1];
             // Over T: plane, barycentric coefficients, force direction.
@@ -1848,6 +1891,34 @@ impl ColumnContact {
             let (da, db, dg) = (pert(alpha), pert(beta), pert(gamma));
             let [mut s0, mut sx, mut sy] = mo.lift(da, db, dg);
             let [mut k0, mut kx, mut ky] = if crush { mc.lift(da, db, dg) } else { [T::zero(), T::zero(), T::zero()] };
+            // The crush front's momentum (decision 0021): the snow a face
+            // crushes leaves at its normal speed v_n = t_n/h (t_n the
+            // face's advance along its normal since the last commit), so
+            // the crushing part of its contact carries ρ*·v_n² more (ρ* =
+            // ρ₀ρ₁/(ρ₁ − ρ₀)): a column pressure K·χ along the face, K =
+            // ρ*·v_n², χ the column's crush weight (0 on reload, 1 on the
+            // virgin curve). It takes no part in crushing friction (whose
+            // weight is the quasi-static crush's), and loads the bristle
+            // as the face does.
+            let (kin, tnv) = if inert && h > 0.0 && self.ring_last[first_ring + j].is_some() && self.ring_last[first_ring + j + 1].is_some() {
+                let tt = |r: usize| ps[r] - Vec3::cst(self.ring_last[first_ring + r].expect("travel"));
+                let d3 = (tt(j) + tt(j + 1)) * T::cst(0.5);
+                let nhat = nt * (T::cst(1.0) / nt.norm());
+                let tn = crate::snow::ramp_r(d3.dot(nhat), law.eps);
+                (tn.sq() * (rho_star / (h * h)), tn.val() / (-nhat.z.val()))
+            } else {
+                (T::zero(), 0.0)
+            };
+            let kv = kin.val();
+            let mut inert_p = 0.0;
+            if kv > 0.0 && mi.s[0] > 0.0 {
+                let [i0, ix, iy] = mi.lift(da, db, dg);
+                s0 += kin * i0;
+                sx += kin * ix;
+                sy += kin * iy;
+                inert_p += kv * i0.val();
+                front += mi.s[0] * tnv;
+            }
             // Crushing friction over T.
             let (mut kc, mut gate, mut c_hat) = (T::zero(), T::zero(), Vec3::<T>::zero());
             if crush {
@@ -1947,19 +2018,27 @@ impl ColumnContact {
                 if aged {
                     pd += (krt - krv) * pk;
                 }
-                if crush && p > 0.0 {
+                let mut pin = T::zero();
+                if (crush || kv > 0.0) && p > 0.0 {
                     let (c, dc, dcm, dck) = law.crush_weight_dp_k(dv, mv, ds, dsd, krv);
                     let mut cw = (delta - dv) * dc + (mt - mv) * dcm + c;
                     if aged {
                         cw += (krt - krv) * dck;
                     }
-                    let w = cw * pd;
-                    if near {
-                        crush_w = w;
-                    } else {
-                        k0 += w;
-                        kx += w * xr;
-                        ky += w * yr;
+                    if kv > 0.0 {
+                        pin = kin * cw;
+                        inert_p += pin.val();
+                        front += cw.val() * tnv;
+                    }
+                    if crush {
+                        let w = cw * pd;
+                        if near {
+                            crush_w = w;
+                        } else {
+                            k0 += w;
+                            kx += w * xr;
+                            ky += w * yr;
+                        }
                     }
                 }
                 ncols += 1;
@@ -1968,7 +2047,11 @@ impl ColumnContact {
                     // Straight to the vertices, along the filtered
                     // surface's normal (N/N_z = (−∇z̄, 1)).
                     let dbar = Vec3::new(-(beta + gx), -(gamma + gy), T::cst(1.0));
-                    let w = pd * c2;
+                    let w = (pd + pin) * c2;
+                    if kv > 0.0 {
+                        inertia += dbar.val() * (pin.val() * c2);
+                        inert_p -= pin.val();
+                    }
                     for (mm, &(la, lb, lc)) in lam.iter().enumerate() {
                         let l = la + lb * xr + lc * yr;
                         let mut fk = dbar * (w * l);
@@ -1990,14 +2073,15 @@ impl ColumnContact {
                     }
                     continue;
                 }
-                s0 += pd;
-                sx += pd * xr;
-                sy += pd * yr;
+                s0 += pd + pin;
+                sx += (pd + pin) * xr;
+                sy += (pd + pin) * yr;
             }
             if s0.val() == 0.0 && k0.val() == 0.0 {
                 continue;
             }
             let fdir = dir * T::cst(c2);
+            inertia += fdir.val() * inert_p;
             for (m, &(la, lb, lc)) in lam.iter().enumerate() {
                 let wsum = la * s0 + lb * sx + lc * sy;
                 let mut fk = fdir * wsum;
@@ -2126,7 +2210,8 @@ impl ColumnContact {
             col.max_sinkage = col.max_sinkage.max(max_sink);
             col.columns += ncols;
         }
-        ElemEval { out, force, ring_force, ring_moment, load, z_trial, friction }
+        let front_mass = rho_star * c2 * front;
+        ElemEval { out, force, ring_force, ring_moment, load, z_trial, friction, inertia, front_mass }
     }
 
     fn term<T: Real>(&self, i: usize, ctx: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
@@ -2237,11 +2322,14 @@ impl ForceSystem for ColumnContact {
         let evs: Vec<CommitOut> = self.commit_out.iter_mut().map(|m| m.get_mut().expect("commit").take().expect("commit task")).collect();
         let max_sinkage = evs.iter().fold(0.0f64, |m, (_, c, ..)| m.max(c.max_sinkage));
         let mut columns = 0;
+        (self.last_inertia, self.last_front_mass) = (Vec3::ZERO, 0.0);
         self.outline.clear();
         self.ahead.clear();
         for (e, (ev, col, poses, mut verts, outline, ahead)) in evs.into_iter().enumerate() {
             *self.pending[e].get_mut().expect("raises") = (col.raises, col.tiles);
             columns += col.columns;
+            self.last_inertia += ev.inertia;
+            self.last_front_mass += ev.front_mass;
             let br = &mut self.bristles[e];
             if ev.load <= 0.0 {
                 *br = Bristle::default();

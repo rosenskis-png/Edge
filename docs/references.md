@@ -32,7 +32,13 @@ This is the single list of sources. The detail lives where each source is used: 
 | Johnson J.B., Schneebeli M. (1999). Penetration force F = N·f | C (via Mössner 2013) | **ctx.** Bond counting; a lead for mapping microstructure to properties. | 0006 P1, P3 |
 | Huang & Lee. Indentation size effect in snow. *J. Glaciol.*, doi:10.3189/2013JoG12J064 | C | **ctx.** Strength falls with indenter size. | 0006 |
 | Gaume J. et al. (2018). *Nat. Commun.* 9, doi:10.1038/s41467-018-05181-w; Li X. et al. (2021). *Landslides*, doi:10.1007/s10346-021-01692-8; Bonnetier et al. (EGU 2026) | C | **form, ctx.** Cam-Clay-family elasto-(visco)plastic snow with compaction hardening and bond breakage. A candidate for a future continuum state law. | 0006 |
-| Johnson J.B. et al. (1993), gas-gun compaction; Furnish & Boslough (1996), Hugoniot; Brown R.L. (1980), pressure waves | C | **ctx.** Compaction-front data, mostly above ski pressures. | 0006 |
+| Johnson J.B. et al. (1993), gas-gun compaction; Furnish & Boslough (1996), Hugoniot | C | **ctx.** Compaction-front data, mostly above ski pressures. | 0006 |
+| Brown R.L. (1980). Pressure waves in snow. *J. Glaciol.* 25(91):99–107 | F | **form.** Jump relations across a plastic wave, Δp = ρ₀C₀Δv: with mass conservation, the crush front's momentum ρ*·v², ρ* = ρ₀ρ₁/(ρ₁ − ρ₀). | 0021 |
+| Hanagud S. (1967). Snow as a locking material. *Physics of Snow and Ice* 1(2):807–826 | F (scan, OCR'd) | **form.** Snow compacting to a locking density behind a front; the same jump. | 0021 |
+| Abele G., Gow A.J. (1975). Compressibility characteristics of undisturbed snow. CRREL RR 336 | C (abstract; DTIC PDF refused) | **data.** No significant effect of deformation rate over 0.027–27 cm/s: quasi-static strength plus a separate inertial term. | 0021 |
+| Reid S.R., Peng C. (1997). Dynamic uniaxial crushing of wood. *Int. J. Impact Eng.* 19:531 | C | **form.** The crushable-foam shock enhancement σ = σ_y + ρ₀v²/ε_D, the same expression. | 0021 |
+| Shenvi M.N., Sandu C., Untaroiu C. (2022). Review of compressed snow mechanics: testing methods. *J. Terramechanics* 100:25–37 | F (accepted manuscript) | **ctx, form.** New snow 70–150 kg/m³; Wong's z = z_w(1 − e^(−p/p_w)); CRREL's shallow-snow model with final densities 500–650 kg/m³ for vehicles. | 0021 |
+| Harrison W.L. (1975), Shallow snow model; Richmond P.W., Shoop S.A., Blaisdell G.L. (1995), Cold regions mobility models, CRREL | C (via Shenvi et al. 2022) | **form.** Shallow-snow sinkage z = h(1 − ρ₀/ρ_f). | 0021 (`new_snow`) |
 
 ## Sideways resistance: snow and ice cutting
 | Source | Access | What we take | Where |

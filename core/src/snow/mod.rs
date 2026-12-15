@@ -67,13 +67,42 @@ pub struct Snowpack {
     pub reload_instant: f64,
     /// Time constant of the delayed recovery (s), Theile et al. 2009.
     pub reload_tau: f64,
+    /// Density ρ₀ of the undisturbed snow (kg/m³), and the density ρ₁
+    /// the crush front leaves behind it (decision 0021). Together they set
+    /// the momentum of the snow the ski brings up to speed
+    /// ([`Snowpack::front_density`]). ρ₀ = 0: no inertia.
+    pub density: f64,
+    pub crushed_density: f64,
 }
 
 impl Snowpack {
     pub fn new(name: &'static str, column: ColumnLaw, ke: f64, mu_static: f64, mu_kinetic: f64, z_ref: f64) -> Self {
         assert!(ke > column.max_slope(), "elastic reload stiffness must exceed the virgin stiffness (k_e > sup p_col')");
         assert!(mu_static >= mu_kinetic && mu_kinetic >= 0.0 && z_ref > 0.0);
-        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref, mu_crush: MU_CRUSH, reload_instant: KE_INSTANT_RATIO, reload_tau: RELOAD_TAU }
+        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref, mu_crush: MU_CRUSH, reload_instant: KE_INSTANT_RATIO, reload_tau: RELOAD_TAU, density: PISTE_DENSITY, crushed_density: PISTE_CRUSHED }
+    }
+
+    /// The same snow with undisturbed density ρ₀ and crushed density ρ₁
+    /// (kg/m³; ρ₀ = 0 turns its inertia off).
+    pub fn with_density(self, density: f64, crushed_density: f64) -> Self {
+        assert!(density == 0.0 || (density > 0.0 && crushed_density > density), "the crush front must densify the snow (0 < ρ₀ < ρ₁)");
+        Self { density, crushed_density, ..self }
+    }
+
+    /// Mass the crush front takes up per unit of sinkage and area
+    /// (kg/m³), ρ* = ρ₀·ρ₁/(ρ₁ − ρ₀) (decision 0021). A front advancing
+    /// into snow at rest is mass conservation ρ₀·U = ρ₁·(U − v): behind
+    /// it the snow moves with the face at v, and it runs ahead at
+    /// U = v·ρ₁/(ρ₁ − ρ₀). The momentum it gives the snow per unit area
+    /// and time is ρ₀·U·v = ρ*·v² (Brown 1980's jump relations, with the
+    /// quasi-static crush stress carried by the column law: the
+    /// locking-material reading of Hanagud 1967 and of crushable foams,
+    /// σ = σ_y + ρ₀v²/ε_D with ε_D = 1 − ρ₀/ρ₁). 0 without a density.
+    pub fn front_density(&self) -> f64 {
+        if self.density <= 0.0 || self.crushed_density <= self.density {
+            return 0.0;
+        }
+        self.density * self.crushed_density / (self.crushed_density - self.density)
     }
 
     /// Reload stiffness of a column crushed `age` (s) ago, over k_e
@@ -95,7 +124,9 @@ impl Snowpack {
     pub fn crush(name: &'static str, onset: f64, hardening: f64, ke: f64) -> Self {
         assert!(onset >= 0.0);
         let column = ColumnLaw::new(vec![Layer { hardness: hardening, capacity: f64::INFINITY }]);
-        Self { onset, ..Self::new(name, column, ke, MU_STATIC, MU_KINETIC, Z_REF) }
+        // A crush snow of no stated density has no inertia: its onset
+        // alone does not say what it is (decision 0021).
+        Self { onset, density: 0.0, crushed_density: 0.0, ..Self::new(name, column, ke, MU_STATIC, MU_KINETIC, Z_REF) }
     }
 
     /// Federolf (2005, Table 4; 2006) piste states from inclined-plate
@@ -107,19 +138,19 @@ impl Snowpack {
     /// (≈ E/a), which under a ski is a smooth settlement of tens of µm
     /// and is not modelled (docs/decisions/0003, 2026-12-07).
     pub fn federolf_soft() -> Self {
-        Self::crush("Soft piste (Federolf)", 0.0, 0.01e9, KE_SURFACE)
+        Self::crush("Soft piste (Federolf)", 0.0, 0.01e9, KE_SURFACE).with_density(PISTE_DENSITY, PISTE_CRUSHED)
     }
     pub fn federolf_average() -> Self {
-        Self::crush("Average piste (Federolf)", 0.2e6, 0.05e9, KE_SURFACE)
+        Self::crush("Average piste (Federolf)", 0.2e6, 0.05e9, KE_SURFACE).with_density(PISTE_DENSITY, PISTE_CRUSHED)
     }
     pub fn federolf_hard() -> Self {
-        Self::crush("Hard piste (Federolf)", 0.4e6, 0.08e9, KE_SURFACE)
+        Self::crush("Hard piste (Federolf)", 0.4e6, 0.08e9, KE_SURFACE).with_density(PISTE_DENSITY, PISTE_CRUSHED)
     }
     /// The same states with Federolf's plate unloading C as k_e: the
     /// plate-scale reading, kept for the machining comparison.
     pub fn federolf_plate(state: usize) -> Self {
         let (b, h, c) = [(0.0, 0.01e9, 0.15e9), (0.2e6, 0.05e9, 0.50e9), (0.4e6, 0.08e9, 1.15e9)][state];
-        Self::crush("Federolf, plate-scale k_e = C", b, h, c)
+        Self::crush("Federolf, plate-scale k_e = C", b, h, c).with_density(PISTE_DENSITY, PISTE_CRUSHED)
     }
 
     /// Elastic limit δ_e = σ_b / k_e.
@@ -185,6 +216,50 @@ impl Snowpack {
     /// docs/constants.md).
     pub fn soft_piste() -> Self {
         Self::mossner("Soft piste", 0.2e9)
+    }
+
+    /// Loose new snow of density ρ₀ (kg/m³) and depth D (m) over a
+    /// groomed base (decision 0021). Confined uniaxial compaction to the
+    /// density Abele & Gow (1976)'s envelope gives at the stress,
+    /// ρ_f(σ) = 500 + ln(σ/50 kPa)/0.0154 [`AG_RHO`, `AG_SIGMA`, `AG_RATE`]:
+    /// a column sinks D·(1 − ρ₀/ρ_f(σ)) from the onset σ_b where ρ_f = ρ₀
+    /// (CRREL's shallow-snow sinkage, Richmond et al. 1995). That curve
+    /// is the column law as a sum of finite layers, one per half decade of
+    /// σ from σ_b to 1 MPa, each taking the strain the envelope adds over
+    /// its bin at the bin's centre (within 0.02 of the depth at 1–30 kPa
+    /// for ρ₀ = 70–150). The
+    /// base below is one linear layer, Federolf's average piste hardening
+    /// ([`NEW_SNOW_BASE`]); its own onset is not represented. Shallow snow
+    /// only: the columns have vertical walls, so a pressure bulb that
+    /// spreads in deep snow (depth ≳ the ski's width) is not modelled.
+    /// The front leaves ρ₁ = ρ_f at [`NEW_SNOW_PRESSURE`].
+    pub fn new_snow(name: &'static str, density: f64, depth: f64) -> Self {
+        assert!(density > 0.0 && density < AG_RHO && depth > 0.0);
+        let rho_f = |sig: f64| (AG_RHO + det::ln(sig / AG_SIGMA) / AG_RATE).max(density);
+        let strain = |sig: f64| 1.0 - density / rho_f(sig);
+        let onset = AG_SIGMA * det::exp(AG_RATE * (density - AG_RHO));
+        let r = 10.0_f64.sqrt();
+        let mut layers = Vec::new();
+        let (mut lo, mut prev) = (onset, 0.0);
+        while lo < 1e6 {
+            let hi = lo * r;
+            let e = strain(hi);
+            let cap = (e - prev) * depth;
+            // The bin's centre sets the layer's scale H·D (in the stress
+            // past onset, which is what the column law sees).
+            let scale = lo * r.sqrt();
+            if cap > 0.0 {
+                layers.push(Layer { hardness: scale / cap, capacity: cap });
+            }
+            (lo, prev) = (hi, e);
+        }
+        layers.push(Layer { hardness: NEW_SNOW_BASE, capacity: f64::INFINITY });
+        let rho1 = rho_f(NEW_SNOW_PRESSURE);
+        Self { onset, ..Self::new(name, ColumnLaw::new(layers), NEW_SNOW_KE, MU_STATIC, MU_KINETIC, Z_REF) }.with_density(density, rho1)
+    }
+    /// 10 cm of new snow at 100 kg/m³ on a groomed base: [`Self::new_snow`].
+    pub fn new_snow_10() -> Self {
+        Self::new_snow("New snow 10 cm, 100 kg/m³", 100.0, 0.10)
     }
     pub fn groomed() -> Self {
         Self::mossner("Groomed", 1.0e9)
@@ -612,6 +687,34 @@ pub const KE_INSTANT_RATIO: f64 = 30.0;
 /// Delayed recovery time constant (s): Theile et al. 2009, Kelvin fit per
 /// surface grain, K₂ = 26.2 N/mm and c_v = 550 kg/s (τ = c/K ≈ 21 ms).
 pub const RELOAD_TAU: f64 = 21e-3;
+/// Undisturbed and crushed density of prepared piste snow (kg/m³),
+/// decision 0021: Federolf (2005) crushed a sintered piste sample of
+/// ρ₀ = 450 under a 1 cm² piston to a bulb of 690–710 (0006 P6; L5
+/// predicts 674 from Abele & Gow 1976's envelope with nothing fitted).
+/// The one measured pair, used for every prepared-piste preset: Mössner
+/// et al. 2013 measured their pistes at 420–740 and found H_V unrelated
+/// to density, so no preset's own density is known. ρ* = 1260 kg/m³.
+pub const PISTE_DENSITY: f64 = 450.0;
+pub const PISTE_CRUSHED: f64 = 700.0;
+/// Abele & Gow (1976)'s compaction envelope, σ_y(ρ) = AG_SIGMA ·
+/// e^(AG_RATE·(ρ − AG_RHO)): the stress (Pa) at which snow of density ρ
+/// yields in confined compression, so the density a stress compacts snow
+/// to (0006 P6).
+pub const AG_SIGMA: f64 = 0.05e6;
+pub const AG_RATE: f64 = 0.0154;
+pub const AG_RHO: f64 = 500.0;
+/// [`Snowpack::new_snow`]: the stress (Pa) that sets the crushed density
+/// ρ₁: a skier's weight on two skis' bases, ≈ 750 N over 2 × 1.6 × 0.08 m².
+/// ρ₁ is ±15 % of it over 1–10 kPa.
+pub const NEW_SNOW_PRESSURE: f64 = 3e3;
+/// [`Snowpack::new_snow`]'s groomed base: Federolf's average piste
+/// hardening (Pa/m), without its onset.
+pub const NEW_SNOW_BASE: f64 = 0.05e9;
+/// [`Snowpack::new_snow`]'s reload stiffness (Pa/m). Provisional: a
+/// column of snow compacted to ≈ 280 kg/m³ (E ≈ 10 MPa) about 3.6 cm
+/// thick (10 cm at 100 kg/m³) is ≈ 3·10⁸; the modulus of compacted new
+/// snow is unsourced here.
+pub const NEW_SNOW_KE: f64 = 3e8;
 pub const MU_STATIC: f64 = 0.12;
 pub const MU_KINETIC: f64 = 0.04;
 pub const Z_REF: f64 = 0.2e-3;
@@ -658,6 +761,27 @@ impl Snow {
 mod tests {
     use super::*;
     use crate::math::Dual;
+
+    /// New snow sinks as Abele & Gow's envelope compacts it, D·(1 −
+    /// ρ₀/ρ_f(σ)), within 2.5 % of the depth over a ski's pressures.
+    #[test]
+    fn new_snow_follows_the_envelope() {
+        for (rho0, d) in [(100.0, 0.1), (70.0, 0.2), (150.0, 0.1)] {
+            let p = Snowpack::new_snow("t", rho0, d);
+            for sig in [1e3, 3e3, 1e4, 3e4] {
+                let rho_f = AG_RHO + det::ln(sig / AG_SIGMA) / AG_RATE;
+                let want = d * (1.0 - rho0 / rho_f);
+                // The virgin curve's inverse, by bisection.
+                let (mut lo, mut hi) = (0.0, d * 2.0);
+                for _ in 0..80 {
+                    let m = 0.5 * (lo + hi);
+                    if p.virgin_f64(m) < sig { lo = m } else { hi = m }
+                }
+                assert!((hi - want).abs() < 0.025 * d, "ρ₀ {rho0} σ {sig}: sinks {hi} against {want}");
+            }
+            assert!(p.front_density() > rho0);
+        }
+    }
 
     /// The step rule's values on the presets (0010, "A step per snow").
     #[test]

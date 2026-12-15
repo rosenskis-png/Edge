@@ -87,7 +87,7 @@ fn main() {
         pitch_kr: env("PITCH_KR").unwrap_or(0.0),
         h,
         disc: Discretization::default(),
-        columns: ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6) },
+        columns: ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6), inertia: std::env::var("INERTIA").as_deref() != Ok("0") },
     };
     let mut c = Corner::build(&spec);
     if let Some(cell) = env("CELL") {
