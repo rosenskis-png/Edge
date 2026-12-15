@@ -383,8 +383,10 @@ impl Snowpack {
     /// a step of `h` seconds (decision 0022).
     pub fn column_eval_kelvin(&self, eps: f64, h: f64) -> ColumnEval<'_> {
         let k = self.kelvin_step(h);
-        let kel = Kel { decay: k.decay, shift: k.decay * k.c2, keff: k.keff, k1: k.k1, c2: k.c2 };
-        ColumnEval { kel: Some(kel), ..self.column_eval(eps) }
+        let base = self.column_eval(eps);
+        let shift = k.decay * k.c2;
+        let kel = Kel { decay: k.decay, shift, keff: k.keff, k1: k.k1, c2: k.c2, reach: base.onset / k.keff, slin: base.lin.map_or(0.0, |h| 1.0 / (1.0 / h - shift)) };
+        ColumnEval { kel: Some(kel), ..base }
     }
     /// The contact's column law for a step of `h` seconds: the series
     /// element's where [`Self::series`] is on, else the age rule's.
@@ -468,6 +470,10 @@ pub struct Kel {
     pub k1: f64,
     /// 1/K₂.
     c2: f64,
+    /// σ_b/k_eff: the least depth past contact onset of the yield corner.
+    reach: f64,
+    /// A linear law's crush slope, 1/(1/H − E/K₂) (0 otherwise).
+    slin: f64,
 }
 
 impl ColumnEval<'_> {
@@ -755,8 +761,8 @@ impl ColumnEval<'_> {
         let k = self.kel();
         let target = delta - self.de - xe + k.shift * self.onset;
         match self.lin {
-            Some(h) => {
-                let s = 1.0 / (1.0 / h - k.shift);
+            Some(_) => {
+                let s = k.slin;
                 (self.onset + s * target, s)
             }
             None => {
@@ -851,7 +857,7 @@ impl ColumnEval<'_> {
     /// corner's least depth, p_y ≥ σ_b) leaves none, without a solve.
     #[inline]
     pub fn kel_sweeps(&self, b: f64, dp: f64, xe: f64) -> Option<f64> {
-        if b <= dp + xe + self.onset / self.kel().keff {
+        if b <= dp + xe + self.kel().reach {
             return None;
         }
         let f = self.kel_swept(b, xe, 0.0).0;
@@ -865,7 +871,7 @@ impl ColumnEval<'_> {
         match self.kel {
             None => self.pack.plastic_after(b),
             Some(k) => {
-                if b <= self.onset / k.keff {
+                if b <= k.reach {
                     return 0.0;
                 }
                 self.kel_swept(b, 0.0, 0.0).0.max(0.0)

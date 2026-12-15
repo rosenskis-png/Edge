@@ -1220,10 +1220,13 @@ impl ColumnContact {
             };
             Some(Cand { b: bd, xe, ja: sc.ja, ka: sc.ka, jb: sc.jb, kb: sc.kb, sigma: s, tau: t })
         };
-        let keep = |slot: &mut Option<Cand>, cand: Cand| {
-            let ent = slot.get_or_insert(Cand { b: f64::NEG_INFINITY, ..cand });
-            if cand.b > ent.b {
-                *ent = cand;
+        // (A first candidate below −∞, or NaN, keeps −∞ as its depth.)
+        let keep = |slot: &mut Option<Cand>, cand: Cand| match slot {
+            None => *slot = Some(if cand.b > f64::NEG_INFINITY { cand } else { Cand { b: f64::NEG_INFINITY, ..cand } }),
+            Some(ent) => {
+                if cand.b > ent.b {
+                    *ent = cand;
+                }
             }
         };
         let cells = |&(along, line, a, b): &(bool, i64, i64, i64)| (a..=b).map(move |s| if along { (line, s) } else { (s, line) });
@@ -1275,18 +1278,26 @@ impl ColumnContact {
             sw.bounds = [i64::MAX, i64::MIN, jlo, jhi];
         };
         let mut prev = None;
-        if size as u64 <= 2 * visits + 4096 {
-            let mut dense = Buf::filled(size, None::<Cand>);
-            for sc in scans.iter() {
-                for sp in &spans[sc.spans.0..sc.spans.1] {
-                    for (ii, jj) in cells(sp) {
-                        if let Some(c) = visit(sc, ii, jj) {
+        // One loop for both stores, so that `visit` has one call site.
+        let in_band = size as u64 <= 2 * visits + 4096;
+        let mut dense = if in_band { Buf::filled(size, None::<Cand>) } else { Buf::take() };
+        for sc in scans.iter() {
+            for sp in &spans[sc.spans.0..sc.spans.1] {
+                for (ii, jj) in cells(sp) {
+                    if let Some(c) = visit(sc, ii, jj) {
+                        if in_band {
                             let r = &band[(jj - jrange.0) as usize];
                             keep(&mut dense[r.2 + (ii - r.0) as usize], c);
+                        } else {
+                            let mut slot = cands.get(&(ii, jj)).copied();
+                            keep(&mut slot, c);
+                            cands.insert((ii, jj), slot.expect("kept"));
                         }
                     }
                 }
             }
+        }
+        if in_band {
             let filled = |r: &(i64, i64, usize)| r.0 <= r.1 && dense[r.2..r.2 + (r.1 - r.0 + 1) as usize].iter().any(Option::is_some);
             let (Some(rlo), Some(rhi)) = (band.iter().position(filled), band.iter().rposition(filled)) else {
                 crate::stats::count(crate::stats::N_SWEEP_CANDS, 0);
@@ -1294,29 +1305,40 @@ impl ColumnContact {
                 return;
             };
             start(sw, jrange.0 + rlo as i64, jrange.0 + rhi as i64);
+            // Row by row, as `emit` would put them: each run of filled
+            // slots one run.
             let mut n = 0u64;
             for (r, &(i0, i1, o)) in band.iter().enumerate().take(rhi + 1).skip(rlo) {
-                for ii in i0..=i1 {
-                    if let Some(c) = dense[o + (ii - i0) as usize] {
-                        emit(sw, &mut prev, jrange.0 + r as i64, ii, c);
-                        n += 1;
+                if i0 > i1 {
+                    continue;
+                }
+                let row = &dense[o..o + (i1 - i0 + 1) as usize];
+                let rr = (jrange.0 + r as i64 - sw.row0) as usize;
+                let mut k = 0;
+                while k < row.len() {
+                    if row[k].is_none() {
+                        k += 1;
+                        continue;
                     }
+                    let (k0, c0) = (k, sw.cands.len());
+                    while let Some(Some(c)) = row.get(k) {
+                        sw.cands.push(*c);
+                        k += 1;
+                    }
+                    if sw.rows[rr].1 == 0 {
+                        sw.rows[rr].0 = sw.runs.len();
+                    }
+                    let (a, b) = (i0 + k0 as i64, i0 + k as i64 - 1);
+                    sw.runs.push((a, b, c0));
+                    sw.rows[rr].1 = sw.runs.len();
+                    sw.bounds[0] = sw.bounds[0].min(a);
+                    sw.bounds[1] = sw.bounds[1].max(b);
+                    n += (k - k0) as u64;
                 }
             }
             crate::stats::count(crate::stats::N_SWEEP_CANDS, n);
             sw.map = cands;
             return;
-        }
-        for sc in scans.iter() {
-            for sp in &spans[sc.spans.0..sc.spans.1] {
-                for (ii, jj) in cells(sp) {
-                    if let Some(c) = visit(sc, ii, jj) {
-                        let mut slot = cands.get(&(ii, jj)).copied();
-                        keep(&mut slot, c);
-                        cands.insert((ii, jj), slot.expect("kept"));
-                    }
-                }
-            }
         }
         crate::stats::count(crate::stats::N_SWEEP_CANDS, cands.len() as u64);
         let mut keys = Buf::<(i64, i64)>::take();

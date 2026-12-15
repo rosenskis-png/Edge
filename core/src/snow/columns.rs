@@ -1027,6 +1027,7 @@ impl Reader<'_> {
     }
     /// [`Self::get_st`] with the column's Kelvin strain and its stamp
     /// (decision 0022): (δ_p, stamp of δ_p, stamp of x, x).
+    #[inline]
     pub fn get_kx(&mut self, i: i64, j: i64) -> (f64, u32, u32, f32) {
         let (v, st) = self.get_st(i, j);
         let (_, ii) = split(i);
@@ -1036,30 +1037,44 @@ impl Reader<'_> {
     }
     /// δ_p(i, j) with the stamp of the source that sets it (its own column
     /// or a pending patch; the later stamp on a tie, as a write would).
+    #[inline]
     pub fn get_st(&mut self, i: i64, j: i64) -> (f64, u32) {
         let ((ti, ii), (tj, jj)) = (split(i), split(j));
         if (ti, tj) != self.key {
-            self.key = (ti, tj);
-            self.tile = self.cols.tiles.get(&(ti, tj));
+            self.enter(ti, tj);
         }
         let Some(t) = self.tile else { return (0.0, 0) };
-        let (mut v, mut st) = t.at_st(jj * TILE as usize + ii);
-        if let (false, Some(mem)) = (t.swept.is_empty(), self.mem) {
-            let (x, y) = self.cols.centre(i, j);
-            // Rounding x and y to f32 keeps them within bounds rounded
-            // outward that hold them.
-            let (x32, y32) = (x as f32, y as f32);
-            for &(k, c) in &t.swept {
-                if x32 < c[0] || x32 > c[1] || y32 < c[2] || y32 > c[3] {
-                    continue;
-                }
-                let (p, b, ps) = &self.cols.arena[k as usize];
-                if let Some(w) = patch_in(p, b, x, y, mem)
-                    && w > 0.0
-                    && (w > v || (w == v && *ps > st))
-                {
-                    (v, st) = (w, *ps);
-                }
+        let (v, st) = t.at_st(jj * TILE as usize + ii);
+        match (t.swept.is_empty(), self.mem) {
+            (false, Some(mem)) => self.patched(t, i, j, (v, st), mem),
+            _ => (v, st),
+        }
+    }
+    /// Tile (ti, tj) as the current one: out of line, as reads move to
+    /// another tile once in TILE columns along a row at most.
+    #[inline(never)]
+    fn enter(&mut self, ti: i64, tj: i64) {
+        self.key = (ti, tj);
+        self.tile = self.cols.tiles.get(&(ti, tj));
+    }
+    /// [`Self::get_st`] through the tile's pending patches: kept out of
+    /// line, so that the common read (no patch pending) inlines.
+    #[inline(never)]
+    fn patched(&self, t: &Tile, i: i64, j: i64, (mut v, mut st): (f64, u32), mem: PatchMemory) -> (f64, u32) {
+        let (x, y) = self.cols.centre(i, j);
+        // Rounding x and y to f32 keeps them within bounds rounded
+        // outward that hold them.
+        let (x32, y32) = (x as f32, y as f32);
+        for &(k, c) in &t.swept {
+            if x32 < c[0] || x32 > c[1] || y32 < c[2] || y32 > c[3] {
+                continue;
+            }
+            let (p, b, ps) = &self.cols.arena[k as usize];
+            if let Some(w) = patch_in(p, b, x, y, mem)
+                && w > 0.0
+                && (w > v || (w == v && *ps > st))
+            {
+                (v, st) = (w, *ps);
             }
         }
         (v, st)
