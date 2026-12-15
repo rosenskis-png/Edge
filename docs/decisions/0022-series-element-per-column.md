@@ -1,6 +1,6 @@
 # 0022: Theile's series element per column, with the memory in series
 
-**Status:** law built and checked, and in the contact's form, 2026-12-15 (`snow::kelvin`, `kelvinlab`, `ColumnEval::kel_pressure_at`). **Wired into the contact behind `Snowpack::series`, off by default** (2026-12-15, "In the contact"); the age rule stays the default until the element earns its place. It is HANDOFF Open 2's next snow step, and what 0020 said would be right. It would replace 0019's age rule.
+**Status:** law built and checked, and in the contact's form, 2026-12-15 (`snow::kelvin`, `kelvinlab`, `ColumnEval::kel_pressure_at`). Wired into the contact behind `Snowpack::series` (2026-12-15, "In the contact"), and **on by default since 2026-12-15** ("Switched on"): it replaces 0019's age rule, which stays behind `series = false` (`SERIES=0` in the benches). It was HANDOFF Open 2's next snow step, and what 0020 said would be right.
 - **What it adds.** It adds the loss the snow's reload has and the age rule lacks: tan δ 2.3 at 25 Hz (1.6 as integrated at a 2 ms step). It also adds a crush that is stiffer under fast loading, by up to p/K₂ in sinkage, and the creep after it.
 - **What it keeps.** It keeps the memory's meaning. Yield is indexed by plastic sinkage, so a crush to p leaves δ_p = δ_v(p) − p/k_e at any rate. The column then yields at p, as it does now.
 - **Where it moves results.** On the Mössner presets, fast crushing sinks up to 9.7 % less at a given stress, and a held load creeps back by as much. That size is H_V/K₂, set by the unsourced k_e = 10·H_V. On Federolf's plateau presets it moves results by 1.4 % or less (3.7 % on hard at 0.5 MPa), and new snow is unaffected.
@@ -93,7 +93,32 @@ The step's exact-for-held-stress integration under-reads the loss as the step ne
   - The 15 m/s carve at 35° on hard snow is unchanged (cv 0.005 / 0.006).
 - **Cost.** The free set's mean real-time ratio is 5.08 → 5.43 (+7 %). Standing skis on the Mössner presets are 25–35 % slower: every column in contact writes its strain, and the commit solves its state. A clean timing run is still to do.
 
-**It stays off by default.** It is the measured mechanism where the age rule is a fit to it, it moves 7.23 toward the data, and it damps the held bounce. But no check tells the two apart, and it costs more. On hard snow it leaves the skid's chatter and makes the fast carve's worse. To switch, three things are needed: the hard-snow cycle understood (it exists under both laws), the cost recovered, and the reference tier read.
+**The hard-snow cycle is the driven rig's** (same day, load traces at h = 0.5 ms):
+- **What it is not.** Neither friction nor inertia nor the mesh. The 0010 skid keeps it with crushing friction off (load cv 0.75), with base friction off (0.75), with both off (0.66), and with the crush-front momentum off, 4 mm rings or 0.25 mm cells (0.99–1.18).
+- **What it is.** The normal contact of an edge plowing sideways into hard snow, fed by the skid mode's drive. The drive holds the carriage's speed and slip, and the rig has no legs.
+- **Undriven runs.** Without the drive the element damps the bounce. The free (undriven) hockey stop on hard snow: cv 0.113 → 0.070. The free 50° carve on hard snow at 20 m/s: 0.144 → 0.107.
+- **Under the skier on legs.** The hard-snow hockey stop is calm under both laws (0.035 / 0.040). The 35° carve on hard snow at 20 m/s damps: cv 0.157 → 0.064, peak load 2240 → 1602 N.
+- **So the element damps the vertical mode wherever nothing feeds it.** The driven rig's skid and fast carve are stress cases of the rig, not of skiing.
+
+**It stays off by default** (as first measured; see "Switched on" below). It is the measured mechanism where the age rule is a fit to it, it moves 7.23 toward the data, and it damps the held bounce. But no check tells the two apart, and it costs more. On hard snow it leaves the skid's chatter and makes the fast carve's worse. To switch, three things are needed: the hard-snow cycle understood (it exists under both laws; done above), the cost recovered, and the reference tier read.
+
+## Switched on (2026-12-15)
+The three conditions above are met: the cycle is the driven rig's, the cost is measured, and the reference tier moves by a few per cent with the same convergence. So the element is the default, as the measured mechanism the age rule fitted.
+- **Cost, measured cleanly** (`POOLSTAT=1 PAIR=0.25 bench/perf.sh`, the two runs one after the other, 43 scenarios). Summed ms/step 203.5 → 211.8 (+4.1 %), Newton iterations 177.9 → 183.2 (+3.0 %), so the evaluation itself costs about 1 % more. The desktop model: mean 0.72 → 0.74 of real time, worst 2.43 → 2.20, 8 → 9 scenarios above it.
+- **The suite at its own steps.** Holds damp: the Stuben hold's load cv 0.089 → 0.001, the hard traverse 0.040 → 0.002. Fast skids halve theirs (45 m/s 0.040 → 0.024), and the hard skid falls 1.06 → 0.17. Two driven fast carves chatter more: 30 m/s at 50° on hard snow 0.055 → 0.274, 45 m/s on ice 0.040 → 0.149. Under the skier on legs at 30 m/s both stay calm: ice 0.028 → 0.038, hard 0.031 → 0.026. Carve radii move ≤ 0.5 m except the 90 kg 50° carve (21.3 → 22.3 m).
+- **The reference tier** (`bench/reference.sh`, values recorded there):
+  - The 8 m/s carve's cell and step ladders are unchanged (21.9 / 22.1 / 22.1 m).
+  - carve40 R_path 27.5 → 28.3 m (ratio 0.85 → 0.82), and its all sweep 27.4 → 28.3.
+  - speed14 R_path 31.6 → 32.5 m.
+  - The 8 m/s carve's all sweep at 2 ms 23.2 → 23.9 m.
+  - The 45 m/s skid: drag and side 0.417 / 0.634 → 0.411 / 0.623, converged in cell, step and sweep (0.411–0.414, 0.623–0.629).
+  - Tada's machining within 1 %: 0.412 / 0.718 / 1.094 / 1.786.
+  - The static hold drifts 1.756 mm at 0.3 s and 1.708 mm at 1.5 and 3 s (1.302 and 1.584 before): more give, and no creep once settled.
+  - The rig skid decelerates at 12.91 / 12.71 / 12.26 m/s² at h 1 / 0.5 / 0.25 ms (13.17 / 13.23 / 13.00 before). It is not converged in h under either law: at 0.125 ms 11.52 against the age rule's 12.23, and the rig's depth drifts with h under both (`skid` takes `SERIES=0`).
+- **Two tests changed with the law, neither loosened.**
+  - `flat_press_gives_hardness_times_volume` pressed virgin hard snow 0.15 mm in one 1 ms step. Under the element that press is fast and reads 10 % stiffer (the rate effect above). Mössner's presses are quasi-static, so it now presses over a 1 s step, in which the Kelvin strain relaxes, and holds to 1e-9 as before.
+  - `plunge_gains_rho_star_v_squared` took its crushing area from the force over p_v at the depth. A 5 m/s crush now stands above p_v, so that estimate ran 0.4 % high. It now takes the flat face's area and holds to 1e-9 (was 1e-3).
+- **Gates.** golden blessed; the native/WASM identity is d07f809f657b715c at 1000 steps; the Jacobian check passes (`coljac`, as above); all tests pass; clippy is clean. The behaviour catalogue as above: free 23 pass and 4 fail, skier 7 of 7, the same checks as under the age rule.
 
 ## Sources
 Theile, Szabo, Mössner, Schindelwig, Nachbauer 2009 (K₁, K₂, c fit; one hard sintered snow). Its use on every snow, through the ratio to each snow's k_e, is 0019's **assumption**.

@@ -4,7 +4,8 @@
 //! depend on the time step; with memory frozen within the step it loses hold
 //! as the step grows (0003, 2026-12-07 b). Also reports Newton effort.
 //!
-//! Usage: skid [v_side m/s] [edge deg]   (env SWEEP, H, MU_CRUSH, TRACE, SETTLE)
+//! Usage: skid [v_side m/s] [edge deg]   (env SWEEP, H, MU_CRUSH, TRACE, SETTLE,
+//! SERIES=0: the age rule in place of the series element, 0022)
 use edge_bench::rig::{Rig, RigSpec};
 use edge_core::math::Vec3;
 use edge_core::snow::Snowpack;
@@ -25,6 +26,9 @@ fn main() {
             let mut pack = Snowpack::federolf_average();
             if let Some(v) = std::env::var("MU_CRUSH").ok().and_then(|s| s.parse().ok()) {
                 pack.mu_crush = v;
+            }
+            if let Ok(v) = std::env::var("SERIES") {
+                pack.series = v != "0";
             }
             let mut spec = RigSpec::new("All-mountain", pack);
             spec.edge_angle = edge.to_radians();

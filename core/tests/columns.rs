@@ -25,6 +25,9 @@ fn lowest(c: &ColumnContact, m: &SkiModel, s: &[BodyState<f64>]) -> f64 {
 /// times the displaced volume over the contact's length (the rings span the
 /// ski less half a station spacing at each end), and nothing sideways.
 /// Exact to rounding: the cell-averaged law integrates a flat face exactly.
+/// Mössner's presses are quasi-static, so this one is slow: a step of 1 s,
+/// far beyond the series element's τ, in which its Kelvin strain relaxes
+/// (decision 0022; a press within 1 ms reads 10 % stiffer).
 #[test]
 fn flat_press_gives_hardness_times_volume() {
     let mut w = World::new(1e-3);
@@ -36,7 +39,7 @@ fn flat_press_gives_hardness_times_volume() {
     let pack = Snowpack::hard_piste();
     let hv = pack.column.initial_hardness();
     let snow = Snow::new(Terrain::flat(lowest(&c, &m, &states) + delta), pack);
-    let ctx = EvalCtx { t: 0.0, h: 1e-3, snow: &snow };
+    let ctx = EvalCtx { t: 0.0, h: 1.0, snow: &snow };
     c.begin_step(&ctx, &states);
     let (mut f, mut out) = (Vec3::ZERO, [Wrench::zero(); 2]);
     for i in 0..c.term_count() {

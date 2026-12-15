@@ -1,7 +1,7 @@
 //! Column contact: each element term's dual-number Jacobian against central
 //! differences, on an edged tool pressed into snow with memory (0010).
 //! Usage: coljac [deg] [depth_mm]; env SWEEP=0, CELL (mm), INERTIA=0 (no
-//! crush-front momentum, 0021), SERIES=1 (Theile's series element, 0022).
+//! crush-front momentum, 0021), SERIES=0 (the age rule in place of Theile's series element, 0022).
 
 use edge_core::body::{BodyState, Wrench};
 use edge_core::math::{Dual, Mat3, Real, Vec3, perturb_rot};
@@ -35,8 +35,11 @@ fn main() {
     if let Some(k) = std::env::var("KI").ok().and_then(|s| s.parse::<f64>().ok()) {
         pack.reload_instant = k;
     }
-    // SERIES: Theile's series element per column (decision 0022).
-    pack.series = std::env::var("SERIES").is_ok();
+    // SERIES=0: the age rule (0019) in place of Theile's series element
+    // per column (decision 0022); SERIES=1 the element.
+    if let Ok(v) = std::env::var("SERIES") {
+        pack.series = v != "0";
+    }
     if std::env::var("NOFRIC").is_ok() {
         (pack.mu_static, pack.mu_kinetic) = (0.0, 0.0);
     }

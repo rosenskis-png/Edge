@@ -62,14 +62,16 @@ fn plunge_gains_rho_star_v_squared() {
     for h in [1e-3_f64, 0.5e-3] {
         let n = (0.01 / (v * h)).round() as usize;
         let pose = |i: usize| (0.0, 1e-3 + v * h * i as f64);
-        let (off, _) = drive(h, 0.0, false, n, &pose);
+        let (off, span) = drive(h, 0.0, false, n, &pose);
         let (on, _) = drive(h, 0.0, true, n, &pose);
-        // The crushing area from the quasi-static force at the last depth
-        // (the last quarter is the last step at 5 m/s and 1 ms).
-        let area = off.z / Snowpack::federolf_average().virgin_f64(1e-3 + v * h * n as f64);
+        // The crushing area: the flat face over the rings' span (the
+        // cell-averaged law integrates a flat face exactly, `columns.rs`).
+        // Not the force over p_v at the depth: under the series element
+        // (0022) a 5 m/s crush stands above the quasi-static curve.
+        let area = WIDTH * span;
         gains.push((on.z - off.z, rs * v * v * area));
     }
-    assert!((gains[0].0 - gains[0].1).abs() < 1e-3 * gains[0].1, "ΔF_z {} against ρ*v²A {}", gains[0].0, gains[0].1);
+    assert!((gains[0].0 - gains[0].1).abs() < 1e-9 * gains[0].1, "ΔF_z {} against ρ*v²A {}", gains[0].0, gains[0].1);
     // The same gain at half the step: no dependence on h.
     assert!((gains[1].0 - gains[0].0).abs() < 1e-6 * gains[0].0, "{} at 0.5 ms against {} at 1 ms", gains[1].0, gains[0].0);
 }

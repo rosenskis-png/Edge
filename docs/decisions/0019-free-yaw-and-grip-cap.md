@@ -130,6 +130,7 @@
 - The game thread's soft snow moves less: its reload is already KE_SURFACE, and its sinkage is tens of millimetres.
 
 ## Built: the aged reload (2026-12-12)
+**Standing (2026-12-15):** [0022](0022-series-element-per-column.md) replaces the age rule as the default with the element it fitted: Theile's series element with a Kelvin strain per column, the same r and τ. The age rule stays behind `Snowpack::series = false`.
 **The law.** A column crushed `age` ago reloads at k_r = k_e/(1/r + (1 − e^(−age/τ))·(1 − 1/r)), with r = `KE_INSTANT_RATIO` = 30 and τ = `RELOAD_TAU` = 21 ms (`Snowpack::reload_ratio`).
 - **The ratio form.** It is used instead of the proposal's absolute k_i. On `KE_SURFACE` it gives Theile's 3·10¹¹ Pa/m. On the Mössner presets (k_e = 10·H_V, unsourced) it keeps the same proportion. At long ages it is exactly today's k_e.
 - **The pivot.** The reload line pivots about the crossing (δ*, p_v(δ*)), and its onset is δ_pe = δ* − (δ* − δ_p)·k_e/k_r. So a young column's floor sits close to its crush depth: only the instantaneous part has sprung back. The crossing, the crush front and the swept memory F(b) are unchanged; only the line from the floor to δ* steepens. The corner rounding and the crush weight use k_r.

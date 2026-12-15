@@ -48,6 +48,7 @@ At 65° the grip rose toward tan θ. Behind an edge moving sideways at u, the si
 **Why the form is wrong.** In the series element, K₁ limits the stress a fast loading can add. A step of Δδ adds at most K₁·Δδ, and over a step h ≪ τ the Kelvin branch adds only about K₂·Δδ, not c·Δδ/h ≈ (τ/h)·K₂·Δδ. 0019's aged reload already gives a freshly crushed column K₁. The parallel dashpot adds the same viscous element a second time, and at ten to twenty times its true short-time stiffness. The parallel form is valid only below 1/τ, and the contact works above it.
 
 **What would be right.** The series element integrated per column: a stored Kelvin strain x, which decays as e^(−age/τ) when the column is unloaded and is updated exactly over each step when it is loaded. It would replace the age rule (one state instead of a stamp), damp the vertical mode, and cap fast loading at K₁. The depth record above showed that the per-column storage is cheap and keeps the threads identity. This is a law change across the dual and frozen passes, so it was not started here. HANDOFF Open 2 holds it.
+- **Standing (2026-12-15):** built in [0022](0022-series-element-per-column.md) and on by default. It damps the bounce about a held load (the Stuben hold's load cv 0.089 → 0.001) and leaves 7.23's arc opening (R_path 72.9 → 77.7 m).
 
 The damping code is not kept: it was taken out.
 

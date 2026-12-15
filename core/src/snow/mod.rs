@@ -70,7 +70,7 @@ pub struct Snowpack {
     pub reload_tau: f64,
     /// Theile's series element per column in place of the age rule
     /// (decision 0022): the same r and τ as a Kelvin strain each column
-    /// carries. Off by default until it is measured.
+    /// carries. On by default (0022, 2026-12-15); off, the age rule.
     pub series: bool,
     /// Density ρ₀ of the undisturbed snow (kg/m³), and the density ρ₁
     /// the crush front leaves behind it (decision 0021). Together they set
@@ -84,7 +84,7 @@ impl Snowpack {
     pub fn new(name: &'static str, column: ColumnLaw, ke: f64, mu_static: f64, mu_kinetic: f64, z_ref: f64) -> Self {
         assert!(ke > column.max_slope(), "elastic reload stiffness must exceed the virgin stiffness (k_e > sup p_col')");
         assert!(mu_static >= mu_kinetic && mu_kinetic >= 0.0 && z_ref > 0.0);
-        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref, mu_crush: MU_CRUSH, reload_instant: KE_INSTANT_RATIO, reload_tau: RELOAD_TAU, series: false, density: PISTE_DENSITY, crushed_density: PISTE_CRUSHED }
+        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref, mu_crush: MU_CRUSH, reload_instant: KE_INSTANT_RATIO, reload_tau: RELOAD_TAU, series: true, density: PISTE_DENSITY, crushed_density: PISTE_CRUSHED }
     }
 
     /// The same snow with undisturbed density ρ₀ and crushed density ρ₁
