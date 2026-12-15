@@ -103,6 +103,19 @@ Skier against the carriage with the same two skis 0.25 m apart (`PAIR=0.25`), St
   4. The two skis' base resists only about ±8° of lean error (load × half the stance against M·g·L).
 - **The user's reading (2026-12-10).** The ankle does not move in a ski boot: the shin is locked to the boot in roll, so the edge comes from the knees and hips, and the leg joint should not sit at the ankle. The starting hip and body angles are likely wrong too. The skier will be built in a new thread.
 
+## The stiff landing, examined (2026-12-15)
+- **The trace.** `BODYTRACE=1` (perfsuite) prints the body's height, tilt, spin and the world's energy after every step, and each leg's wrench. On 0022's snow:
+  - The takeoff pitches the body forward at 0.84 rad/s (the absorbing skier: 0.22 rad/s). The tips drop over the crest while the tails are still on the ramp, and stiff legs pass that pitch to the body. The rate holds through the flight.
+  - The skis land at about 1.0 s with the body pitched 42° forward (absorbing: 13°, and it recovers). The landing pitches it over at 4.5 rad/s: past 80° at 1.20 s and 90° at 1.24 s. The body has no contact with the snow, so nothing stops it.
+  - At 1.274 s its spin jumps from 4.5 to 83 rad/s about the world x axis, and the total energy from 17.3 to 114 kJ within 10 ms. The leg wrenches stay near 2 kN and 1.6 kN·m, far too small for that.
+- **The cause: the bench's hold.** The drive holds roll about the heading, the horizontal part of the body's x axis. That axis reverses as the body pitches through 90°, and the hold (k_r = 4·10⁵ N·m/rad on two skis) then acts on an error near 180°. It supplied the energy. The spin, the 1755 retries and the 24.5× real time followed. Reading 4's spin on the age-rule snow was very likely the same; that build was not re-run.
+  - A fade of the hold past 60° of pitch did not cure it. At 97° it still left 14.5 % of k_r acting on the reversed axis, about 58 kN·m.
+- **The change: the bench lets go of a fallen skier.** Once the body's up axis lies more than 80° (`FALL_TILT`) from the snow normal at the end of a step, the drive applies nothing for the rest of the run (`Drive::fallen`). Perfsuite then ends the run and adds "fell at" to the line. Continued past the fall instead, the total energy only falls (17.4 → 16.1 kJ over 1.8 s).
+  - No upright run comes near 80°: the e65 carve tilts 65°. Golden, plain and threads, is identical. Every other skier and free line is unchanged, and the catalogue holds (skier 7/0, free 23/4).
+- **The reading.** The crash is physics: stiff legs off a 0.4 m kicker at 20 m/s pitch the skier onto its nose. What the run reported after the landing was the hold's: the spin, 6.4 W and the 1.87 s off the snow (the skis thrown about). The run now reads 0.69 s off the snow, 4.6 W, fell at 1.20 s. It costs 7× real time with 4 retries.
+  - Catalogue 11.13 still passes, but by 0.01 s: absorbing 0.68 s, stiff 0.69 s, the rigid carriage 2.08 s. Air is counted at the skis, and the stiff skier's pitched tips find the snow early. The body separates the two modes: it rises 0.77 m above its start absorbing and 0.94 m stiff.
+- **Still open.** `RETRYLOG=1` still panics on this run (Open 2). A fallen skier needs contact between the body and the snow, or the game ends the run (0013).
+
 ## Open
 1. The stiff landing's spin (Reading 4). **Standing (2026-12-15):** found, the bench's hold ("The stiff landing, examined").
 2. `RETRYLOG=1` panics on the stiff landing. Its repeat of a failed step, run with diagnostics on, succeeded where the step had failed, so the diagnostic pass is not side-effect free there. The step results themselves are unaffected and golden is identical.

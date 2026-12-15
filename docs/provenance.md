@@ -70,7 +70,7 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 ## Skier (core/src/skier.rs, decision 0017)
 | Mechanism | Status | Basis / note |
 |---|---|---|
-| The body acts on the skis only through the legs: internal forces, equal and opposite, collinear for force pairs | rule (the line between game and physics) | 0017. Only gravity and the snow move the skier as a whole; the bench drive is a bench device |
+| The body acts on the skis only through the legs: internal forces, equal and opposite, collinear for force pairs | rule (the line between game and physics) | 0017. Only gravity and the snow move the skier as a whole; the bench drive is a bench device, and it lets go of a body tilted more than 80° from the snow normal (0017, "The stiff landing, examined") |
 | A leg as an impedance toward a target pose, each axis smoothly saturated | game feel | No muscle or reflex model, by the user's direction (0017) |
 | Push along the leg falls with extension speed (force–velocity) | form after Samozino et al. 2012 | Linear F–v of ballistic leg extension; it caps jump height without a scripted impulse |
 | Skeleton stops on the hip–ankle distance | geometry | Full squat and straight leg |

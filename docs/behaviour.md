@@ -44,8 +44,8 @@ GS ski (Mössner), 43 kg per ski, Stuben snow unless named. R_sc = 33.0 m is the
 | 3.36 | held hockey stop, 30°, 15 m/s | stops in 2.44 s, 0.63 g; load peaks at 1.2 W (the carriage hops) | pass |
 | 10.05 | 1.5 m crest at 6 and 11 m/s | stays on; off the snow 0.16 s (the legs extend to follow the snow) | pass ×2 |
 | 10.06 | 1 m dip at 7 m/s | 1.64 W against 1.66 | pass |
-| 11.13 (set) | 0.4 m kicker at 20 m/s: absorbing against stiff legs and the rigid carriage | absorbing leaves lower and flies shorter (0.67 s against 1.87 and 2.17 s) | set check |
-| 11.19 | the same kicker, by eye | absorbing lands at 4.2 W; stiff legs at 6.4 W, then spin round | by eye |
+| 11.13 (set) | 0.4 m kicker at 20 m/s: absorbing against stiff legs and the rigid carriage | absorbing leaves lower and flies shorter (0.68 s against 0.69 and 2.08 s; the body rises 0.77 m against 0.94 m stiff) | set check |
+| 11.19 | the same kicker, by eye | absorbing lands at 4.2 W; stiff legs land pitched 42° forward at 4.6 W and fall at 1.20 s (0017, "The stiff landing, examined") | by eye |
 | 11.02 | jump on the flat at 10 m/s: tuck, then extend | 0.40 s in the air, from the legs' power alone | by eye |
 
 ## Snow presets against the snow types (S7)
