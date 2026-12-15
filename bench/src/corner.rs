@@ -40,6 +40,13 @@ use edge_core::world::{SystemId, World};
 /// Yaw lock (diagnostic, off while `yaw_k` is 0): a spring-damper about
 /// `n` toward heading `yaw_dir` and yaw rate `yaw_rate`, to force a pure
 /// carve and read the yaw moment the snow then fails to supply.
+/// A fall lets go: once the body's up axis lies more than `FALL_TILT` from
+/// `n` at the end of a step, the drive applies nothing for the rest of the
+/// run (`fallen`, the time). Its frame is the body's x axis in the snow
+/// plane, which flips as a falling body pitches through 90°; holding the
+/// flipped frame threw the stiff kicker's skier round with 10⁵ J the hold
+/// supplied (0017, 2026-12-15). No run that stays up gets near the tilt
+/// (a 65° edge is the most).
 #[derive(Clone, Debug)]
 pub struct Drive {
     pub body: BodyId,
@@ -59,10 +66,19 @@ pub struct Drive {
     pub yaw_c: f64,
     pub yaw_dir: Vec3,
     pub yaw_rate: f64,
+    pub fallen: Option<f64>,
 }
+
+/// The tilt from the snow normal past which the drive lets the body go
+/// (rad): 80°.
+pub const FALL_TILT: f64 = 80.0 * std::f64::consts::PI / 180.0;
 
 impl Drive {
     fn term<T: Real>(&self, _i: usize, _ctx: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
+        if self.fallen.is_some() {
+            out[0] = Wrench { f: Vec3::zero(), t: Vec3::zero() };
+            return;
+        }
         let st = &s[0];
         let n = Vec3::cst(self.n);
         let x = st.r.col(0);
@@ -129,6 +145,11 @@ impl ForceSystem for Drive {
     }
     fn term_bodies(&self, _i: usize) -> TermBodies {
         TermBodies::one(self.body)
+    }
+    fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
+        if self.fallen.is_none() && states[self.body].r.col(2).dot(self.n) < det::cos(FALL_TILT) {
+            self.fallen = Some(ctx.t);
+        }
     }
     edge_core::forward_terms!();
 }
@@ -328,7 +349,7 @@ impl Corner {
         let (ski, contact) = skis.next().expect("a ski");
         let contact = world.add_system(Box::new(contact));
         let second = skis.next().map(|(s, c)| (s, world.add_system(Box::new(c))));
-        let drive = world.add_system(Box::new(Drive { body: driven, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, c_n: 0.0, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0 }));
+        let drive = world.add_system(Box::new(Drive { body: driven, n: Vec3::Z, edge: spec.edge_angle, speed: 0.0, c_v: 10.0 * m, lateral: 0.0, c_lat: 10.0 * m, c_n: 0.0, k_r: 2.0e5 * n, c_r: 2.0e5 * n * 2.0e-3, pitch_free: false, path: false, slip: None, yaw_k: 0.0, yaw_c: 0.0, yaw_dir: Vec3::X, yaw_rate: 0.0, fallen: None }));
         Self { world, ski, contact, carriage: driven, drive, second, boots, legs }
     }
 

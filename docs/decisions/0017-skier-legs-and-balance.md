@@ -80,6 +80,7 @@ Skier against the carriage with the same two skis 0.25 m apart (`PAIR=0.25`), St
    - Because absorbing is the default (the untouched stick), flying a kicker becomes a choice: the player pops with Extend (11.02).
 3. **The hockey stop's hop is gone.** The peak load falls to 1.2 W, against 1.7 W on the pair carriage and 0–4.6 W at 8–10 Hz on one ski (0015), at the same braking rate. The chatter the carriage showed was the rigid body's.
 4. **Stiff legs crash on the kicker.** They land at 6.4 W, then the skier spins round. With the roll held by the bench and the yaw free, something after the landing yaws the skis; this was not examined. It is the costliest run. Crash handling is a game question (0013).
+   - **Standing (2026-12-15):** examined below ("The stiff landing, examined"). The crash is a forward fall, and is physics. The spin was the bench's roll hold, which reverses once the body pitches past 90°.
 5. **The jump is modest and plausible.** 0.40 s in the air means about 2 m/s upward at takeoff and about 0.2 m of rise, with 14 kg of skis and boots on the feet. The height comes from the legs' power alone.
 
 ## Stage 2: balance (next)
@@ -103,7 +104,7 @@ Skier against the carriage with the same two skis 0.25 m apart (`PAIR=0.25`), St
 - **The user's reading (2026-12-10).** The ankle does not move in a ski boot: the shin is locked to the boot in roll, so the edge comes from the knees and hips, and the leg joint should not sit at the ankle. The starting hip and body angles are likely wrong too. The skier will be built in a new thread.
 
 ## Open
-1. The stiff landing's spin (Reading 4).
+1. The stiff landing's spin (Reading 4). **Standing (2026-12-15):** found, the bench's hold ("The stiff landing, examined").
 2. `RETRYLOG=1` panics on the stiff landing. Its repeat of a failed step, run with diagnostics on, succeeded where the step had failed, so the diagnostic pass is not side-effect free there. The step results themselves are unaffected and golden is identical.
 3. The legs' yaw strength (100 N·m) and the pivot under load: `docs/controls.md`, "What the physics will push back on".
 4. The body is one rigid body: there is no upper body or arms to counter-rotate. Game feel decides whether to split it.

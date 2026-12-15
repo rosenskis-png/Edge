@@ -35,7 +35,11 @@
 //! sideways and vertical force); PREDLOG=1 how far each accepted step lay
 //! from the solver's guess (`StepStats::guess_dev`). LOADTRACE=1 prints the summed load of every
 //! sampled step (second half) to stderr; STEPTRACE=1 the carriage's x, y,
-//! z, v_z and ω_z after every step, to stderr (to find where two builds part).
+//! z, v_z and ω_z after every step, to stderr (to find where two builds part);
+//! BODYTRACE=1 the body's height, tilt, spin, energy and step, and each leg's
+//! wrench, length and twist from its target, after every step, to stderr. A
+//! fall (the body's up axis past `corner::FALL_TILT` from the snow normal)
+//! ends a run: the drive lets go and the line reads "fell at".
 //!
 //! SET=free runs the free-running scenarios instead (`free_scenarios`:
 //! gravity and the edge hold alone, each for its own time), SET=all both.
@@ -820,6 +824,22 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             let b = &c.world.bodies[c.carriage];
             eprintln!("{i} {:e} {:e} {:e} {:e} {:e}", b.x.x, b.x.y, b.x.z, b.v.z, b.w.z);
         }
+        if std::env::var("BODYTRACE").is_ok() {
+            let b = &c.world.bodies[c.carriage];
+            let up = b.rot().col(2);
+            let wb = c.boots.iter().map(|&k| c.world.bodies[k].w.norm()).fold(0.0f64, f64::max);
+            eprintln!("{:.4} z {:.3} tilt {:.1} |w| {:.2} w ({:.2} {:.2} {:.2}) boots |w| {:.2} KE {:.1} E {:.1} h {:.2e} res {:?}", c.world.t, b.x.z, det::acos(up.z.clamp(-1.0, 1.0)).to_degrees(), b.w.norm(), b.w.x, b.w.y, b.w.z, wb, b.kinetic_energy(), c.world.energy(), c.world.h(), res.as_ref().map(|r| r.1).ok());
+            if let Some(id) = c.legs {
+                let states = c.world.states();
+                for leg in &c.world.system::<Legs>(id).legs {
+                    let (sa, sb) = (&states[leg.body], &states[leg.boot]);
+                    let (wa, _) = leg.wrench(sa, sb);
+                    let (hp, an) = leg.ends(sa, sb);
+                    let rel = sa.r.transpose().mul(&sb.r.mul(&leg.target_rot.transpose())).log_rot();
+                    eprintln!("   leg |f| {:.0} |t| {:.0} len {:.3} |phi| {:.1}°", wa.f.norm(), wa.t.norm(), (an - hp).norm(), rel.norm().to_degrees());
+                }
+            }
+        }
         out.wall += dt;
         frame_wall += dt;
         frame_n += 1;
@@ -872,6 +892,11 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             let x = b.rot().col(0);
             turn += det::atan2(free_head.x * x.y - free_head.y * x.x, free_head.x * x.x + free_head.y * x.y);
             free_head = x;
+        }
+        // A fall ends the run: the body has no contact with the snow, so
+        // what follows is not skiing (`Drive::fallen`).
+        if c.drive_mut().fallen.is_some() {
+            break;
         }
         if i > n / 2 {
             let reps = c.contact().reports();
@@ -1010,6 +1035,11 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         }
         _ => String::new(),
     };
+    // A fall: the drive let the body go (`Drive::fallen`) and the run ended.
+    if let Some(t) = c.drive_mut().fallen {
+        out.behaviour += &format!(", fell at {t:.2} s");
+        out.flag |= !matches!(sc.mode, Mode::Free(..));
+    }
     // The catalogue check (docs/behaviour.md).
     let g = 9.81;
     let (sa, ca) = (det::sin(sc.slope.to_radians()), det::cos(sc.slope.to_radians()));
