@@ -118,6 +118,15 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
   - `Terrain::height` is always inlined. It was called 43.7·10⁶ times in the window below, at about 29 instructions each.
   - Instructions on a gliding flat ski (straight run, 15°, 10 m/s, Stuben, from run step 300, one thread): 248.5 → 237.6·10⁶ per step (−4.4 %). The face test gives −1.8 % (frozen pass −5 % per call), and the inlining gives the rest.
   - The commit's raise (`raise_lists`) no longer runs a locked read-modify-write for a column whose plastic depth is already above the new value (δ_p only grows within the raise). It now finds a column's tile for the series strain through the tile it already holds, not a hash lookup per column. The raise ran 21 % fewer instructions, about 0.8 % of the step, and most contact columns now skip their locked write. Instruction counts do not show that saving in time. (A valgrind note: one build's segment layout hid its symbols from valgrind. Both sides of that A/B were built with `-C link-arg=-Wl,-z,norelro`, which changes only the layout.)
+- **The cell a flat ski needs** (`CELL`, one thread each, four jobs at once, so read the times as ratios). The flat Stuben runs give the same output at 0.5, 1 and 2 mm:
+  - glide μ 0.040;
+  - stall 3.35 s;
+  - glide-out 12.07 s (μ 0.041 / 0.042);
+  - crest air 0.60 / 0.61 / 0.60 s;
+  - dip peak 1.58 W;
+  - sinkage 0.12 mm on Stuben, 0.04 mm on hard.
+  
+  The 5° and 175° slip runs and the e20 and e35 carves also read the same at 2 mm as at 0.5 mm: R_path 24.9 / 22.2 against 24.9 / 22.1 m. The cost is where they part. At 2 mm the flat runs are 7–9× cheaper per step (the 5° slip 34.3 → 4.6 ms, standing on Stuben about 40 → 3.7 ms), with Newton iterations up from 2.2 to 3.6. The carves are no cheaper (e35 4.6 → 3.6 ms, iterations 2.8 → 4.5, line search 0.02 → 0.37), and 1 mm drifts the steep and wavy carves by 1–4 % ("A cell per snow"). So the cell a contact needs follows its width: a whole base resolves at 2 mm, an edge's strip needs 0.5 mm. That points to cells set per contact (a coarse lattice under wide faces, the fine one at the edges) rather than per snow. Not built. The memory and the sweep are the hard parts.
 - **Tried and not kept: a longer step for a flat ski.** At h = 4 and 8 ms the flat runs keep their glide (μ 0.040), the stall (3.36 s), the glide-out (12.07–12.11 s), the dip (1.58 W) and the stands within 1–3 %. Stuben's sinkage was 0.12 / 0.10 / 0.09 mm at 2 / 4 / 8 ms. Cost per simulated second falls 5.3 → 3.6 → 1.3 ms/ms on the roller jump. But leaving a crest is not converged at long steps: the 150 m roller at 11 m/s flies 0.65 / 0.64 / 0.60 / 0.37 / 0.24 s at h = 0.5 / 1 / 2 / 4 / 8 ms. The step limit's 2 ms cap stays. (The 400 m roller jump landed 15° yawed at 2 ms and straight at 4 and 8 ms. A flat ski is nearly yaw-neutral (0019), so that landing is sensitive, and it says nothing about the step.)
 
 ## Rules and priors changed (under the user's 2026-12-08 grant)
