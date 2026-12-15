@@ -24,6 +24,7 @@ pub mod column;
 pub mod columns;
 pub mod crust;
 pub mod flow;
+pub mod kelvin;
 pub mod terrain;
 
 pub use column::{ColumnLaw, Envelope, Layer};
