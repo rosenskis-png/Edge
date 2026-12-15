@@ -12,11 +12,13 @@ This file is the current state only. History lives in the decision records ([ind
 - `CLAUDE.md` at the repo root: working rules for Claude sessions. `AGENTS.md`: who owns what, and the rules for the game agent.
 
 ## Archive points
-- Branch `claude/archive-2026-12-09-before-cleanup` (commit d07e816): the last state with the station contact (`core/src/ski/contact.rs` in full), the grid-edge memory (`core/src/snow/memory.rs`, decision 0009), its tests (`core/tests/contact.rs`) and the station-only examples (`machining`, `lateral_shear`, `contactcmp`, `jaccheck`, `touchdown`, `settle`). Results quoted in decisions 0002, 0003, 0007 and 0009 were run on that code.
-- `claude/funny-planck-msb690` and `claude/youthful-mayer-q9rsw9` are fully contained in `main`. `claude/confident-carson-fyu2wi` is an abandoned line: never merge it.
+Branches retired on 2026-12-15 are kept on the branch `archive`. Its one commit has each retired tip as a parent, and its README lists them. Restore one with `git branch <name> <commit>`. Decision records name these branches as they were:
+- `claude/archive-2026-12-09-before-cleanup` (commit d07e816): the last state with the station contact (`core/src/ski/contact.rs` in full), the grid-edge memory (`core/src/snow/memory.rs`, decision 0009), its tests (`core/tests/contact.rs`) and the station-only examples (`machining`, `lateral_shear`, `contactcmp`, `jaccheck`, `touchdown`, `settle`). Results quoted in decisions 0002, 0003, 0007 and 0009 were run on that code.
+- `claude/funny-planck-msb690` and `claude/youthful-mayer-q9rsw9` were fully contained in `main`. `claude/confident-carson-fyu2wi` is an abandoned line: never merge it.
 - `claude/bold-faraday-88cxv9` and `claude/functional-game`: the playable prototype (0013), built in another session as an iPhone browser game. It departs from main on purpose (an upright assist, coarse fidelity, early Newton acceptance); its `docs/functional-branch.md` lists each departure. Don't merge it into main. Its snow and ski lessons moved to main in [0014](decisions/0014-curved-terrain-and-airtime.md).
-- Day-to-day work is on `claude/column-contact`, pushed to `main` as well.
-- The game: `codex/edge-replay` is the live game branch on GitHub (First Descent, then Larkspur GS, on `ab4189f`). The Windows machine is ahead of it on `codex/pc-launch`, which is not pushed. `codex/first-descent` is contained in it. `codex/single-ski-lab` is the earlier lab, built on `claude/stoic-allen-7311eq` (0018's thread).
+- `claude/flight-game` (the flight build, 0018's first pass), `claude/funny-hawking-405hoz` (0018 rider, work in progress), `claude/stoic-allen-7311eq` (0018's ski-first build and client; `gh-pages` still serves it under `/ski/`), `codex/single-ski-lab` (the game agent's single-ski lab on top of it, whose own `0019-single-ski.md` is not physics 0019), and `codex/first-descent` (contained in `codex/edge-replay`).
+
+Live branches: `main` (physics), `claude/column-contact` (day-to-day physics work, pushed to `main` as well), `codex/edge-replay` (the game), `gh-pages` (web builds) and `archive`. The game is on `codex/edge-replay`, First Descent and then Larkspur GS, on `ab4189f`. The Windows machine is ahead of it on `codex/pc-launch`, which is not pushed. Each Claude session also gets a branch of its own. Delete it once its work is on `main`.
 
 ## Repository map
 ```

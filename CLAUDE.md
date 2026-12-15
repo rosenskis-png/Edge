@@ -32,5 +32,5 @@ Two agents work here. Claude owns the physics and realism and keeps `main` clean
 
 ## Branches
 - Work happens on `claude/column-contact` and is pushed to `main` as well (`git push origin claude/column-contact:main`), as the user has asked.
-- `claude/archive-2026-12-09-before-cleanup` keeps the removed station contact and grid memory.
-- Never merge `claude/confident-carson-fyu2wi`.
+- Live branches: `main`, `claude/column-contact`, `codex/edge-replay` (the game's), `gh-pages`, `archive`. Retired branches are kept on `archive`. Its one commit has each retired tip as a parent, and `docs/HANDOFF.md` ("Archive points") says what each held. Among them, `claude/archive-2026-12-09-before-cleanup` (d07e816) has the removed station contact and grid memory. Never merge `claude/confident-carson-fyu2wi` (on `archive`).
+- This proxy refuses deleting branches and pushing tags. The user deletes branches on GitHub.
