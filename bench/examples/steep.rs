@@ -156,14 +156,14 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
     out.ms_step = wall.elapsed().as_secs_f64() * 1e3 / n as f64;
     let x1 = back(c.world.bodies[c.carriage].x);
     out.val = match sc.kind {
-        Kind::Hold => ((x1.x - x0.x).powi(2) + (x1.y - x0.y).powi(2)).sqrt() * 1e3,
+        Kind::Hold => ((x1.x - x0.x) * (x1.x - x0.x) + (x1.y - x0.y) * (x1.y - x0.y)).sqrt() * 1e3,
         Kind::Run => {
             // a = g(sin α − μ cos α), fitted over the second half.
             let pts: Vec<&(f64, f64)> = speeds.iter().filter(|p| p.0 >= 0.5 * t_end).collect();
             let k = pts.len() as f64;
             let (st, sv) = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
             let (mt, mv) = (st / k, sv / k);
-            let (num, den) = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + (p.0 - mt) * (p.1 - mv), a.1 + (p.0 - mt).powi(2)));
+            let (num, den) = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + (p.0 - mt) * (p.1 - mv), a.1 + (p.0 - mt) * (p.0 - mt)));
             let a = num / den;
             (9.81 * sa - a) / (9.81 * ca)
         }
