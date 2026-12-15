@@ -22,7 +22,7 @@
 //! Env: EDGE_THREADS, T (s run after launch; 1), H (ms; default 2 up to
 //! 20 m/s, 1 above, and at most `Snowpack::step_limit`), STRAY (contact widths a
 //! step may stray from its guess before it is split; 4, 0: never), CELL (mm; default `Snowpack::column_cell`), RING (mm), ROUND (µm), TOL, CHORD (0/1),
-//! FILTER (crease filter, cells), FDEPTH, INERTIA=0 (no crush-front momentum, 0021), V (m/s, overrides the speed; `bal` sets the speed
+//! FILTER (crease filter, cells), FDEPTH, INERTIA=0 (no crush-front momentum, 0021), KI (the reload's instantaneous ratio, 0019), SERIES=1 (Theile's series element per column, 0022), V (m/s, overrides the speed; `bal` sets the speed
 //! whose centripetal demand the snow carries alone, v² = DEMAND·g·tan θ·R_e, after the settle),
 //! DEMAND (a carve's lateral demand as a share of g·tan θ; 0.5), EDGE (deg), LOAD (kg per ski), ERAD (µm, edge radius), FREE (no lateral drive force: the snow alone turns the ski), CN (N·s/m, a vertical damper
 //! on the carriage), DY (µm lateral offset of the
@@ -484,6 +484,8 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     if let Some(k) = env("KI") {
         pack.reload_instant = k;
     }
+    // SERIES: Theile's series element per column (decision 0022).
+    pack.series = std::env::var("SERIES").is_ok();
     // The step: 1 ms above 20 m/s, and no longer than the snow and edge
     // resolve (`Snowpack::step_limit`, 0010).
     // And split a step wherever the solve strays more than STRAY (κ; 4,

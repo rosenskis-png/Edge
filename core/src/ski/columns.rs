@@ -69,10 +69,10 @@ use super::model::{SkiModel, Station};
 use super::section::Section;
 use crate::body::{BodyId, BodyState, Wrench};
 use crate::math::{Real, Vec3};
-use crate::snow::{Cross, Snow, Snowpack};
+use crate::snow::{ColumnEval, Cross, Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 use crate::scratch::Buf;
-use crate::snow::columns::{Bilinear, FixedMap, Patch, hull, hull_into, hull_spans, range_inv};
+use crate::snow::columns::{Bilinear, Decay, FixedMap, Patch, hull, hull_into, hull_spans, range_inv};
 use crate::system::Stage;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -125,8 +125,11 @@ struct Elem {
 #[derive(Default)]
 struct Collect {
     raises: Vec<(i64, i64, f64)>,
-    /// The tiles `raises` reach (runs of one tile listed once).
+    /// The tiles `raises` and `xs` reach (runs of one tile listed once).
     tiles: Vec<(i64, i64)>,
+    /// Under the series element (decision 0022): the Kelvin strain each
+    /// column bearing load at the end of the step keeps.
+    xs: Vec<(i64, i64, f32)>,
     max_sinkage: f64,
     columns: usize,
     /// Snow force by section face (diagnostics).
@@ -153,6 +156,8 @@ struct ElemEval<T: Real> {
 #[derive(Clone, Copy, Debug)]
 struct Cand {
     b: f64,
+    /// Under the series element, the column's Kelvin strain E·x₀ (0022).
+    xe: f64,
     /// The swept edge, from (ring, vertex) `(ja, ka)` to `(jb, kb)` of the
     /// element.
     ja: usize,
@@ -476,7 +481,8 @@ struct SweptCol {
     y: f64,
     zg: f64,
     m: f64,
-    /// The stored memory's reload stiffness (its age's, decision 0019).
+    /// The stored memory's reload stiffness (its age's, decision 0019);
+    /// under the series element, the column's Kelvin strain E·x₀ (0022).
     kr: f64,
     cand: Option<Cand>,
     near: bool,
@@ -517,6 +523,8 @@ struct Pass {
     rel: Vec<usize>,
     /// Plain columns in contact, their sinkage δ and memory δ_p.
     raises: Vec<(i64, i64, f64, f64)>,
+    /// The same under the series element (decision 0022).
+    kraises: Vec<KCol>,
     ncols: usize,
     max_sink: f64,
     /// This step's column lists, recorded by the last full pass.
@@ -524,6 +532,20 @@ struct Pass {
     /// The last step's lists, cleared: their allocations, for the next
     /// recording.
     spare: Option<Frozen>,
+}
+
+/// A column for the commit under the series element (decision 0022): its
+/// depth δ, memory δ_p, Kelvin strain E·x₀ and crossing; `load` if it
+/// bears load at the end of the step (its strain is then written).
+#[derive(Clone, Copy, Debug)]
+struct KCol {
+    ii: i64,
+    jj: i64,
+    dv: f64,
+    m: f64,
+    xe: f64,
+    c: Cross,
+    load: bool,
 }
 
 /// The columns a full f64 pass found under each lower triangle, within
@@ -584,6 +606,7 @@ struct FCol {
     y: f64,
     zg: f64,
     m: f64,
+    /// As [`SweptCol::kr`].
     kr: f64,
     near: (u32, u32),
 }
@@ -667,6 +690,10 @@ pub struct ColumnContact {
     /// Reload stiffness by column age for this step's evaluations (set in
     /// `begin_step`, decision 0019).
     reload: crate::snow::columns::Reload,
+    /// The step's length (s) and the Kelvin strains' decay by stamp, for
+    /// the series element (decision 0022; set in `begin_step`).
+    step_h: f64,
+    decay: Decay,
     /// Columns in contact at the last commit.
     pub last_columns: usize,
     /// At the last commit: the snow force's inertial part (0021) and the
@@ -803,6 +830,8 @@ impl ColumnContact {
             begun: false,
             t: 0.0,
             reload: Default::default(),
+            step_h: 0.0,
+            decay: Default::default(),
             last_columns: 0,
             last_inertia: Vec3::ZERO,
             last_front_mass: 0.0,
@@ -835,7 +864,8 @@ impl ColumnContact {
     /// its buffer.
     fn begin_task(&self, e: usize, ctx: &EvalCtx, guess: &[BodyState<f64>]) {
         let (a, b) = self.elem_states(e, guess);
-        self.scan_into(e, ctx.snow, &a, &b, &mut self.sweep_buf[e].lock().expect("sweep"));
+        let (h, decay) = Self::kelvin_clock(ctx);
+        self.scan_into(e, ctx.snow, &a, &b, (h, &decay), &mut self.sweep_buf[e].lock().expect("sweep"));
     }
 
     /// Commit stage, element `e`: its evaluation (each element
@@ -852,14 +882,15 @@ impl ColumnContact {
         let (a, b) = self.elem_states(e, states);
         let mut col = Collect::default();
         {
-            let (r, t) = std::mem::take(&mut *self.pending[e].lock().expect("raises"));
-            (col.raises, col.tiles) = (r, t);
+            let (r, t, x) = std::mem::take(&mut *self.pending[e].lock().expect("raises"));
+            (col.raises, col.tiles, col.xs) = (r, t, x);
             col.raises.clear();
             col.tiles.clear();
+            col.xs.clear();
         }
         let ev = self.eval(e, ctx.snow, &a, &b, ctx.h, &self.sweeps[e], Some(&self.passes[e]), Some(&mut col));
         // The tiles its raises reach, made before they are applied.
-        for &(i, j, v) in &col.raises {
+        for (i, j, v) in col.raises.iter().copied().chain(col.xs.iter().map(|&(i, j, _)| (i, j, 1.0))) {
             let k = crate::snow::columns::tile_of(i, j);
             if v > 0.0 && col.tiles.last() != Some(&k) {
                 col.tiles.push(k);
@@ -974,11 +1005,30 @@ impl ColumnContact {
     /// and where on the sweep that was, and the plan boxes of the sweeps.
     fn scan(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>) -> Sweep {
         let mut sw = Sweep::default();
-        self.scan_into(e, snow, a, b, &mut sw);
+        self.scan_into(e, snow, a, b, (self.step_h, &self.decay), &mut sw);
         sw
     }
-    /// [`ColumnContact::scan`] into `sw`, reusing its allocations.
-    fn scan_into(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>, sw: &mut Sweep) {
+    /// The step's length and, under the series element (decision 0022),
+    /// the Kelvin strains' decay by stamp for forces at the step's end.
+    fn kelvin_clock(ctx: &EvalCtx) -> (f64, Decay) {
+        let decay = if ctx.snow.pack.series { ctx.snow.columns.decay_table(ctx.t, &ctx.snow.pack) } else { Decay::default() };
+        (ctx.h, decay)
+    }
+    /// A column's memory δ_p and, under the series element, its Kelvin
+    /// strain decayed to the step's end, E·x₀ (else its reload stiffness).
+    #[inline]
+    fn column_state(&self, reader: &mut crate::snow::columns::Reader, law: &ColumnEval, decay: &Decay, ii: i64, jj: i64) -> (f64, f64) {
+        if law.is_series() {
+            let (m, _, ks, x) = reader.get_kx(ii, jj);
+            (m, if x > 0.0 { x as f64 * decay.of(ks) } else { 0.0 })
+        } else {
+            let (m, st) = reader.get_st(ii, jj);
+            (m, if m > 0.0 { law.ke * self.reload.of(st) } else { law.ke })
+        }
+    }
+    /// [`ColumnContact::scan`] into `sw`, reusing its allocations, with the
+    /// step's [`Self::kelvin_clock`].
+    fn scan_into(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>, clock: (f64, &Decay), sw: &mut Sweep) {
         let el = &self.elems[e];
         let mut cands = std::mem::take(&mut sw.map);
         cands.clear();
@@ -996,7 +1046,8 @@ impl ColumnContact {
         let cols = &snow.columns;
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         let slack = snow.terrain.curvature_bound();
-        let mem = |x: f64, y: f64, z: f64| pack.plastic_after(z0(x, y) - z);
+        let law = pack.column_eval_at(self.settings.round, clock.0);
+        let mem = |x: f64, y: f64, z: f64| law.swept_memory(z0(x, y) - z);
         let mut reader = cols.reader_with(&mem);
         let nr = el.rings.len();
         let nv = self.sections[el.rings.start].len();
@@ -1153,11 +1204,21 @@ impl ColumnContact {
             let z = (1.0 - s) * (1.0 - t) * za0 + s * (1.0 - t) * zb0 + (1.0 - s) * t * za1 + s * t * zb1;
             let bd = z0(x, y) - z;
             // A memory is never negative: no read where nothing is left.
-            let pb = plastic(pack, bd);
-            if pb <= 0.0 || pb <= reader.get(ii, jj) {
-                return None;
-            }
-            Some(Cand { b: bd, ja: sc.ja, ka: sc.ka, jb: sc.jb, kb: sc.kb, sigma: s, tau: t })
+            let xe = if law.is_series() {
+                if bd <= 0.0 {
+                    return None;
+                }
+                let (m, xe) = self.column_state(&mut reader, &law, clock.1, ii, jj);
+                law.kel_sweeps(bd, m, xe)?;
+                xe
+            } else {
+                let pb = plastic(pack, bd);
+                if pb <= 0.0 || pb <= reader.get(ii, jj) {
+                    return None;
+                }
+                0.0
+            };
+            Some(Cand { b: bd, xe, ja: sc.ja, ka: sc.ka, jb: sc.jb, kb: sc.kb, sigma: s, tau: t })
         };
         let keep = |slot: &mut Option<Cand>, cand: Cand| {
             let ent = slot.get_or_insert(Cand { b: f64::NEG_INFINITY, ..cand });
@@ -1285,12 +1346,14 @@ impl ColumnContact {
         out.swept.clear();
         out.rel.clear();
         out.raises.clear();
+        out.kraises.clear();
         out.ncols = 0;
         out.max_sink = 0.0;
         let el = &self.elems[e];
         let first_ring = el.rings.start;
         let pack = &snow.pack;
-        let law = pack.column_eval(self.settings.round);
+        let law = pack.column_eval_at(self.settings.round, self.step_h);
+        let series = law.is_series();
         let cols = &snow.columns;
         let c = cols.cell();
         let nr = el.rings.len();
@@ -1300,7 +1363,7 @@ impl ColumnContact {
         let affine = snow.terrain.is_affine();
         let slack = snow.terrain.curvature_bound();
         let half = 0.5 * self.settings.crease_filter * c;
-        let mem = |x: f64, y: f64, z: f64| pack.plastic_after(z0(x, y) - z);
+        let mem = |x: f64, y: f64, z: f64| law.swept_memory(z0(x, y) - z);
         let mut reader = cols.reader_with(&mem);
         static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
@@ -1537,8 +1600,11 @@ impl ColumnContact {
                             nvisits += 1;
                             let (xr, yr) = (x - o_x, y - o_y);
                             let zg = z0(x, y);
-                            let (m, st) = reader.get_st(ii, jj);
-                            let kr = if m > 0.0 { law.ke * self.reload.of(st) } else { law.ke };
+                            let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ii, jj);
+                            // Contact onset: the memory, or under the series
+                            // element the memory and its Kelvin strain (the
+                            // age rule's aged onset lies above δ_p as well).
+                            let a0 = if series { m + kr } else { m };
                             let near = has_rel
                                 && out.rel[rel0..rel1].iter().any(|&ci| {
                                     let cg = &creases[j][ci].1;
@@ -1549,7 +1615,7 @@ impl ColumnContact {
                             if let Some(r) = rec.as_deref_mut() {
                                 if near || cand.is_some() || all_dual {
                                     r.special.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
-                                } else if dv > m - law.eps - mg {
+                                } else if dv > a0 - law.eps - mg {
                                     let n0 = r.near_tris.len() as u32;
                                     if crease_lines.iter().any(|&(a, b)| seg_dist(a, b, x, y) < band) {
                                         for &(ti, bx) in &strip_lower {
@@ -1583,7 +1649,14 @@ impl ColumnContact {
                                 // over T as well (the clamp), so no dual
                                 // evaluation. Kept as a raise for the memory.
                                 let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, x, y, zg);
-                                if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(pack, bt) >= m + law.eps) {
+                                if series {
+                                    if (bt > dv).then(|| law.kel_sweeps(bt, m, kr)).flatten().is_some_and(|f| f >= m + law.eps && dv <= f + kr - law.eps) {
+                                        out.kraises.push(KCol { ii, jj, dv: bt, m, xe: kr, c: law.cross(m), load: false });
+                                        out.ncols += 1;
+                                        out.max_sink = out.max_sink.max(dv);
+                                        continue;
+                                    }
+                                } else if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(pack, bt) >= m + law.eps) {
                                     out.raises.push((ii, jj, bt, m));
                                     out.ncols += 1;
                                     out.max_sink = out.max_sink.max(dv);
@@ -1594,14 +1667,14 @@ impl ColumnContact {
                                 out.swept.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
                                 continue;
                             }
-                            if dv <= m - law.eps {
+                            if dv <= a0 - law.eps {
                                 continue;
                             }
                             let c = cached.unwrap_or_else(|| law.cross(m));
-                            let (p, kp, ds) = law.pressure_k_at(dv, m, kr, &c);
+                            let (p, kp, ds) = if series { law.kel_pressure_at(dv, m, kr, &c) } else { law.pressure_k_at(dv, m, kr, &c) };
                             mo.add(p, kp, xr, yr);
                             if (crush || inert) && p > 0.0 {
-                                let (chi, dchi) = law.crush_weight_k(dv, m, ds, kr);
+                                let (chi, dchi) = if series { law.crush_weight_band(dv, a0, ds) } else { law.crush_weight_k(dv, m, ds, kr) };
                                 if crush {
                                     mc.add(chi * p, chi * kp + dchi * p, xr, yr);
                                 }
@@ -1610,8 +1683,12 @@ impl ColumnContact {
                                 }
                             }
                             // Only a column past δ* can raise its memory
-                            // (a nonlinear law skips the solve for the rest).
-                            if law.is_linear() || dv > ds {
+                            // (a nonlinear law skips the solve for the rest);
+                            // under the series element every one keeps its
+                            // strain.
+                            if series {
+                                out.kraises.push(KCol { ii, jj, dv, m, xe: kr, c, load: true });
+                            } else if law.is_linear() || dv > ds {
                                 out.raises.push((ii, jj, dv, m));
                             }
                             out.ncols += 1;
@@ -1676,12 +1753,14 @@ impl ColumnContact {
         out.swept.clear();
         out.rel.clear();
         out.raises.clear();
+        out.kraises.clear();
         out.ncols = 0;
         out.max_sink = 0.0;
         let el = &self.elems[e];
         let first_ring = el.rings.start;
         let nv = self.sections[first_ring].len();
-        let law = snow.pack.column_eval(self.settings.round);
+        let law = snow.pack.column_eval_at(self.settings.round, self.step_h);
+        let series = law.is_series();
         let half = 0.5 * self.settings.crease_filter * snow.columns.cell();
         let inert_pack = self.settings.inertia && snow.pack.front_density() > 0.0;
         static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1710,14 +1789,15 @@ impl ColumnContact {
                     zs = zs.max(pl[0] + pl[1] * x + pl[2] * y);
                 }
                 let dv = zg - zs;
-                if dv <= m - law.eps {
+                let a0 = if series { m + kr } else { m };
+                if dv <= a0 - law.eps {
                     continue;
                 }
                 let c = cross.get(ci).copied().unwrap_or_else(|| law.cross(m));
-                let (p, kp, ds) = law.pressure_k_at(dv, m, kr, &c);
+                let (p, kp, ds) = if series { law.kel_pressure_at(dv, m, kr, &c) } else { law.pressure_k_at(dv, m, kr, &c) };
                 mo.add(p, kp, xr, yr);
                 if (ft.crush || inert) && p > 0.0 {
-                    let (chi, dchi) = law.crush_weight_k(dv, m, ds, kr);
+                    let (chi, dchi) = if series { law.crush_weight_band(dv, a0, ds) } else { law.crush_weight_k(dv, m, ds, kr) };
                     if ft.crush {
                         mc.add(chi * p, chi * kp + dchi * p, xr, yr);
                     }
@@ -1725,7 +1805,9 @@ impl ColumnContact {
                         mi.add(chi, dchi, xr, yr);
                     }
                 }
-                if law.is_linear() || dv > ds {
+                if series {
+                    out.kraises.push(KCol { ii, jj, dv, m, xe: kr, c, load: true });
+                } else if law.is_linear() || dv > ds {
                     out.raises.push((ii, jj, dv, m));
                 }
                 out.ncols += 1;
@@ -1736,7 +1818,14 @@ impl ColumnContact {
                 let dv = w.zg - (al + be * (w.x - o_x) + ga * (w.y - o_y));
                 if let (Some(cd), false, false, true) = (&w.cand, w.near, all_dual, half == 0.0) {
                     let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, w.x, w.y, w.zg);
-                    if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(&snow.pack, bt) >= w.m + law.eps) {
+                    if series {
+                        if (bt > dv).then(|| law.kel_sweeps(bt, w.m, w.kr)).flatten().is_some_and(|f| f >= w.m + law.eps && dv <= f + w.kr - law.eps) {
+                            out.kraises.push(KCol { ii: w.ii, jj: w.jj, dv: bt, m: w.m, xe: w.kr, c: law.cross(w.m), load: false });
+                            out.ncols += 1;
+                            out.max_sink = out.max_sink.max(dv);
+                            continue;
+                        }
+                    } else if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(&snow.pack, bt) >= w.m + law.eps) {
                         out.raises.push((w.ii, w.jj, bt, w.m));
                         out.ncols += 1;
                         out.max_sink = out.max_sink.max(dv);
@@ -1759,8 +1848,9 @@ impl ColumnContact {
     fn eval<T: Real>(&self, e: usize, snow: &Snow, a: &BodyState<T>, b: &BodyState<T>, h: f64, sw: &Sweep, cache: Option<&Mutex<Pass>>, mut collect: Option<&mut Collect>) -> ElemEval<T> {
         let el = &self.elems[e];
         let pack = &snow.pack;
-        let law = pack.column_eval(self.settings.round);
-        let aged = law.kfresh != law.ke;
+        let law = pack.column_eval_at(self.settings.round, self.step_h);
+        let series = law.is_series();
+        let aged = !series && law.kfresh != law.ke;
         let c = snow.columns.cell();
         let c2 = c * c;
         let (av, bv) = (a.val(), b.val());
@@ -1896,7 +1986,7 @@ impl ColumnContact {
             pass.jac.resize(nr, None);
             pass.seeds = None;
         }
-        let Pass { tris, swept: sweptv, rel: relv, raises: praises, ncols: pncols, max_sink: pmax, jac, seeds, .. } = pass;
+        let Pass { tris, swept: sweptv, rel: relv, raises: praises, kraises: pkraises, ncols: pncols, max_sink: pmax, jac, seeds, .. } = pass;
         // A ring's pose Jacobian, computed once per pose.
         macro_rules! jac_of {
             ($r:expr) => {{
@@ -1977,6 +2067,17 @@ impl ColumnContact {
             // A column reloaded within its memory keeps it (the memory
             // holds the max): only those pushed past it are raised.
             col.raises.extend(praises.iter().map(|&(ii, jj, dv, m)| (ii, jj, plastic(pack, dv), m)).filter(|r| r.2 > r.3).map(|(ii, jj, v, _)| (ii, jj, v)));
+            // Under the series element: each column's state at the end of
+            // the step (0022), its strain where it bears load.
+            for &KCol { ii, jj, dv, m, xe, c, load } in pkraises.iter() {
+                let (v, x) = law.kel_commit(dv, m, xe, &c);
+                if v > m {
+                    col.raises.push((ii, jj, v));
+                }
+                if load && dv > m + xe {
+                    col.xs.push((ii, jj, x as f32));
+                }
+            }
         }
         for rec in tris.iter() {
             let TriRec { j, k, t3, o: [o_x, o_y], crush, mo, mc, mi, .. } = *rec;
@@ -2098,58 +2199,101 @@ impl ColumnContact {
                     patch(&verts, cd, x, y) - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka)
                 });
                 let mut crush_w = T::zero();
-                // One law with the memory M = max(δ_p, F(b)): swept to b
-                // this step, the column holds F(b) where that is deeper
-                // than its own. Above b it reloads elastically from F(b)
-                // (no re-crush by a trailing face), below it crushes on the
-                // virgin curve, and the corners' rounding and the crush
-                // weight are the plain law's, so nothing switches at b = δ
-                // or at F(b) = δ_p (a two-branch form jumped there by up to
-                // |k_e − p_v'|·ε/4 a column, and in crushing friction).
-                let fb = bt.map(|b| plastic_r(pack, b));
-                let mt = match fb {
-                    Some(f) if f.val() > m => f,
-                    _ => T::cst(m),
-                };
-                // Its reload stiffness (decision 0019): fresh where this
-                // step's sweep sets the memory, the stored column's age's
-                // where not, blended C¹ over F(b) − δ_p ∈ (0, ε) so that the
-                // residual does not jump where the sweep reaches the old
-                // floor.
-                let krt = match fb {
-                    Some(f) if aged && f.val() > m && law.kfresh != kr => {
-                        let z = f - m;
-                        if law.eps <= 0.0 || z.val() >= law.eps {
-                            T::cst(law.kfresh)
-                        } else {
-                            let s_ = z * (1.0 / law.eps);
-                            s_.sq() * (s_ * -2.0 + 3.0) * (law.kfresh - kr) + kr
+                let (pd, cw) = if series {
+                    // Under the series element (decision 0022) the sweep
+                    // to b on the crush branch leaves F_k(b) (from the
+                    // column's own strain E·x₀), and at memory
+                    // M = max(δ_p, F_k(b)) with that strain the law's yield
+                    // corner lies at b: above b the column reloads on the
+                    // step's line, below it crushes, with no blend.
+                    let c0 = law.cross(m);
+                    let (_, ds0) = law.kel_corners(m, kr, &c0);
+                    let sweep = bt.and_then(|b| {
+                        if b.val() <= ds0 {
+                            return None;
+                        }
+                        let (f, df, cf) = law.kel_swept(b.val(), kr, c0.sig);
+                        (f > m).then(|| ((b - b.val()) * df + f, cf))
+                    });
+                    let (mt, cm) = sweep.unwrap_or((T::cst(m), c0));
+                    let (dv, mv) = (delta.val(), mt.val());
+                    if let Some(col) = collect.as_deref_mut() {
+                        let (v, x) = law.kel_commit(dv, mv, kr, &cm);
+                        if v > m {
+                            col.raises.push((ii, jj, v));
+                        }
+                        if dv > mv + kr {
+                            col.xs.push((ii, jj, x as f32));
                         }
                     }
-                    _ => T::cst(kr),
-                };
-                let (dv, mv, krv) = (delta.val(), mt.val(), krt.val());
-                if let Some(col) = collect.as_deref_mut() {
-                    let v = plastic(pack, dv).max(mv);
-                    if v > m {
-                        col.raises.push((ii, jj, v));
+                    if dv <= mv + kr - law.eps {
+                        continue;
                     }
-                }
-                if dv <= mv - law.eps {
-                    continue;
-                }
-                let (p, kp, kq, ds, dsd, pk) = law.pressure_dp_k(dv, mv, krv);
-                let mut pd = (delta - dv) * kp + (mt - mv) * kq + p;
-                if aged {
-                    pd += (krt - krv) * pk;
-                }
-                let mut pin = T::zero();
-                if (crush || kv > 0.0) && p > 0.0 {
-                    let (c, dc, dcm, dck) = law.crush_weight_dp_k(dv, mv, ds, dsd, krv);
-                    let mut cw = (delta - dv) * dc + (mt - mv) * dcm + c;
+                    let (p, kp, kq, ds, dsd) = law.kel_pressure_dp(dv, mv, kr, &cm);
+                    let pd = (delta - dv) * kp + (mt - mv) * kq + p;
+                    let cw = ((crush || kv > 0.0) && p > 0.0).then(|| {
+                        let (c, dc, dcm) = law.crush_weight_band_dp(dv, mv + kr, ds, dsd);
+                        (delta - dv) * dc + (mt - mv) * dcm + c
+                    });
+                    (pd, cw)
+                } else {
+                    // One law with the memory M = max(δ_p, F(b)): swept to b
+                    // this step, the column holds F(b) where that is deeper
+                    // than its own. Above b it reloads elastically from F(b)
+                    // (no re-crush by a trailing face), below it crushes on the
+                    // virgin curve, and the corners' rounding and the crush
+                    // weight are the plain law's, so nothing switches at b = δ
+                    // or at F(b) = δ_p (a two-branch form jumped there by up to
+                    // |k_e − p_v'|·ε/4 a column, and in crushing friction).
+                    let fb = bt.map(|b| plastic_r(pack, b));
+                    let mt = match fb {
+                        Some(f) if f.val() > m => f,
+                        _ => T::cst(m),
+                    };
+                    // Its reload stiffness (decision 0019): fresh where this
+                    // step's sweep sets the memory, the stored column's age's
+                    // where not, blended C¹ over F(b) − δ_p ∈ (0, ε) so that the
+                    // residual does not jump where the sweep reaches the old
+                    // floor.
+                    let krt = match fb {
+                        Some(f) if aged && f.val() > m && law.kfresh != kr => {
+                            let z = f - m;
+                            if law.eps <= 0.0 || z.val() >= law.eps {
+                                T::cst(law.kfresh)
+                            } else {
+                                let s_ = z * (1.0 / law.eps);
+                                s_.sq() * (s_ * -2.0 + 3.0) * (law.kfresh - kr) + kr
+                            }
+                        }
+                        _ => T::cst(kr),
+                    };
+                    let (dv, mv, krv) = (delta.val(), mt.val(), krt.val());
+                    if let Some(col) = collect.as_deref_mut() {
+                        let v = plastic(pack, dv).max(mv);
+                        if v > m {
+                            col.raises.push((ii, jj, v));
+                        }
+                    }
+                    if dv <= mv - law.eps {
+                        continue;
+                    }
+                    let (p, kp, kq, ds, dsd, pk) = law.pressure_dp_k(dv, mv, krv);
+                    let mut pd = (delta - dv) * kp + (mt - mv) * kq + p;
                     if aged {
-                        cw += (krt - krv) * dck;
+                        pd += (krt - krv) * pk;
                     }
+                    let cw = ((crush || kv > 0.0) && p > 0.0).then(|| {
+                        let (c, dc, dcm, dck) = law.crush_weight_dp_k(dv, mv, ds, dsd, krv);
+                        let mut cw = (delta - dv) * dc + (mt - mv) * dcm + c;
+                        if aged {
+                            cw += (krt - krv) * dck;
+                        }
+                        cw
+                    });
+                    (pd, cw)
+                };
+                let mut pin = T::zero();
+                if let Some(cw) = cw {
                     if kv > 0.0 {
                         pin = kin * cw;
                         inert_p += pin.val();
@@ -2330,7 +2474,13 @@ impl ColumnContact {
                 } else {
                     cd.b
                 };
-                col.raises.push((ii, jj, plastic(pack, b)));
+                if series {
+                    if let Some(f) = law.kel_sweeps(b, 0.0, cd.xe) {
+                        col.raises.push((ii, jj, f));
+                    }
+                } else {
+                    col.raises.push((ii, jj, plastic(pack, b)));
+                }
             }
             col.max_sinkage = col.max_sinkage.max(max_sink);
             col.columns += ncols;
@@ -2398,6 +2548,7 @@ impl ForceSystem for ColumnContact {
             }
         }
         self.reload = ctx.snow.columns.reload_table(ctx.t, &ctx.snow.pack);
+        (self.step_h, self.decay) = Self::kelvin_clock(ctx);
         self.begun = true;
     }
     fn shift_origin(&mut self, s: &crate::system::Shift) {
@@ -2412,8 +2563,11 @@ impl ForceSystem for ColumnContact {
         for p in self.outline.iter_mut().chain(self.ahead.iter_mut().flatten()) {
             *p = [p[0] - d.x, p[1] - d.y];
         }
-        for (raises, tiles) in self.pending.iter_mut().map(|m| m.get_mut().expect("raises")) {
+        for (raises, tiles, xs) in self.pending.iter_mut().map(|m| m.get_mut().expect("raises")) {
             for r in raises.iter_mut() {
+                (r.0, r.1) = (r.0 - s.cols.0, r.1 - s.cols.1);
+            }
+            for r in xs.iter_mut() {
                 (r.0, r.1) = (r.0 - s.cols.0, r.1 - s.cols.1);
             }
             for t in tiles.iter_mut() {
@@ -2451,7 +2605,7 @@ impl ForceSystem for ColumnContact {
         self.outline.clear();
         self.ahead.clear();
         for (e, (ev, col, poses, mut verts, outline, ahead)) in evs.into_iter().enumerate() {
-            *self.pending[e].get_mut().expect("raises") = (col.raises, col.tiles);
+            *self.pending[e].get_mut().expect("raises") = (col.raises, col.tiles, col.xs);
             columns += col.columns;
             self.last_inertia += ev.inertia;
             self.last_front_mass += ev.front_mass;

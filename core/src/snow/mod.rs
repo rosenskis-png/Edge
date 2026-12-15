@@ -68,6 +68,10 @@ pub struct Snowpack {
     pub reload_instant: f64,
     /// Time constant of the delayed recovery (s), Theile et al. 2009.
     pub reload_tau: f64,
+    /// Theile's series element per column in place of the age rule
+    /// (decision 0022): the same r and τ as a Kelvin strain each column
+    /// carries. Off by default until it is measured.
+    pub series: bool,
     /// Density ρ₀ of the undisturbed snow (kg/m³), and the density ρ₁
     /// the crush front leaves behind it (decision 0021). Together they set
     /// the momentum of the snow the ski brings up to speed
@@ -80,7 +84,7 @@ impl Snowpack {
     pub fn new(name: &'static str, column: ColumnLaw, ke: f64, mu_static: f64, mu_kinetic: f64, z_ref: f64) -> Self {
         assert!(ke > column.max_slope(), "elastic reload stiffness must exceed the virgin stiffness (k_e > sup p_col')");
         assert!(mu_static >= mu_kinetic && mu_kinetic >= 0.0 && z_ref > 0.0);
-        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref, mu_crush: MU_CRUSH, reload_instant: KE_INSTANT_RATIO, reload_tau: RELOAD_TAU, density: PISTE_DENSITY, crushed_density: PISTE_CRUSHED }
+        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref, mu_crush: MU_CRUSH, reload_instant: KE_INSTANT_RATIO, reload_tau: RELOAD_TAU, series: false, density: PISTE_DENSITY, crushed_density: PISTE_CRUSHED }
     }
 
     /// The same snow with undisturbed density ρ₀ and crushed density ρ₁
@@ -382,6 +386,11 @@ impl Snowpack {
         let kel = Kel { decay: k.decay, shift: k.decay * k.c2, keff: k.keff, k1: k.k1, c2: k.c2 };
         ColumnEval { kel: Some(kel), ..self.column_eval(eps) }
     }
+    /// The contact's column law for a step of `h` seconds: the series
+    /// element's where [`Self::series`] is on, else the age rule's.
+    pub fn column_eval_at(&self, eps: f64, h: f64) -> ColumnEval<'_> {
+        if self.series { self.column_eval_kelvin(eps, h) } else { self.column_eval(eps) }
+    }
 }
 
 /// max(0, u) with its corner rounded over |u| < ε by (u + ε)²/(4ε): C¹,
@@ -442,7 +451,7 @@ pub struct ColumnEval<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct Cross {
     pub ds: f64,
-    sig: f64,
+    pub sig: f64,
     dd: f64,
 }
 
@@ -690,6 +699,12 @@ impl ColumnEval<'_> {
     #[inline]
     pub fn crush_weight_k(&self, delta: f64, dp: f64, ds: f64, kr: f64) -> (f64, f64) {
         let (a, _, _) = self.onset_k(dp, ds, 0.0, kr);
+        self.crush_weight_band(delta, a, ds)
+    }
+    /// The crush weight over the band from contact onset `a` to the yield
+    /// corner `ds`: (ramp(δ − a) − ramp(δ − ds))/(ds − a), and its slope.
+    #[inline]
+    pub fn crush_weight_band(&self, delta: f64, a: f64, ds: f64) -> (f64, f64) {
         let x = delta - a;
         let band = ds - a;
         if band <= 1e-3 * self.eps {
@@ -736,7 +751,7 @@ impl ColumnEval<'_> {
     /// The crush branch at δ: δ = δ_v(p) − E·(p/K₂ − x₀), and dp/dδ. From
     /// σ* up (δ at or past the yield corner).
     #[inline]
-    fn kel_crush(&self, delta: f64, xe: f64, c: &Cross) -> (f64, f64) {
+    fn kel_crush(&self, delta: f64, xe: f64, s0: f64) -> (f64, f64) {
         let k = self.kel();
         let target = delta - self.de - xe + k.shift * self.onset;
         match self.lin {
@@ -745,7 +760,7 @@ impl ColumnEval<'_> {
                 (self.onset + s * target, s)
             }
             None => {
-                let (sg, dd) = self.pack.column.pressure_shifted(target, k.shift, c.sig);
+                let (sg, dd) = self.pack.column.pressure_shifted(target, k.shift, s0);
                 (self.onset + sg, 1.0 / (dd - k.shift))
             }
         }
@@ -773,7 +788,7 @@ impl ColumnEval<'_> {
             // Past the corner the crush branch is the smaller (the line is
             // steeper than any crush slope); the min guards round-off.
             let e = k.keff * x;
-            let (v, hv) = self.kel_crush(delta, xe, c);
+            let (v, hv) = self.kel_crush(delta, xe, c.sig);
             if e <= v { (e, k.keff) } else { (v, hv) }
         };
         if self.eps > 0.0 {
@@ -805,9 +820,120 @@ impl ColumnEval<'_> {
             let p = k.keff * (delta - a);
             return (dp, delta - dp - p / k.k1);
         }
-        let (p, _) = self.kel_crush(delta, xe, c);
+        let (p, _) = self.kel_crush(delta, xe, c.sig);
         let x = xe + p * (1.0 - k.decay) * k.c2;
         ((delta - p / k.k1 - x).max(dp), x)
+    }
+    /// Whether the law is the series element's.
+    #[inline]
+    pub fn is_series(&self) -> bool {
+        self.kel.is_some()
+    }
+    /// A column swept to depth b this step on the series element's crush
+    /// branch (from Kelvin strain `xe`, the solve warm from stress past
+    /// onset `s0`): the memory it leaves, F_k(b) = δ_v(p_b) − p_b/k_e =
+    /// b − E·x₀ − p_b/k_eff, its slope dF_k/db = 1 − (dp_b/db)/k_eff, and
+    /// the crossing of that memory (δ*(F_k) = δ_v(p_b), its yield p_b).
+    /// At memory F_k and strain `xe` the law's yield corner is at b
+    /// (decision 0022). Meaningful for b at or past the column's own yield
+    /// corner.
+    #[inline]
+    pub fn kel_swept(&self, b: f64, xe: f64, s0: f64) -> (f64, f64, Cross) {
+        let k = self.kel();
+        let (p, kp) = self.kel_crush(b, xe, s0);
+        let f = b - xe - p / k.keff;
+        let dd = 1.0 / kp + k.shift;
+        (f, 1.0 - kp / k.keff, Cross { ds: b + k.shift * p - xe, sig: p - self.onset, dd })
+    }
+    /// The memory F_k(b) a sweep to depth b leaves a column with memory
+    /// δ_p and Kelvin strain `xe` ([`Self::kel_swept`]), where it is deeper
+    /// than δ_p and than 0. A sweep short of m + E·x₀ + σ_b/k_eff (the yield
+    /// corner's least depth, p_y ≥ σ_b) leaves none, without a solve.
+    #[inline]
+    pub fn kel_sweeps(&self, b: f64, dp: f64, xe: f64) -> Option<f64> {
+        if b <= dp + xe + self.onset / self.kel().keff {
+            return None;
+        }
+        let f = self.kel_swept(b, xe, 0.0).0;
+        (f > dp && f > 0.0).then_some(f)
+    }
+    /// The memory a lazily written patch at depth b leaves ([`super::columns`]):
+    /// the age rule's b − p_v(b)/k_e, or under the series element F_k(b)
+    /// from a relaxed column (x₀ = 0); never negative.
+    #[inline]
+    pub fn swept_memory(&self, b: f64) -> f64 {
+        match self.kel {
+            None => self.pack.plastic_after(b),
+            Some(k) => {
+                if b <= self.onset / k.keff {
+                    return 0.0;
+                }
+                self.kel_swept(b, 0.0, 0.0).0.max(0.0)
+            }
+        }
+    }
+    /// [`Self::kel_pressure_at`] with its slope in the memory M too, for a
+    /// memory that moves with the state (a swept column's F_k(b)): (p,
+    /// ∂p/∂δ, ∂p/∂M, yield corner, its slope in M). Onset a = M + E·x₀
+    /// moves one for one; the corner a + p_y(M)/k_eff with p_y' =
+    /// 1/(dδ_v/dσ − 1/k_e) at δ*; the crush branch does not depend on M.
+    /// The yield corner's blend height is held at its value.
+    #[inline]
+    pub fn kel_pressure_dp(&self, delta: f64, m: f64, xe: f64, c: &Cross) -> (f64, f64, f64, f64, f64) {
+        let k = self.kel();
+        let (a, ds) = self.kel_corners(m, xe, c);
+        let dsd = 1.0 + 1.0 / ((c.dd - 1.0 / self.ke) * k.keff);
+        let x = delta - a;
+        if x <= -self.eps {
+            return (0.0, 0.0, 0.0, ds, dsd);
+        }
+        let (mut p, mut kp, mut q) = if x <= 0.0 {
+            (0.0, 0.0, 0.0)
+        } else if delta <= ds {
+            (k.keff * x, k.keff, -k.keff)
+        } else {
+            let e = k.keff * x;
+            let (v, hv) = self.kel_crush(delta, xe, c.sig);
+            if e <= v { (e, k.keff, -k.keff) } else { (v, hv, 0.0) }
+        };
+        if self.eps > 0.0 {
+            if x.abs() < self.eps {
+                let (r, s) = ramp(x, self.eps);
+                let du = s - if x > 0.0 { 1.0 } else { 0.0 };
+                p += k.keff * (r - x.max(0.0));
+                kp += k.keff * du;
+                q -= k.keff * du;
+            }
+            let u = delta - ds;
+            if u.abs() < self.eps {
+                let dh = self.kel_slope_past(c) - k.keff;
+                let (r, s) = ramp(u, self.eps);
+                let du = s - if u > 0.0 { 1.0 } else { 0.0 };
+                p += dh * (r - u.max(0.0));
+                kp += dh * du;
+                q -= dh * du * dsd;
+            }
+        }
+        (p, kp, q, ds, dsd)
+    }
+    /// [`Self::crush_weight_band`] with its slope in the memory M: onset
+    /// a = M + E·x₀ (da/dM = 1) and corner `ds` with slope `dsd`.
+    #[inline]
+    pub fn crush_weight_band_dp(&self, delta: f64, a: f64, ds: f64, dsd: f64) -> (f64, f64, f64) {
+        let x = delta - a;
+        let band = ds - a;
+        if band <= 1e-3 * self.eps {
+            if self.eps > 0.0 {
+                let (_, s) = ramp(x, self.eps);
+                let ds_ = if x.abs() < self.eps { 0.5 / self.eps } else { 0.0 };
+                return (s, ds_, -ds_);
+            }
+            return (1.0, 0.0, 0.0);
+        }
+        let (r1, s1) = ramp(x, self.eps);
+        let (r2, s2) = ramp(x - band, self.eps);
+        let c = (r1 - r2) / band;
+        (c, (s1 - s2) / band, (c - s1) / band + (s2 - c) / band * dsd)
     }
 }
 
@@ -907,7 +1033,8 @@ impl Snow {
     /// sinkage the snow keeps under it.
     pub fn finish_step(&mut self) {
         let Snow { columns, terrain, pack, .. } = self;
-        let mem = |x: f64, y: f64, z: f64| pack.plastic_after(terrain.height(x, y) - z);
+        let law = pack.column_eval_at(0.0, columns.last_step());
+        let mem = |x: f64, y: f64, z: f64| law.swept_memory(terrain.height(x, y) - z);
         columns.finish(&mem);
     }
 }

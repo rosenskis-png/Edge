@@ -76,7 +76,7 @@ pub type Patch = [[f64; 3]; 4];
 
 /// One body's raises (i, j, δ_p) and the tiles they reach (see
 /// [`Columns::raise_lists`]).
-pub type RaiseList = (Vec<(i64, i64, f64)>, Vec<(i64, i64)>);
+pub type RaiseList = (Vec<(i64, i64, f64)>, Vec<(i64, i64)>, Vec<(i64, i64, f32)>);
 
 /// The plastic sinkage a column keeps under a patch, from the column's
 /// centre (x, y) and the patch's height z there.
@@ -91,6 +91,11 @@ struct Tile {
     /// Per column, the step stamp of the raise that set its δ_p (its last
     /// crush), for the reload's age (decision 0019); unset with `dp`.
     st: OnceLock<Box<[AtomicU32]>>,
+    /// Per column, the Kelvin strain of Theile's series element (decision
+    /// 0022) as f32 bits under the step stamp of its last write, packed
+    /// stamp-high so that a write is an integer max (the newest step, then
+    /// the larger strain: independent of the order). Unset until written.
+    kx: OnceLock<Box<[AtomicU64]>>,
     /// Patches over the tile not yet written into `dp`, as indices into
     /// [`Columns`]' patch arena (a patch over several tiles is stored once),
     /// each with its plan bounds rounded outward to f32: a read skips the
@@ -100,14 +105,17 @@ struct Tile {
 
 impl Clone for Tile {
     fn clone(&self) -> Self {
-        let (dp, st) = (OnceLock::new(), OnceLock::new());
+        let (dp, st, kx) = (OnceLock::new(), OnceLock::new(), OnceLock::new());
         if let Some(d) = self.dp.get() {
             let _ = dp.set(d.iter().map(|a| AtomicU64::new(a.load(Relaxed))).collect());
         }
         if let Some(d) = self.st.get() {
             let _ = st.set(d.iter().map(|a| AtomicU32::new(a.load(Relaxed))).collect());
         }
-        Self { dp, st, swept: self.swept.clone() }
+        if let Some(d) = self.kx.get() {
+            let _ = kx.set(d.iter().map(|a| AtomicU64::new(a.load(Relaxed))).collect());
+        }
+        Self { dp, st, kx, swept: self.swept.clone() }
     }
 }
 
@@ -121,6 +129,18 @@ impl Tile {
             Some(d) => (f64::from_bits(d[k].load(Relaxed)), self.st.get().map_or(0, |s| s[k].load(Relaxed))),
             None => (0.0, 0),
         }
+    }
+    /// The Kelvin strain and the stamp of its write ((0, 0) if never).
+    fn at_kx(&self, k: usize) -> (u32, f32) {
+        self.kx.get().map_or((0, 0.0), |d| {
+            let b = d[k].load(Relaxed);
+            ((b >> 32) as u32, f32::from_bits(b as u32))
+        })
+    }
+    /// Write column k's Kelvin strain x ≥ 0 at stamp s, from any thread.
+    fn write_x(&self, k: usize, x: f32, s: u32) {
+        let d = self.kx.get_or_init(|| std::iter::repeat_with(|| AtomicU64::new(0)).take((TILE * TILE) as usize).collect());
+        d[k].fetch_max(((s as u64) << 32) | x.max(0.0).to_bits() as u64, Relaxed);
     }
     fn cells(&self) -> &[AtomicU64] {
         self.dp.get_or_init(|| std::iter::repeat_with(|| AtomicU64::new(0)).take((TILE * TILE) as usize).collect())
@@ -222,6 +242,28 @@ impl Columns {
     /// The stamp of the step last imprinted.
     pub fn step(&self) -> u32 {
         self.step
+    }
+    /// The length of the last imprinted step (s; 0 before two steps).
+    pub fn last_step(&self) -> f64 {
+        let t = |s: u32| self.times[(s % STAMP_RING) as usize];
+        let h = t(self.step) - t(self.step.wrapping_sub(1));
+        if h.is_finite() && h > 0.0 { h } else { 0.0 }
+    }
+    /// The Kelvin strain's decay by age in steps for forces evaluated at
+    /// time `t` (decision 0022): entry d is e^(−age/τ) for a strain written
+    /// d steps before the last imprinted step; 0 past e^(−16), or where the
+    /// clock ran backwards.
+    pub fn decay_table(&self, t: f64, pack: &crate::snow::Snowpack) -> Decay {
+        let mut f = Vec::new();
+        for d in 0..STAMP_RING {
+            let s = self.step.wrapping_sub(d);
+            let age = t - self.times[(s % STAMP_RING) as usize];
+            if !(0.0..=16.0 * pack.reload_tau).contains(&age) {
+                break;
+            }
+            f.push(crate::math::det::exp(-age / pack.reload_tau));
+        }
+        Decay { step: self.step, f: f.into() }
     }
     /// Reload ratios by age in steps for forces evaluated at time `t`
     /// (decision 0019): entry d is [`crate::snow::Snowpack::reload_ratio`] of
@@ -361,6 +403,12 @@ impl Columns {
                     }
                 };
                 tile.raise(jj * TILE as usize + ii, v, s);
+            }
+            // The series element's strains (decision 0022): every column in
+            // contact, crushed or not.
+            for &(i, j, x) in &lists[l].2 {
+                let ((ti, ii), (tj, jj)) = (split(i), split(j));
+                tiles[&(ti, tj)].write_x(jj * TILE as usize + ii, x, s);
             }
         });
     }
@@ -977,6 +1025,15 @@ impl Reader<'_> {
     pub fn get(&mut self, i: i64, j: i64) -> f64 {
         self.get_st(i, j).0
     }
+    /// [`Self::get_st`] with the column's Kelvin strain and its stamp
+    /// (decision 0022): (δ_p, stamp of δ_p, stamp of x, x).
+    pub fn get_kx(&mut self, i: i64, j: i64) -> (f64, u32, u32, f32) {
+        let (v, st) = self.get_st(i, j);
+        let (_, ii) = split(i);
+        let (_, jj) = split(j);
+        let (ks, x) = self.tile.map_or((0, 0.0), |t| t.at_kx(jj * TILE as usize + ii));
+        (v, st, ks, x)
+    }
     /// δ_p(i, j) with the stamp of the source that sets it (its own column
     /// or a pending patch; the later stamp on a tie, as a write would).
     pub fn get_st(&mut self, i: i64, j: i64) -> (f64, u32) {
@@ -1006,6 +1063,22 @@ impl Reader<'_> {
             }
         }
         (v, st)
+    }
+}
+
+/// The series element's strain decay by stamp for one step's evaluation
+/// ([`Columns::decay_table`]).
+#[derive(Clone, Debug, Default)]
+pub struct Decay {
+    step: u32,
+    f: std::sync::Arc<[f64]>,
+}
+
+impl Decay {
+    /// e^(−age/τ) for a strain stamped `stamp` (0 past the table).
+    #[inline]
+    pub fn of(&self, stamp: u32) -> f64 {
+        self.f.get(self.step.wrapping_sub(stamp) as usize).copied().unwrap_or(0.0)
     }
 }
 

@@ -1,6 +1,6 @@
 # 0022: Theile's series element per column, with the memory in series
 
-**Status:** law built and checked, and in the contact's form, 2026-12-15 (`snow::kelvin`, `kelvinlab`, `ColumnEval::kel_pressure_at`); **not wired into the passes yet.** It is HANDOFF Open 2's next snow step, and what 0020 said would be right. It would replace 0019's age rule.
+**Status:** law built and checked, and in the contact's form, 2026-12-15 (`snow::kelvin`, `kelvinlab`, `ColumnEval::kel_pressure_at`). **Wired into the contact behind `Snowpack::series`, off by default** (2026-12-15, "In the contact"); the age rule stays the default until the element earns its place. It is HANDOFF Open 2's next snow step, and what 0020 said would be right. It would replace 0019's age rule.
 - **What it adds.** It adds the loss the snow's reload has and the age rule lacks: tan δ 2.3 at 25 Hz (1.6 as integrated at a 2 ms step). It also adds a crush that is stiffer under fast loading, by up to p/K₂ in sinkage, and the creep after it.
 - **What it keeps.** It keeps the memory's meaning. Yield is indexed by plastic sinkage, so a crush to p leaves δ_p = δ_v(p) − p/k_e at any rate. The column then yields at p, as it does now.
 - **Where it moves results.** On the Mössner presets, fast crushing sinks up to 9.7 % less at a given stress, and a held load creeps back by as much. That size is H_V/K₂, set by the unsourced k_e = 10·H_V. On Federolf's plateau presets it moves results by 1.4 % or less (3.7 % on hard at 0.5 MPa), and new snow is unaffected.
@@ -66,6 +66,34 @@ The step's exact-for-held-stress integration under-reads the loss as the step ne
   - dF_k/db = (1/p_v' − 1/k_e)/(1/p_v' − E/K₂). The zero-pressure test becomes p_b − k_eff·(b − δ) ≤ −k_eff·ε.
 - **Lazy patches.** A patch raises a column to F_k(b) with E·x₀ = 0, its strain at the sweep taken as decayed (an approximation, in strips a skid leaves behind). Its Kelvin strain is p_y(F)·(1 − E)/K₂, with the patch's stamp, and p_y follows from F.
 - **Gates.** The reference tier moves (Mössner presets at play rates); the catalogue's free runs must be re-read, especially 7.23 (the carve whose arc opens, which the parallel dashpot broke). The carriage's 25 Hz vertical mode should damp. Held skids should keep 0019/0020's grip (the springback zone is the same K₁).
+
+## In the contact (2026-12-15)
+`Snowpack::series` switches the contact's law (`Snowpack::column_eval_at(ε, h)`); off, every pass is the age rule's and golden is bit-identical. On, it is built as the list above says, with these choices:
+- **Storage.** Each tile holds, per column, the Kelvin strain x as f32 under the step stamp of its write, packed stamp-high in one u64 (`Tile::write_x`), so a write is an integer max: the newest step wins, then the larger strain. That is the merge rule for two faces or two skis on one column, independent of order and of the threads. The eval reads E·x₀ = x·e^(−age/τ) from a per-step table (`Columns::decay_table`), as the age rule reads its ratios.
+- **Writes.** Every plain column in contact at the accepted state writes its end-of-step strain (`kel_commit`), crushed or not. A free column writes nothing: its stored x decays exactly.
+- **The step's stress is its end value** (the exact step above holds p at its end value). So a column swept and left unloaded by the step's end writes no strain; its memory still takes the sweep, F_k(b). This departs from the list above, which gave a lazy patch the strain p_y(F)·(1 − E)/K₂: by the same convention a patch's column is unloaded at its step's end, and its stored strain decays on.
+- **Swept columns** follow the derivation above: M = max(δ_p, F_k(b)) with F_k from the crush branch at the column's own E·x₀ (`ColumnEval::kel_swept`, with dF_k/db and the crossing of the new memory, whose yield is p_b, so no second solve), and ∂p/∂M through the onset (1) and the yield corner (1 + p_y'/k_eff, p_y' = 1/(dδ_v/dσ − 1/k_e)) (`kel_pressure_dp`, `crush_weight_band_dp`). The age rule's fresh-stiffness blend is gone.
+- **Candidates.** A column is a sweep candidate where F_k(b) > δ_p (`kel_sweeps`): never short of δ_p + E·x₀ + σ_b/k_eff, which rejects most without a solve.
+- **Lazy patches** keep F_k(b) from a relaxed column (x₀ = 0, the step's own E: `ColumnEval::swept_memory`), in the scan, the passes and `Snow::finish_step` alike.
+- **Checks.** `coljac` with `SERIES=1`: worst relative error 1.5e-5–1e-4 over three angles, two snows, sweep on and off and three evaluation offsets. The one larger case (6.9e-4, 75°, DY 0.5 mm) is the difference step crossing a corner: at a tenth of the step it is 1.1e-5, as the age rule's.
+
+## Measured in the contact (2026-12-15)
+`perfsuite` with `SERIES=1` against without. Each pair ran side by side, two threads each, so costs are ±10 %.
+- **The catalogue does not tell them apart.** The free set: 23 pass and 4 fail under both, the same checks (the S7 sinkages of the rig's standing ski). The skier set: 7 of 7 under both.
+- **7.23 opens further.** The free 35° carve down 20° turns +89° → +86°, slip 1° under both, R_path 72.9 → 77.7 m (the data: about 100 m by 18 m/s). 0020's parallel dashpot spun the same run through 180°. The pair carve: 73.2 → 77.9 m.
+- **Carves on the flat** move ≤ 2 % in R_path (e50: 21.1 → 20.7 m).
+- **Held hockey stops keep their grip:** 0.44 / 0.73 / 1.13 g → 0.43 / 0.72 / 1.10 g at edge 15° / 30° / 45°; Federolf soft 0.72 g under both.
+- **Skids run on a little more.** The free 45° skid no longer stops within its run (stopped at 2.92 s → 1.0 m/s left). The free hockey stop with the yaw free ends at 2.8 m/s against 2.4.
+- **Standing sinks a little more:** Stuben 0.10 → 0.12 mm, groomed 0.07 → 0.08 mm, soft 0.34 → 0.36 mm. The stiffer fast response at touchdown reaches a higher peak stress, and the memory keeps it (shakedown).
+- **The vertical mode, one ski, h = 0.5 ms:**
+  - The traverse hold at 40° on hard snow damps: load cv 0.048 → 0.008, drift 2.64 → 2.04 mm. This is the bounce about a held load that the element was to damp.
+  - 0010's skid (10 m/s, slip 30°, edge 20°, hard) does not. At the suite's 2 ms its load cv falls 0.156 → 0.013. At 1 / 0.5 / 0.25 ms it is 1.11 / 0.99 / 1.16 under the age rule and 0.95 / 1.17 / 1.21 under the element. The load trace at 0.5 ms is not a ring about a mean load. It is a cycle at 18–20 Hz of pulses from about 0.1 kN to 2 kN, under both laws. A self-excited cycle has a source (the skid's travel), and the reload's loss does not remove it. What drives it is unexamined; a regenerative cut, as in machining chatter, is a candidate.
+  - The 30 m/s carve at 50° on hard snow chatters more: load cv 0.207 → 0.394 (flagged under both).
+  - The ice hold at F −170 N drifts 2.17 → 4.10 mm in 1 s: the element's creep under a held load.
+  - The 15 m/s carve at 35° on hard snow is unchanged (cv 0.005 / 0.006).
+- **Cost.** The free set's mean real-time ratio is 5.08 → 5.43 (+7 %). Standing skis on the Mössner presets are 25–35 % slower: every column in contact writes its strain, and the commit solves its state. A clean timing run is still to do.
+
+**It stays off by default.** It is the measured mechanism where the age rule is a fit to it, it moves 7.23 toward the data, and it damps the held bounce. But no check tells the two apart, and it costs more. On hard snow it leaves the skid's chatter and makes the fast carve's worse. To switch, three things are needed: the hard-snow cycle understood (it exists under both laws), the cost recovered, and the reference tier read.
 
 ## Sources
 Theile, Szabo, Mössner, Schindelwig, Nachbauer 2009 (K₁, K₂, c fit; one hard sintered snow). Its use on every snow, through the ratio to each snow's k_e, is 0019's **assumption**.
