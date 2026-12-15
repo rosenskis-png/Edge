@@ -26,7 +26,7 @@ pub mod crust;
 pub mod flow;
 pub mod terrain;
 
-pub use column::{ColumnLaw, Layer};
+pub use column::{ColumnLaw, Envelope, Layer};
 pub use columns::{COLUMN_CELL, Columns};
 pub use crust::{Beam, Crust, Plate, PlateSolve};
 pub use flow::{Edge, Edges, FlowLayer, StepReport};
@@ -223,39 +223,19 @@ impl Snowpack {
     /// density Abele & Gow (1976)'s envelope gives at the stress,
     /// ρ_f(σ) = 500 + ln(σ/50 kPa)/0.0154 [`AG_RHO`, `AG_SIGMA`, `AG_RATE`]:
     /// a column sinks D·(1 − ρ₀/ρ_f(σ)) from the onset σ_b where ρ_f = ρ₀
-    /// (CRREL's shallow-snow sinkage, Richmond et al. 1995). That curve
-    /// is the column law as a sum of finite layers, one per half decade of
-    /// σ from σ_b to 1 MPa, each taking the strain the envelope adds over
-    /// its bin at the bin's centre (within 0.02 of the depth at 1–30 kPa
-    /// for ρ₀ = 70–150). The
-    /// base below is one linear layer, Federolf's average piste hardening
-    /// ([`NEW_SNOW_BASE`]); its own onset is not represented. Shallow snow
-    /// only: the columns have vertical walls, so a pressure bulb that
-    /// spreads in deep snow (depth ≳ the ski's width) is not modelled.
-    /// The front leaves ρ₁ = ρ_f at [`NEW_SNOW_PRESSURE`].
+    /// (CRREL's shallow-snow sinkage, Richmond et al. 1995), in closed
+    /// form ([`Envelope`]). The base below is one linear layer in series,
+    /// Federolf's average piste hardening ([`NEW_SNOW_BASE`]); its own
+    /// onset is not represented. Shallow snow only: the columns have
+    /// vertical walls, so a pressure bulb that spreads in deep snow
+    /// (depth ≳ the ski's width) is not modelled. The front leaves ρ₁ =
+    /// ρ_f at [`NEW_SNOW_PRESSURE`].
     pub fn new_snow(name: &'static str, density: f64, depth: f64) -> Self {
         assert!(density > 0.0 && density < AG_RHO && depth > 0.0);
-        let rho_f = |sig: f64| (AG_RHO + det::ln(sig / AG_SIGMA) / AG_RATE).max(density);
-        let strain = |sig: f64| 1.0 - density / rho_f(sig);
-        let onset = AG_SIGMA * det::exp(AG_RATE * (density - AG_RHO));
-        let r = 10.0_f64.sqrt();
-        let mut layers = Vec::new();
-        let (mut lo, mut prev) = (onset, 0.0);
-        while lo < 1e6 {
-            let hi = lo * r;
-            let e = strain(hi);
-            let cap = (e - prev) * depth;
-            // The bin's centre sets the layer's scale H·D (in the stress
-            // past onset, which is what the column law sees).
-            let scale = lo * r.sqrt();
-            if cap > 0.0 {
-                layers.push(Layer { hardness: scale / cap, capacity: cap });
-            }
-            (lo, prev) = (hi, e);
-        }
-        layers.push(Layer { hardness: NEW_SNOW_BASE, capacity: f64::INFINITY });
-        let rho1 = rho_f(NEW_SNOW_PRESSURE);
-        Self { onset, ..Self::new(name, ColumnLaw::new(layers), NEW_SNOW_KE, MU_STATIC, MU_KINETIC, Z_REF) }.with_density(density, rho1)
+        let envelope = Envelope { depth, density, sigma_ref: AG_SIGMA, rate: AG_RATE, rho_ref: AG_RHO };
+        let column = ColumnLaw::with_envelope(vec![Layer { hardness: NEW_SNOW_BASE, capacity: f64::INFINITY }], envelope);
+        let rho1 = (AG_RHO + det::ln(NEW_SNOW_PRESSURE / AG_SIGMA) / AG_RATE).max(density);
+        Self { onset: envelope.onset(), ..Self::new(name, column, NEW_SNOW_KE, MU_STATIC, MU_KINETIC, Z_REF) }.with_density(density, rho1)
     }
     /// 10 cm of new snow at 100 kg/m³ on a groomed base: [`Self::new_snow`].
     pub fn new_snow_10() -> Self {
@@ -288,9 +268,8 @@ impl Snowpack {
         if v <= 0.0 {
             return dp * (self.ke / (self.ke - self.column.initial_hardness())) + de;
         }
-        let ds = self.crossing(v);
-        let slope = self.column.pressure(crate::math::Dual::<1>::var(ds - de, 0)).d[0];
-        (dp - v) * (self.ke / (self.ke - slope)) + ds
+        let (u, _, dd) = self.column.crossing_state(self.ke, v);
+        (dp - v) * (self.ke / (self.ke - 1.0 / dd)) + (de + u)
     }
 
     /// Sinkage δ* > δ_p where the reload line meets the virgin curve. Past
@@ -446,10 +425,20 @@ pub struct ColumnEval<'a> {
     pub kfresh: f64,
 }
 
+/// A column's crossing ([`ColumnEval::cross`]): δ*, and for a nonlinear
+/// law the virgin stress past onset there, σ*, and dδ/dσ at σ*.
+#[derive(Clone, Copy, Debug)]
+pub struct Cross {
+    pub ds: f64,
+    sig: f64,
+    dd: f64,
+}
+
 impl ColumnEval<'_> {
-    /// Virgin pressure p_v(δ) and its slope.
+    /// Virgin pressure p_v(δ) and its slope, for δ at or past the
+    /// crossing `c` (a nonlinear law's solve starts at σ*).
     #[inline]
-    fn virgin(&self, delta: f64) -> (f64, f64) {
+    fn virgin(&self, delta: f64, c: &Cross) -> (f64, f64) {
         if delta <= 0.0 {
             (0.0, 0.0)
         } else if delta <= self.de {
@@ -457,8 +446,24 @@ impl ColumnEval<'_> {
         } else if let Some(h) = self.lin {
             (self.onset + h * (delta - self.de), h)
         } else {
-            let p = self.pack.column.pressure(crate::math::Dual::<1>::var(delta - self.de, 0));
-            (self.onset + p.v, p.d[0])
+            let (p, dd) = self.pack.column.pressure_from(delta - self.de, c.sig);
+            (self.onset + p, 1.0 / dd)
+        }
+    }
+    /// Whether the column law is linear (every solve in closed form).
+    #[inline]
+    pub fn is_linear(&self) -> bool {
+        self.lin.is_some()
+    }
+    /// The crossing of a column with memory δ_p.
+    #[inline]
+    pub fn cross(&self, dp: f64) -> Cross {
+        match self.lin {
+            Some(_) => Cross { ds: self.crossing(dp), sig: 0.0, dd: 0.0 },
+            None => {
+                let (u, sig, dd) = self.pack.column.crossing_state(self.ke, dp);
+                Cross { ds: self.de + u, sig, dd }
+            }
         }
     }
     /// δ* ([`Snowpack::crossing`]).
@@ -471,14 +476,21 @@ impl ColumnEval<'_> {
     }
     /// The virgin slope just past δ*.
     #[inline]
-    fn slope_past(&self, ds: f64) -> f64 {
+    fn slope_past(&self, c: &Cross) -> f64 {
         match self.lin {
             Some(h) => h,
-            None => {
-                let u = ds - self.de;
-                self.pack.column.pressure(crate::math::Dual::<1>::var(u.max(0.0), 0)).d[0]
-            }
+            None => 1.0 / c.dd,
         }
+    }
+    /// Whether the reload line (stiffness `kr` ≥ k_e, through the crossing
+    /// of a memory δ_p > 0) is the smaller branch at δ ≤ δ*, so the
+    /// virgin curve need not be solved: past δ_e the virgin curve is convex
+    /// (δ(σ) is concave) with slope below k_e, so it lies above that line
+    /// before δ*; inside δ_e it is k_e·δ, which the line, steeper, stays
+    /// under. A linear law keeps its min (closed form, and its arithmetic).
+    #[inline]
+    fn on_reload(&self, delta: f64, dp: f64, kr: f64, c: &Cross) -> bool {
+        self.lin.is_none() && dp > 0.0 && kr >= self.ke && delta <= c.ds
     }
     /// The aged law's onset (decision 0019): the reload line of stiffness
     /// `kr` through (δ*, p_v(δ*)) starts at δ_pe = δ* − (δ* − δ_p)·k_e/kr
@@ -502,7 +514,12 @@ impl ColumnEval<'_> {
     /// (δ*, p_v(δ*)), so δ* and the virgin branch do not change.
     #[inline]
     pub fn pressure_k(&self, delta: f64, dp: f64, kr: f64) -> (f64, f64, f64) {
-        let ds = self.crossing(dp);
+        self.pressure_k_at(delta, dp, kr, &self.cross(dp))
+    }
+    /// [`Self::pressure_k`] at the column's known crossing `c` = [`Self::cross`]`(dp)`.
+    #[inline]
+    pub fn pressure_k_at(&self, delta: f64, dp: f64, kr: f64, c: &Cross) -> (f64, f64, f64) {
+        let ds = c.ds;
         let (dpe, _, _) = self.onset_k(dp, ds, 0.0, kr);
         let x = delta - dpe;
         if x <= -self.eps {
@@ -510,9 +527,11 @@ impl ColumnEval<'_> {
         }
         let (mut p, mut k) = if x <= 0.0 {
             (0.0, 0.0)
+        } else if self.on_reload(delta, dp, kr, c) {
+            (kr * x, kr)
         } else {
             let e = kr * x;
-            let (v, hv) = self.virgin(delta);
+            let (v, hv) = self.virgin(delta, c);
             if e <= v { (e, kr) } else { (v, hv) }
         };
         if self.eps > 0.0 {
@@ -523,7 +542,7 @@ impl ColumnEval<'_> {
             }
             let u = delta - ds;
             if u.abs() < self.eps {
-                let dh = self.slope_past(ds) - kr;
+                let dh = self.slope_past(c) - kr;
                 let (r, s) = ramp(u, self.eps);
                 p += dh * (r - u.max(0.0));
                 k += dh * (s - if u > 0.0 { 1.0 } else { 0.0 });
@@ -534,9 +553,14 @@ impl ColumnEval<'_> {
     /// dδ*/dδ_p ([`Self::crossing`]).
     #[inline]
     pub fn crossing_slope(&self, dp: f64) -> f64 {
+        self.crossing_slope_at(dp, &self.cross(dp))
+    }
+    /// [`Self::crossing_slope`] at a known crossing: k_e/(k_e − p_col'(δ*)).
+    #[inline]
+    fn crossing_slope_at(&self, dp: f64, c: &Cross) -> f64 {
         match self.lin {
             Some(_) => if dp > 0.0 { self.ratio } else { 0.0 },
-            None => self.pack.crossing_r(crate::math::Dual::<1>::var(dp, 0)).d[0],
+            None => self.ke / (self.ke - 1.0 / c.dd),
         }
     }
     /// [`Self::pressure`] with its slope in δ_p too: (p, ∂p/∂δ, ∂p/∂δ_p,
@@ -551,8 +575,9 @@ impl ColumnEval<'_> {
     /// [`Self::pressure_dp`] at reload stiffness `kr`, with ∂p/∂kr last.
     #[inline]
     pub fn pressure_dp_k(&self, delta: f64, dp: f64, kr: f64) -> (f64, f64, f64, f64, f64, f64) {
-        let ds = self.crossing(dp);
-        let dsd = self.crossing_slope(dp);
+        let c = self.cross(dp);
+        let ds = c.ds;
+        let dsd = self.crossing_slope_at(dp, &c);
         let (dpe, g, dpe_k) = self.onset_k(dp, ds, dsd, kr);
         let x = delta - dpe;
         if x <= -self.eps {
@@ -561,9 +586,11 @@ impl ColumnEval<'_> {
         // On the reload line p = p_v(δ*) − kr·(δ* − δ): ∂p/∂kr = δ − δ*.
         let (mut p, mut k, mut q, mut pk) = if x <= 0.0 {
             (0.0, 0.0, 0.0, 0.0)
+        } else if self.on_reload(delta, dp, kr, &c) {
+            (kr * x, kr, -kr * g, x - kr * dpe_k)
         } else {
             let e = kr * x;
-            let (v, hv) = self.virgin(delta);
+            let (v, hv) = self.virgin(delta, &c);
             if e <= v { (e, kr, -kr * g, x - kr * dpe_k) } else { (v, hv, 0.0, 0.0) }
         };
         if self.eps > 0.0 {
@@ -577,7 +604,7 @@ impl ColumnEval<'_> {
             }
             let u = delta - ds;
             if u.abs() < self.eps {
-                let dh = self.slope_past(ds) - kr;
+                let dh = self.slope_past(&c) - kr;
                 let (r, s) = ramp(u, self.eps);
                 let du = s - if u > 0.0 { 1.0 } else { 0.0 };
                 p += dh * (r - u.max(0.0));
@@ -763,21 +790,27 @@ mod tests {
     use crate::math::Dual;
 
     /// New snow sinks as Abele & Gow's envelope compacts it, D·(1 −
-    /// ρ₀/ρ_f(σ)), within 2.5 % of the depth over a ski's pressures.
+    /// ρ₀/ρ_f(σ)), plus the elastic ramp and the base's σ'/H_b in series;
+    /// its work is the integral of its pressure.
     #[test]
     fn new_snow_follows_the_envelope() {
-        for (rho0, d) in [(100.0, 0.1), (70.0, 0.2), (150.0, 0.1)] {
+        for (rho0, d) in [(100.0, 0.1), (70.0, 0.2), (150.0, 0.1), (40.0, 0.3)] {
             let p = Snowpack::new_snow("t", rho0, d);
-            for sig in [1e3, 3e3, 1e4, 3e4] {
-                let rho_f = AG_RHO + det::ln(sig / AG_SIGMA) / AG_RATE;
-                let want = d * (1.0 - rho0 / rho_f);
+            let de = p.elastic_limit();
+            for sig in [3e2, 1e3, 3e3, 1e4, 3e4, 1e6, 1e8] {
+                let rho_f = (AG_RHO + det::ln(sig / AG_SIGMA) / AG_RATE).min(column::RHO_ICE);
+                let want = d * (1.0 - rho0 / rho_f) + de + (sig - p.onset) / NEW_SNOW_BASE;
                 // The virgin curve's inverse, by bisection.
-                let (mut lo, mut hi) = (0.0, d * 2.0);
-                for _ in 0..80 {
+                let (mut lo, mut hi) = (0.0, d * 10.0 + sig / NEW_SNOW_BASE);
+                for _ in 0..200 {
                     let m = 0.5 * (lo + hi);
                     if p.virgin_f64(m) < sig { lo = m } else { hi = m }
                 }
-                assert!((hi - want).abs() < 0.025 * d, "ρ₀ {rho0} σ {sig}: sinks {hi} against {want}");
+                assert!((hi - want).abs() < 1e-12 * want, "ρ₀ {rho0} σ {sig}: sinks {hi} against {want}");
+                // dΨ/dδ = p across the envelope and past ice.
+                let e = 1e-7 * want;
+                let fd = (p.virgin_energy_f64(want + e) - p.virgin_energy_f64(want - e)) / (2.0 * e);
+                assert!((fd - sig).abs() < 1e-6 * sig, "ρ₀ {rho0} σ {sig}: dΨ/dδ {fd}");
             }
             assert!(p.front_density() > rho0);
         }
@@ -880,11 +913,11 @@ mod tests {
 
     #[test]
     fn column_eval_rounds_corners() {
-        for sp in [Snowpack::federolf_average(), Snowpack::mossner("m", 0.67e9), Snowpack::federolf_soft()] {
+        for sp in [Snowpack::federolf_average(), Snowpack::mossner("m", 0.67e9), Snowpack::federolf_soft(), Snowpack::new_snow_10()] {
             let sharp = sp.column_eval(0.0);
             let eps = 1e-5;
             let law = sp.column_eval(eps);
-            for &dp in &[0.0, 0.4e-3, 2e-3] {
+            for &dp in &[0.0, 0.4e-3, 2e-3, 20e-3] {
                 let ds = sp.crossing(dp);
                 assert!((sharp.crossing(dp) - ds).abs() < 1e-15);
                 // Sharp: the plain law, everywhere.
@@ -925,10 +958,10 @@ mod tests {
     fn aged_law_slopes() {
         // Decision 0019: the reload line of stiffness kr pivots about
         // (δ*, p_v(δ*)); its slopes in δ, δ_p and kr by finite differences.
-        for sp in [Snowpack::federolf_average(), Snowpack::mossner("m", 0.67e9)] {
+        for sp in [Snowpack::federolf_average(), Snowpack::mossner("m", 0.67e9), Snowpack::new_snow_10()] {
             let eps = 1e-5;
             let law = sp.column_eval(eps);
-            for &dp in &[0.4e-3, 2e-3] {
+            for &dp in &[0.4e-3, 2e-3, 20e-3] {
                 let ds = law.crossing(dp);
                 for &r in &[1.5, 8.0, 30.0] {
                     let kr = sp.ke * r;

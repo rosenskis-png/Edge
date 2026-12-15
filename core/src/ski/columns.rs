@@ -69,7 +69,7 @@ use super::model::{SkiModel, Station};
 use super::section::Section;
 use crate::body::{BodyId, BodyState, Wrench};
 use crate::math::{Real, Vec3};
-use crate::snow::{Snow, Snowpack};
+use crate::snow::{Cross, Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 use crate::scratch::Buf;
 use crate::snow::columns::{Bilinear, FixedMap, Patch, hull, hull_into, hull_spans, range_inv};
@@ -541,6 +541,9 @@ struct Frozen {
     tris: Vec<FrozenTri>,
     /// Plain columns.
     cols: Vec<FCol>,
+    /// Each plain column's crossing, for a nonlinear column law only (its
+    /// memory holds through the step, so the frozen passes reuse it).
+    cross: Vec<Cross>,
     /// Every lower triangle of the element (oriented), and, for each
     /// column near a crease, the ones whose planes bound its surface.
     lower: Vec<[usize; 3]>,
@@ -559,6 +562,7 @@ impl Frozen {
         self.vv.clear();
         self.tris.clear();
         self.cols.clear();
+        self.cross.clear();
         self.lower.clear();
         self.near_tris.clear();
         self.special.clear();
@@ -1541,6 +1545,7 @@ impl ColumnContact {
                                     ((x - cg[0]) * cg[2] + (y - cg[1]) * cg[3]).abs() < half
                                 });
                             let mut dv = zg - (al + be * xr + ga * yr);
+                            let mut cached = None;
                             if let Some(r) = rec.as_deref_mut() {
                                 if near || cand.is_some() || all_dual {
                                     r.special.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
@@ -1554,6 +1559,11 @@ impl ColumnContact {
                                         }
                                     }
                                     r.cols.push(FCol { ii, jj, x, y, zg, m, kr, near: (n0, r.near_tris.len() as u32) });
+                                    if !law.is_linear() {
+                                        let c = law.cross(m);
+                                        r.cross.push(c);
+                                        cached = Some(c);
+                                    }
                                     // Its depth as the frozen pass will take
                                     // it (under the highest nearby plane), so
                                     // that the two passes agree at this pose.
@@ -1587,7 +1597,8 @@ impl ColumnContact {
                             if dv <= m - law.eps {
                                 continue;
                             }
-                            let (p, kp, ds) = law.pressure_k(dv, m, kr);
+                            let c = cached.unwrap_or_else(|| law.cross(m));
+                            let (p, kp, ds) = law.pressure_k_at(dv, m, kr, &c);
                             mo.add(p, kp, xr, yr);
                             if (crush || inert) && p > 0.0 {
                                 let (chi, dchi) = law.crush_weight_k(dv, m, ds, kr);
@@ -1598,7 +1609,11 @@ impl ColumnContact {
                                     mi.add(chi, dchi, xr, yr);
                                 }
                             }
-                            out.raises.push((ii, jj, dv, m));
+                            // Only a column past δ* can raise its memory
+                            // (a nonlinear law skips the solve for the rest).
+                            if law.is_linear() || dv > ds {
+                                out.raises.push((ii, jj, dv, m));
+                            }
                             out.ncols += 1;
                             out.max_sink = out.max_sink.max(dv);
                         }
@@ -1686,7 +1701,8 @@ impl ColumnContact {
             let (al, be, ga) = (q[0].z, -dv_.x, -dv_.y);
             let (mut mo, mut mc, mut mi) = (Moments::default(), Moments::default(), Moments::default());
             let inert = inert_pack && self.ring_last[first_ring + ft.j].is_some() && self.ring_last[first_ring + ft.j + 1].is_some();
-            for &FCol { ii, jj, x, y, zg, m, kr, near } in &fr.cols[ft.cols.0..ft.cols.1] {
+            let cross = if law.is_linear() { &[][..] } else { &fr.cross[ft.cols.0..ft.cols.1] };
+            for (ci, &FCol { ii, jj, x, y, zg, m, kr, near }) in fr.cols[ft.cols.0..ft.cols.1].iter().enumerate() {
                 let (xr, yr) = (x - o_x, y - o_y);
                 let mut zs = al + be * xr + ga * yr;
                 for &ti in &fr.near_tris[near.0 as usize..near.1 as usize] {
@@ -1697,7 +1713,8 @@ impl ColumnContact {
                 if dv <= m - law.eps {
                     continue;
                 }
-                let (p, kp, ds) = law.pressure_k(dv, m, kr);
+                let c = cross.get(ci).copied().unwrap_or_else(|| law.cross(m));
+                let (p, kp, ds) = law.pressure_k_at(dv, m, kr, &c);
                 mo.add(p, kp, xr, yr);
                 if (ft.crush || inert) && p > 0.0 {
                     let (chi, dchi) = law.crush_weight_k(dv, m, ds, kr);
@@ -1708,7 +1725,9 @@ impl ColumnContact {
                         mi.add(chi, dchi, xr, yr);
                     }
                 }
-                out.raises.push((ii, jj, dv, m));
+                if law.is_linear() || dv > ds {
+                    out.raises.push((ii, jj, dv, m));
+                }
                 out.ncols += 1;
                 out.max_sink = out.max_sink.max(dv);
             }

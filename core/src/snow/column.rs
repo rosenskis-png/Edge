@@ -13,6 +13,10 @@
 //! stiffens as it approaches full compaction. A soft layer over a hard one
 //! compacts first, then the load passes to the layer below.
 //!
+//! A column may also hold one [`Envelope`]: loose snow compacted to the
+//! density a measured envelope gives at the stress, in series with the
+//! layers.
+//!
 //! The virgin pressure p_col(δ) is the inverse: closed form for a linear
 //! column, safeguarded Newton iteration otherwise. Unloading and reloading below the previous maximum are elastic
 //! with stiffness k_e (see [`Snowpack::ke`]).
@@ -28,6 +32,40 @@ pub struct Layer {
     pub capacity: f64,
 }
 
+/// Loose snow of density ρ₀ and depth D compacted in confined compression to
+/// the density ρ_f(σ) = ρ_r + ln(σ/σ_r)/k (Abele & Gow's envelope, decision
+/// 0021): it sinks D·(1 − ρ₀/ρ_f) at stress σ_y + σ', where σ_y = σ_r·e^(k(ρ₀ − ρ_r))
+/// is the stress at which ρ_f = ρ₀ and σ' the stress the column law sees.
+/// ρ_f stops at the density of ice ([`RHO_ICE`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Envelope {
+    /// D (m).
+    pub depth: f64,
+    /// ρ₀ (kg/m³).
+    pub density: f64,
+    /// σ_r (Pa), k (m³/kg), ρ_r (kg/m³).
+    pub sigma_ref: f64,
+    pub rate: f64,
+    pub rho_ref: f64,
+}
+
+/// Density of ice (kg/m³): the most any snow compacts to.
+pub const RHO_ICE: f64 = 917.0;
+
+impl Envelope {
+    /// σ_y: the stress at which the envelope reaches ρ₀.
+    pub fn onset(&self) -> f64 {
+        self.sigma_ref * det::exp(self.rate * (self.density - self.rho_ref))
+    }
+    /// The stress (past onset) at which ρ_f reaches ice.
+    fn full(&self, onset: f64) -> f64 {
+        onset * (det::exp(self.rate * (RHO_ICE - self.density)) - 1.0)
+    }
+}
+
+/// 8-point Gauss–Legendre nodes and weights on [−1, 1] (positive half).
+const GL8: [(f64, f64); 4] = [(0.1834346424956498, 0.362683783378362), (0.525532409916329, 0.3137066458778873), (0.7966664774136267, 0.2223810344533745), (0.9602898564975363, 0.1012285362903763)];
+
 /// [`ColumnLaw`]'s inversion table: decades of σ from 1 Pa, and points per decade.
 const TABLE_DECADES: usize = 9;
 const TABLE_PER_DECADE: usize = 16;
@@ -35,6 +73,8 @@ const TABLE_PER_DECADE: usize = 16;
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnLaw {
     layers: Vec<Layer>,
+    /// The envelope term, with its σ_y and the stress at which it reaches ice.
+    envelope: Option<(Envelope, f64, f64)>,
     /// [`ColumnLaw::linear_hardness`], kept: the pressure asks it per call.
     linear: Option<f64>,
     /// A nonlinear law's (δ(σ), σ) at σ = 10^(k/16) Pa, 1 Pa to 1 GPa:
@@ -45,11 +85,24 @@ pub struct ColumnLaw {
 
 impl ColumnLaw {
     pub fn new(layers: Vec<Layer>) -> Self {
+        Self::build(layers, None)
+    }
+    /// Layers in series with loose snow compacting to an envelope.
+    pub fn with_envelope(layers: Vec<Layer>, envelope: Envelope) -> Self {
+        let e = envelope;
+        assert!(e.depth > 0.0 && e.density > 0.0 && e.density < RHO_ICE && e.sigma_ref > 0.0 && e.rate > 0.0);
+        Self::build(layers, Some(e))
+    }
+    fn build(layers: Vec<Layer>, envelope: Option<Envelope>) -> Self {
         assert!(!layers.is_empty(), "a snowpack needs at least one layer");
         assert!(layers.iter().any(|l| l.capacity.is_infinite()), "the bottom of the column must stay finite-stiff (one layer with infinite capacity)");
         assert!(layers.iter().all(|l| l.hardness > 0.0 && l.capacity > 0.0));
-        let mut law = Self { layers, linear: None, table: Vec::new() };
-        law.linear = law.layers.iter().all(|l| l.capacity.is_infinite()).then(|| law.max_slope());
+        let envelope = envelope.map(|e| {
+            let onset = e.onset();
+            (e, onset, e.full(onset))
+        });
+        let mut law = Self { layers, envelope, linear: None, table: Vec::new() };
+        law.linear = (law.envelope.is_none() && law.layers.iter().all(|l| l.capacity.is_infinite())).then(|| law.max_slope());
         if law.linear.is_none() {
             law.table = (0..=TABLE_DECADES * TABLE_PER_DECADE).map(|k| det::exp(k as f64 * (std::f64::consts::LN_10 / TABLE_PER_DECADE as f64))).map(|s| (law.sinkage(s).0, s)).collect();
         }
@@ -58,6 +111,9 @@ impl ColumnLaw {
 
     pub fn layers(&self) -> &[Layer] {
         &self.layers
+    }
+    pub fn envelope(&self) -> Option<Envelope> {
+        self.envelope.map(|e| e.0)
     }
 
     /// Sinkage under virgin stress σ ≥ 0, and dδ/dσ.
@@ -74,12 +130,23 @@ impl ColumnLaw {
                 dd += e / l.hardness;
             }
         }
+        if let Some((e, onset, full)) = self.envelope {
+            // ρ_f = ρ₀ + ln(σ/σ_y)/k; dδ/dσ = D·ρ₀/(ρ_f²·k·σ).
+            let s = sigma.clamp(0.0, full);
+            let rho = e.density + det::ln(1.0 + s / onset) / e.rate;
+            d += e.depth * (1.0 - e.density / rho);
+            if sigma < full {
+                dd += e.depth * e.density / (rho * rho * e.rate * (onset + s));
+            }
+        }
         (d, dd)
     }
 
-    /// Small-sinkage stiffness of the whole column: 1 / Σ(1/Hᵢ).
+    /// Small-sinkage stiffness of the whole column: 1 / Σ(1/Hᵢ), with the
+    /// envelope's D/(k·ρ₀·σ_y) in series.
     pub fn initial_hardness(&self) -> f64 {
-        1.0 / self.layers.iter().map(|l| 1.0 / l.hardness).sum::<f64>()
+        let env = self.envelope.map_or(0.0, |(e, onset, _)| e.depth / (e.rate * e.density * onset));
+        1.0 / (self.layers.iter().map(|l| 1.0 / l.hardness).sum::<f64>() + env)
     }
 
     /// Supremum of the virgin tangent stiffness dp/dδ: the series hardness
@@ -96,11 +163,18 @@ impl ColumnLaw {
     /// concave, so Newton from σ = 0 rises monotonically to the root. For a
     /// linear column, δ* = k_e·δ_p / (k_e − H) in closed form.
     pub fn crossing(&self, ke: f64, dp: f64) -> f64 {
+        self.crossing_state(ke, dp).0
+    }
+    /// [`Self::crossing`] with the virgin stress there and the law's slope:
+    /// (δ*, σ* = p_col(δ*), dδ/dσ at σ*). The solve is in σ, so σ* and the
+    /// slope come with δ*.
+    pub fn crossing_state(&self, ke: f64, dp: f64) -> (f64, f64, f64) {
         if dp <= 0.0 {
-            return 0.0;
+            return (0.0, 0.0, self.sinkage(0.0).1);
         }
         if let Some(h) = self.linear_hardness() {
-            return ke * dp / (ke - h);
+            let d = ke * dp / (ke - h);
+            return (d, h * d, 1.0 / h);
         }
         // From the table's last σ below the root (h is increasing, so the
         // start stays below it and Newton still rises monotonically).
@@ -111,11 +185,44 @@ impl ColumnLaw {
             let next = s - (ke * d - s - ke * dp) / (ke * dd - 1.0);
             // Monotone from below: stop when the rise reaches round-off.
             if next <= s * (1.0 + 4.0 * f64::EPSILON) {
-                return d;
+                return (d, s, dd);
             }
             s = next;
         }
-        self.sinkage(s).0
+        let (d, dd) = self.sinkage(s);
+        (d, s, dd)
+    }
+
+    /// Virgin pressure at sinkage δ, from a stress `s0` near it (a column's
+    /// crossing σ*), with dδ/dσ there: (p_col(δ), dδ/dσ). The same root as
+    /// [`Self::pressure_f64`]. δ(σ) is concave, so Newton from below the
+    /// root rises monotonically to it; a start above it lands below in one
+    /// step. The table's bracket replaces `s0` when it is closer.
+    pub fn pressure_from(&self, delta: f64, s0: f64) -> (f64, f64) {
+        if delta <= 0.0 {
+            return (0.0, self.sinkage(0.0).1);
+        }
+        if let Some(h) = self.linear_hardness() {
+            return (h * delta, 1.0 / h);
+        }
+        let mut s = s0.max(0.0);
+        let (d, dd) = self.sinkage(s);
+        if d > delta {
+            s = (s - (d - delta) / dd).max(0.0);
+        }
+        let k = self.table.partition_point(|&(d, _)| d < delta);
+        if k > 0 {
+            s = s.max(self.table[k - 1].1);
+        }
+        for _ in 0..100 {
+            let (d, dd) = self.sinkage(s);
+            let next = s - (d - delta) / dd;
+            if next <= s * (1.0 + 4.0 * f64::EPSILON) {
+                return (s, dd);
+            }
+            s = next;
+        }
+        (s, self.sinkage(s).1)
     }
 
     /// ∫₀^σ δ(σ') dσ'.
@@ -127,6 +234,31 @@ impl ColumnLaw {
             } else {
                 let hd = l.hardness * l.capacity;
                 c += l.capacity * (sigma - hd * (1.0 - det::exp(-sigma / hd)));
+            }
+        }
+        if let Some((e, onset, full)) = self.envelope {
+            // In t = ln(1 + σ/σ_y): ∫ D·(1 − ρ₀/ρ_f) dσ = D·σ_y·∫ e^t·t/(a + t) dt,
+            // a = k·ρ₀. The integrand is positive (no cancellation); its pole
+            // at t = −a sits at least three panel half-widths away, so 8-point
+            // Gauss–Legendre on panels of width min(1, a) is exact to round-off.
+            let s = sigma.clamp(0.0, full);
+            let t1 = det::ln(1.0 + s / onset);
+            let a = e.rate * e.density;
+            let n = (t1 / a.min(1.0)).ceil().max(1.0);
+            let h = t1 / n;
+            let mut sum = 0.0;
+            for k in 0..n as usize {
+                let m = (k as f64 + 0.5) * h;
+                for &(x, w) in &GL8 {
+                    for t in [m - 0.5 * h * x, m + 0.5 * h * x] {
+                        sum += w * det::exp(t) * t / (a + t);
+                    }
+                }
+            }
+            c += e.depth * onset * 0.5 * h * sum;
+            // Past ice the strain stays at 1 − ρ₀/ρ_ice.
+            if sigma > full {
+                c += e.depth * (1.0 - e.density / RHO_ICE) * (sigma - full);
             }
         }
         c

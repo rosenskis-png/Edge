@@ -2,7 +2,7 @@
 
 **Status:** built 2026-12-15 (HANDOFF Open 6; 0005 B2 and A2's compaction part). The user asked for "displaced snow inertia, sluff, spray" as an overnight project with no input.
 - **Built and verified:** the momentum the ski gives the snow it crushes, as a pressure ρ*·v_n² on the crushing part of each face. It is exact against its closed form on a plunger and an edged skid. It is independent of the step and the cell, and its Jacobian is checked. ON by default (see "Default").
-- **Built:** a new-snow preset. It is loose snow of any density and depth over a groomed base, compacted to Abele & Gow's envelope (CRREL's shallow-snow sinkage). It is slow: 75× real time single-threaded on a standing ski.
+- **Built:** a new-snow preset. It is loose snow of any density and depth over a groomed base, compacted to Abele & Gow's envelope (CRREL's shallow-snow sinkage). It was slow: 75× real time single-threaded on a standing ski. **Standing (2026-12-15):** 10× single-threaded and 3.3× on four threads, with the law in closed form and each column's crossing solved once per recording (below).
 - **Found:**
   - On a planar face the momentum flux does not raise skid braking at a fixed load. It lifts the ski instead (planing), because it acts along the face normal as the quasi-static pressure does.
   - Speed-dependent skid drag needs snow thrown *horizontally*: the plow and casting (0005 A2–A3). Compaction cannot give it.
@@ -114,6 +114,13 @@ The catalogue reads the same: 23 pass and 4 fail, the same checks. There are no 
 
 **The law as layers.** The existing `ColumnLaw` represents it as a sum of finite layers, one per half decade of σ from onset to 1 MPa. Each takes the strain the envelope adds over its bin, with its scale at the bin's centre. This is deterministic and has no fit.
 - It is within 0.02 of the depth at 1–30 kPa for ρ₀ = 70–150 (a unit test). Near the onset it is low by up to 0.1 at 150 Pa.
+- **Standing (2026-12-15):** the layers are replaced by the law itself, in closed form (`column::Envelope`, below). The bins were an approximation of one curve, not a source.
+
+**The law in closed form (2026-12-15).** In the stress σ' past onset, ρ_f = ρ₀ + ln(1 + σ'/σ_y)/k, so the sinkage D·(1 − ρ₀/ρ_f) and its slope D·ρ₀/(ρ_f²·k·(σ_y + σ')) cost one logarithm. The bins cost nine exponentials and were up to 0.1·D off.
+- It is increasing and concave, as the layers were, so the column law's crossing and pressure solves (Newton from the σ-table) apply unchanged. The base layer stays in series.
+- ρ_f stops at ice, 917 kg/m³, which the envelope reaches at 31 MPa. The layers had stopped at 1 MPa, where ρ_f is 695. Neither matters under a ski.
+- Its work ∫δ dσ (the crust's energy) is an exponential integral. It is computed by Gauss–Legendre in t = ln(1 + σ'/σ_y), where the integrand is positive, to round-off.
+- The unit test now checks the virgin curve against the formula to 1e-12 of the sinkage at 0.3 kPa–100 MPa for ρ₀ = 40–150, and dΨ/dδ = p to 1e-6.
 - **Is the envelope valid for new snow?** Shoop (2001) took the same envelope table (from Abele & Gow 1975) for the cap of her fresh-snow model. How far down in stress its data reach is not checked here; below a few kPa this is an extrapolation.
 - The base is a linear layer at Federolf's average hardening, without its 0.2 MPa onset.
 - ρ₁ is ρ_f at 3 kPa (317 for ρ₀ = 100), so ρ* = 146. It varies ±15 % over 1–10 kPa.
@@ -127,6 +134,16 @@ The catalogue reads the same: 23 pass and 4 fail, the same checks. There are no 
 - **Cost.** A standing ski costs 149 ms per step single-threaded (75× real time), against 9.5 ms on fsoft.
   - A σ-table now starts each inversion of a nonlinear law inside its bracket, a 1.7× gain. It is the same root, and the linear presets are untouched.
   - The rest is the number of law solves per column per Newton iteration: the crossing δ*(δ_p), the virgin pressure and their slopes. Caching the crossing per column per step, which is fixed by the column's memory, is the next cut.
+
+**Measured again with the law in closed form (2026-12-15).**
+- The free stand sinks 79.9 mm (was 85.7 with the layers). Planing at cell 2 mm: the depth is 79.0 mm (was 80.2), and it falls 0.0 / 0.2 / 0.9 / 5.9 % at 2 / 5 / 10 / 20 m/s, unchanged. At cell 1 mm: 79.2 mm, and 0.0 / 0.2 / 1.0 / 6.2 %.
+- **Cost of a standing ski, single-threaded: 149 → 19.9 ms per step** (10× real time; fsoft 4.2 ms on the same run). With four threads, 6.6 ms (3.3×). Newton iterations are unchanged (4.30 per step). Each cut is the same root:
+  1. The closed form: 149 → 90.7 ms. One logarithm per law evaluation in place of nine exponentials.
+  2. **One solve per crossing:** 90.7 → 39.5 ms. The crossing is solved in σ, so it yields p_v(δ*) and the slope there with δ*. That makes the slope past δ* (the corner's blend) and dδ*/dδ_p free; each was a second inversion. The virgin solve at δ > δ* starts from σ*, a step or two away.
+     - At δ ≤ δ* with memory δ_p > 0, the reload line is the smaller branch, so the virgin curve is not solved at all. Past δ_e the virgin curve is convex (δ(σ) concave) with slope below k_e ≤ k_r, so it lies above the line through its point at δ*. Inside δ_e it is k_e·δ, which the steeper line stays under.
+     - A linear law keeps its closed form and its arithmetic (golden identical).
+  3. **The crossing cached with the recorded column:** 39.5 → 19.9 ms. A column's memory holds through the step, so the frozen passes (about three per recording) reuse its crossing. The commit skips the memory solve for columns at δ ≤ δ*, which cannot raise their memory.
+- The unit tests on the rounded corners and the aged reload's slopes (`column_eval_rounds_corners`, `aged_law_slopes`) now also run on new snow, with memories up to 20 mm. Away from the corners, the column contact's law matches the plain law to 1e-9.
 
 ## Spray and sluff: what they need
 - **Spray.** The snow that flies off a skid or a powder turn is cut and thrown, not compacted.
@@ -150,5 +167,5 @@ The catalogue reads the same: 23 pass and 4 fail, the same checks. There are no 
 1. ~~The older rate study (0005 B1).~~ **Settled for now (2026-12-15):** it is Gubler 1975, a rammsonde in sieved snow of unstated density, as reviewed by Floyer & Jamieson (2010, *J. Glaciol.* 56(198):664–672). Every later study reads flat: Fukue 1977 (thin blade, asymptotic above 0.6 mm/s), Abele & Gow 1975 (0.027–27 cm/s), Federolf 2005's Fast Snowdeformer (impact velocity, 420–525 kg/m³) and Floyer & Jamieson's own pushes to 1.2 m/s in 100–350 kg/m³ snow ("little or no relationship between the force response and velocity" once the compaction zone has formed). So the quasi-static part stays rate-independent, and the term does not double-count it. The flat readings are also what the term predicts at those speeds: at 1.2 m/s in 137 kg/m³ snow crushed to about 490 kg/m³ (the envelope at tens of kPa), ρ* ≈ 190 and ρ*·v² ≈ 0.3 kPa, far below a penetrometer tip's pressure. Federolf's free-falling piston in dense snow is the one test fast enough to see it; its impact velocities and forces (ETH Diss. 16065, uploaded in an earlier session, not in this container) are the check to run.
 2. Lind & Sanders (*The Physics of Skiing*, ch. 22) plunger law, and Wu et al. 2005's dynamic compression: check ρ* against measured dynamic loads in low-density snow.
 3. Crushing friction on the inertial load: unknown (Tada measured quasi-statically).
-4. New-snow cost: cache the crossing per column per step.
+4. ~~New-snow cost: cache the crossing per column per step.~~ **Done (2026-12-15):** 149 → 19.9 ms per step single-threaded (above). What remains is the virgin solve per crushing column per pass and the crossing per recording; a per-column crossing kept across steps (it changes only where the memory is raised) is the next cut if new snow needs it.
 5. Deep snow: the pressure bulb (B4) and snow above the ski (A4), before powder float can be judged.
