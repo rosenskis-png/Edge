@@ -114,10 +114,11 @@ Skier against the carriage with the same two skis 0.25 m apart (`PAIR=0.25`), St
   - No upright run comes near 80°: the e65 carve tilts 65°. Golden, plain and threads, is identical. Every other skier and free line is unchanged, and the catalogue holds (skier 7/0, free 23/4).
 - **The reading.** The crash is physics: stiff legs off a 0.4 m kicker at 20 m/s pitch the skier onto its nose. What the run reported after the landing was the hold's: the spin, 6.4 W and the 1.87 s off the snow (the skis thrown about). The run now reads 0.69 s off the snow, 4.6 W, fell at 1.20 s. It costs 7× real time with 4 retries.
   - Catalogue 11.13 still passes, but by 0.01 s: absorbing 0.68 s, stiff 0.69 s, the rigid carriage 2.08 s. Air is counted at the skis, and the stiff skier's pitched tips find the snow early. The body separates the two modes: it rises 0.77 m above its start absorbing and 0.94 m stiff.
-- **Still open.** `RETRYLOG=1` still panics on this run (Open 2). A fallen skier needs contact between the body and the snow, or the game ends the run (0013).
+- **Still open.** A fallen skier needs contact between the body and the snow, or the game ends the run (0013).
 
 ## Open
 1. The stiff landing's spin (Reading 4). **Standing (2026-12-15):** found, the bench's hold ("The stiff landing, examined").
 2. `RETRYLOG=1` panics on the stiff landing. Its repeat of a failed step, run with diagnostics on, succeeded where the step had failed, so the diagnostic pass is not side-effect free there. The step results themselves are unaffected and golden is identical.
+   - **Standing (2026-12-15):** fixed. The failures were `Strayed` (the accepted pose 9–13 mm from the guess, 0010's split rule), and the repeat ran with the split flag cleared. So straying could not fail it, and it accepted the step before the split ran from the advanced state. The repeat now runs as the attempt did. With `RETRYLOG=1` the stiff run prints its three retries, and its line matches the run without it. Normal runs never take that path (golden identical).
 3. The legs' yaw strength (100 N·m) and the pivot under load: `docs/controls.md`, "What the physics will push back on".
 4. The body is one rigid body: there is no upper body or arms to counter-rotate. Game feel decides whether to split it.

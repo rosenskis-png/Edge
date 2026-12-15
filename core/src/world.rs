@@ -356,10 +356,14 @@ impl World {
             Err(e) => {
                 if self.retry_log.is_some() && self.newton_trace.is_none() {
                     // Repeat the failed attempt (deterministic, so it fails
-                    // again and leaves the state alone) with diagnostics on.
+                    // again and leaves the state alone) with diagnostics on,
+                    // and as the attempt was: a step that strayed fails only
+                    // while it may still be split.
                     self.newton_trace = Some(Vec::new());
                     self.jump_report = Some(Vec::new());
+                    self.split_left = true;
                     let again = self.step_inner(topo, h);
+                    self.split_left = false;
                     let rows = self.newton_trace.take().unwrap_or_default();
                     let jumps = self.jump_report.take().unwrap_or_default();
                     assert!(again.is_err(), "a repeated step must fail as before");
