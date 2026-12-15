@@ -69,7 +69,7 @@ use super::model::{SkiModel, Station};
 use super::section::Section;
 use crate::body::{BodyId, BodyState, Wrench};
 use crate::math::{Real, Vec3};
-use crate::snow::{ColumnEval, Cross, Snow, Snowpack, Terrain};
+use crate::snow::{ColumnEval, Cross, Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 use crate::scratch::Buf;
 use crate::snow::columns::{Bilinear, Decay, FixedMap, Patch, hull, hull_into, hull_spans, range_inv};
@@ -543,55 +543,6 @@ struct Pass {
     /// The last step's lists, cleared: their allocations, for the next
     /// recording.
     spare: Option<Frozen>,
-    /// Terrain heights at column centres, on curved terrain.
-    zc: ZCache,
-}
-
-/// Terrain heights at column centres, kept across passes and steps: on a
-/// curved terrain a height costs a bicubic or a few sines, and a column
-/// stays under an element for several passes. Each stored height is the
-/// terrain's own, bit for bit, so the store changes no result. Direct
-/// mapped by a hash of the column (an element's strip of contact runs to
-/// 110 columns at 0.5 mm cells, so a window of columns would map it onto
-/// itself); it forgets everything when the terrain or the cell changes
-/// (an origin shift moves the terrain). Off in a pass made on the spot.
-#[derive(Default)]
-struct ZCache {
-    on: bool,
-    of: Option<(Terrain, f64)>,
-    slots: Vec<(i64, i64, f64)>,
-}
-
-impl ZCache {
-    const BITS: u32 = 12;
-    fn persistent() -> Self {
-        Self { on: true, ..Self::default() }
-    }
-    /// Ready for a pass over `terrain` with cell `c`; whether to use it.
-    fn begin(&mut self, terrain: &Terrain, c: f64) -> bool {
-        if !self.on || terrain.is_affine() {
-            return false;
-        }
-        if !self.of.as_ref().is_some_and(|(t, cc)| cc.to_bits() == c.to_bits() && t.same(terrain)) {
-            self.of = Some((terrain.clone(), c));
-            self.slots.clear();
-            self.slots.resize(1 << Self::BITS, (i64::MIN, i64::MIN, 0.0));
-        }
-        true
-    }
-    /// The height at column (ii, jj), from `z` on a miss.
-    #[inline]
-    fn get(&mut self, ii: i64, jj: i64, z: impl FnOnce() -> f64) -> f64 {
-        let k = ((ii as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (jj as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> (64 - Self::BITS);
-        let k = k as usize;
-        let s = &mut self.slots[k];
-        if s.0 == ii && s.1 == jj {
-            return s.2;
-        }
-        let v = z();
-        *s = (ii, jj, v);
-        v
-    }
 }
 
 /// A column for the commit under the series element (decision 0022): its
@@ -886,7 +837,7 @@ impl ColumnContact {
             sweep_buf: (0..ne).map(|_| Mutex::default()).collect(),
             commit_out: (0..ne).map(|_| Mutex::default()).collect(),
             staged: [AtomicBool::new(false), AtomicBool::new(false)],
-            passes: (0..ne).map(|_| Mutex::new(Pass { zc: ZCache::persistent(), ..Pass::default() })).collect(),
+            passes: (0..ne).map(|_| Mutex::new(Pass::default())).collect(),
             begun: false,
             t: 0.0,
             reload: Default::default(),
@@ -1445,7 +1396,6 @@ impl ColumnContact {
         let vi = |r: usize, k: usize| r * nv + k;
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         let affine = snow.terrain.is_affine();
-        let zcache = out.zc.begin(&snow.terrain, c);
         let slack = snow.terrain.curvature_bound();
         let half = 0.5 * self.settings.crease_filter * c;
         let mem = |x: f64, y: f64, z: f64| law.swept_memory(z0(x, y) - z);
@@ -1694,7 +1644,7 @@ impl ColumnContact {
                             }
                             nvisits += 1;
                             let (xr, yr) = (x - o_x, y - o_y);
-                            let zg = if zcache { out.zc.get(ii, jj, || z0(x, y)) } else { z0(x, y) };
+                            let zg = z0(x, y);
                             let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ii, jj);
                             // Contact onset: the memory, or under the series
                             // element the memory and its Kelvin strain (the
