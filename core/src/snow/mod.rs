@@ -373,7 +373,14 @@ impl Snowpack {
     pub fn column_eval(&self, eps: f64) -> ColumnEval<'_> {
         let lin = self.column.linear_hardness();
         let ratio = lin.map_or(0.0, |h| self.ke / (self.ke - h));
-        ColumnEval { pack: self, ke: self.ke, de: self.elastic_limit(), onset: self.onset, lin, ratio, eps, kfresh: self.ke * self.reload_instant }
+        ColumnEval { pack: self, ke: self.ke, de: self.elastic_limit(), onset: self.onset, lin, ratio, eps, kfresh: self.ke * self.reload_instant, kel: None }
+    }
+    /// [`Self::column_eval`] with Theile's series element per column over
+    /// a step of `h` seconds (decision 0022).
+    pub fn column_eval_kelvin(&self, eps: f64, h: f64) -> ColumnEval<'_> {
+        let k = self.kelvin_step(h);
+        let kel = Kel { decay: k.decay, shift: k.decay * k.c2, keff: k.keff, k1: k.k1, c2: k.c2 };
+        ColumnEval { kel: Some(kel), ..self.column_eval(eps) }
     }
 }
 
@@ -424,15 +431,34 @@ pub struct ColumnEval<'a> {
     pub eps: f64,
     /// The reload stiffness of a column crushed this step (age 0).
     pub kfresh: f64,
+    /// Theile's series element per column in place of the age rule
+    /// (decision 0022), with this step's constants.
+    pub kel: Option<Kel>,
 }
 
-/// A column's crossing ([`ColumnEval::cross`]): δ*, and for a nonlinear
-/// law the virgin stress past onset there, σ*, and dδ/dσ at σ*.
+/// A column's crossing ([`ColumnEval::cross`]): δ*, the virgin stress
+/// past onset there, σ*, and dδ/dσ at σ*. σ_b + σ* is the column's yield
+/// stress p_y(δ_p) (decision 0022).
 #[derive(Clone, Copy, Debug)]
 pub struct Cross {
     pub ds: f64,
     sig: f64,
     dd: f64,
+}
+
+/// [`ColumnEval`]'s constants for Theile's series element over one step
+/// (decision 0022, [`kelvin::KelvinStep`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Kel {
+    /// E = e^(−h/τ).
+    pub decay: f64,
+    /// E/K₂: the crush curve's shift per unit stress.
+    shift: f64,
+    /// The reload line's slope over the step, and K₁.
+    pub keff: f64,
+    pub k1: f64,
+    /// 1/K₂.
+    c2: f64,
 }
 
 impl ColumnEval<'_> {
@@ -460,7 +486,10 @@ impl ColumnEval<'_> {
     #[inline]
     pub fn cross(&self, dp: f64) -> Cross {
         match self.lin {
-            Some(_) => Cross { ds: self.crossing(dp), sig: 0.0, dd: 0.0 },
+            Some(h) => {
+                let ds = self.crossing(dp);
+                Cross { ds, sig: h * (ds - self.de), dd: 1.0 / h }
+            }
             None => {
                 let (u, sig, dd) = self.pack.column.crossing_state(self.ke, dp);
                 Cross { ds: self.de + u, sig, dd }
@@ -681,6 +710,104 @@ impl ColumnEval<'_> {
     #[inline]
     pub fn reload_zero_k(&self, delta: f64, b: f64, kr: f64) -> bool {
         self.pack.virgin_f64(b) - (b - delta) * kr <= -kr * self.eps
+    }
+}
+
+impl ColumnEval<'_> {
+    /// The series element's constants (decision 0022); panics without them.
+    #[inline]
+    fn kel(&self) -> Kel {
+        self.kel.expect("ColumnEval without the series element")
+    }
+    /// The yield stress p_y(δ_p) at a known crossing.
+    #[inline]
+    pub fn yield_at(&self, c: &Cross) -> f64 {
+        self.onset + c.sig
+    }
+    /// The series element's corners for a column with memory δ_p and
+    /// Kelvin strain `xe` = E·x₀ (its strain at the step's start, decayed
+    /// to the step's end as if free: the law uses x₀ only so): contact
+    /// onset a = δ_p + E·x₀ and the yield corner a + p_y/k_eff.
+    #[inline]
+    pub fn kel_corners(&self, dp: f64, xe: f64, c: &Cross) -> (f64, f64) {
+        let a = dp + xe;
+        (a, a + self.yield_at(c) / self.kel().keff)
+    }
+    /// The crush branch at δ: δ = δ_v(p) − E·(p/K₂ − x₀), and dp/dδ. From
+    /// σ* up (δ at or past the yield corner).
+    #[inline]
+    fn kel_crush(&self, delta: f64, xe: f64, c: &Cross) -> (f64, f64) {
+        let k = self.kel();
+        let target = delta - self.de - xe + k.shift * self.onset;
+        match self.lin {
+            Some(h) => {
+                let s = 1.0 / (1.0 / h - k.shift);
+                (self.onset + s * target, s)
+            }
+            None => {
+                let (sg, dd) = self.pack.column.pressure_shifted(target, k.shift, c.sig);
+                (self.onset + sg, 1.0 / (dd - k.shift))
+            }
+        }
+    }
+    /// The crush branch's slope at the yield corner.
+    #[inline]
+    fn kel_slope_past(&self, c: &Cross) -> f64 {
+        1.0 / (c.dd - self.kel().shift)
+    }
+    /// p(δ; δ_p, x₀) under the series element, ∂p/∂δ and the yield corner,
+    /// with the two corners rounded over ±ε as [`Self::pressure_k`] does.
+    #[inline]
+    pub fn kel_pressure_at(&self, delta: f64, dp: f64, xe: f64, c: &Cross) -> (f64, f64, f64) {
+        let k = self.kel();
+        let (a, ds) = self.kel_corners(dp, xe, c);
+        let x = delta - a;
+        if x <= -self.eps {
+            return (0.0, 0.0, ds);
+        }
+        let (mut p, mut kp) = if x <= 0.0 {
+            (0.0, 0.0)
+        } else if delta <= ds {
+            (k.keff * x, k.keff)
+        } else {
+            // Past the corner the crush branch is the smaller (the line is
+            // steeper than any crush slope); the min guards round-off.
+            let e = k.keff * x;
+            let (v, hv) = self.kel_crush(delta, xe, c);
+            if e <= v { (e, k.keff) } else { (v, hv) }
+        };
+        if self.eps > 0.0 {
+            if x.abs() < self.eps {
+                let (r, s) = ramp(x, self.eps);
+                p += k.keff * (r - x.max(0.0));
+                kp += k.keff * (s - if x > 0.0 { 1.0 } else { 0.0 });
+            }
+            let u = delta - ds;
+            if u.abs() < self.eps {
+                let dh = self.kel_slope_past(c) - k.keff;
+                let (r, s) = ramp(u, self.eps);
+                p += dh * (r - u.max(0.0));
+                kp += dh * (s - if u > 0.0 { 1.0 } else { 0.0 });
+            }
+        }
+        (p, kp, ds)
+    }
+    /// The state a step that ends at δ leaves (sharp law): (δ_p', x').
+    /// Crushed past p_y, δ_p' = δ_v(p) − p/k_e (rate-independent); else
+    /// the memory holds and the strain past it is p/K₁ + x'.
+    pub fn kel_commit(&self, delta: f64, dp: f64, xe: f64, c: &Cross) -> (f64, f64) {
+        let k = self.kel();
+        let (a, ds) = self.kel_corners(dp, xe, c);
+        if delta <= a {
+            return (dp, xe);
+        }
+        if delta <= ds {
+            let p = k.keff * (delta - a);
+            return (dp, delta - dp - p / k.k1);
+        }
+        let (p, _) = self.kel_crush(delta, xe, c);
+        let x = xe + p * (1.0 - k.decay) * k.c2;
+        ((delta - p / k.k1 - x).max(dp), x)
     }
 }
 

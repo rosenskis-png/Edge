@@ -1,6 +1,6 @@
 # 0022: Theile's series element per column, with the memory in series
 
-**Status:** law built and checked, 2026-12-15 (`snow::kelvin`, `kelvinlab`); **not in the contact yet.** It is HANDOFF Open 2's next snow step, and what 0020 said would be right. It would replace 0019's age rule.
+**Status:** law built and checked, and in the contact's form, 2026-12-15 (`snow::kelvin`, `kelvinlab`, `ColumnEval::kel_pressure_at`); **not wired into the passes yet.** It is HANDOFF Open 2's next snow step, and what 0020 said would be right. It would replace 0019's age rule.
 - **What it adds.** It adds the loss the snow's reload has and the age rule lacks: tan δ 2.3 at 25 Hz (1.6 as integrated at a 2 ms step). It also adds a crush that is stiffer under fast loading, by up to p/K₂ in sinkage, and the creep after it.
 - **What it keeps.** It keeps the memory's meaning. Yield is indexed by plastic sinkage, so a crush to p leaves δ_p = δ_v(p) − p/k_e at any rate. The column then yields at p, as it does now.
 - **Where it moves results.** On the Mössner presets, fast crushing sinks up to 9.7 % less at a given stress, and a held load creeps back by as much. That size is H_V/K₂, set by the unsourced k_e = 10·H_V. On Federolf's plateau presets it moves results by 1.4 % or less (3.7 % on hard at 0.5 MPa), and new snow is unaffected.
@@ -50,6 +50,12 @@ Theile et al. (2009) fit hard snow's reload as an instantaneous spring K₁ in s
 The step's exact-for-held-stress integration under-reads the loss as the step nears the period, by 30 % at 20 steps a cycle. The age rule has none at any frequency. |K*| at 25 Hz is 3.4·k_e.
 
 **Creep after a fast load.** Loaded to p at 1 m/s and then held at p, a column creeps on toward p/K₂: 20 / 60 / 94 µm after 5 / 21 / 100 ms on groomed at 1 MPa, against a sinkage of 0.905 mm. Loaded at 1 cm/s, it creeps 20 µm, because the strain developed while it loaded.
+
+## In the contact's form (2026-12-15)
+`Snowpack::column_eval_kelvin(ε, h)` gives the contact's law under the element (`ColumnEval::kel_pressure_at`, `kel_commit`). Its corners are rounded over ±ε, as 0010 rounds the age rule's. Sharp, it equals `snow::kelvin` to 1e-9 on four snows, two steps, memories 0–20 mm and two Kelvin strains. Rounded, it stays within k_eff·ε/4 of the sharp law, with its slope by differences.
+- The yield corner needs no solve beyond the crossing the recording already caches (0021): p_y = σ_b + σ*.
+- The crush branch is closed form on a linear law, and on a nonlinear law one monotone Newton from σ* (`ColumnLaw::pressure_shifted`).
+- The law uses the step-start strain x₀ only as E·x₀, the strain decayed to the step's end as if free. So the storage can keep x and its stamp, and the eval reads x·e^(−age/τ) from a table, as the age rule reads its ratios.
 
 ## What the contact needs (not built)
 - **A Kelvin strain per column** beside δ_p, with the stamp of its last write: x decays as e^(−age/τ) while the column is free. Every column in contact writes its state at the commit, not only the crushed ones, because a reload moves x too. 0020's depth record showed that a stamp plus an f32 per column is cheap and keeps the threads identity.

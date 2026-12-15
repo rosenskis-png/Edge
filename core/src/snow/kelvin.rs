@@ -203,6 +203,44 @@ mod tests {
         }
     }
 
+    /// The column contact's form ([`crate::snow::ColumnEval`] with the
+    /// series element): sharp, it is this law; rounded, within k_eff·ε/4
+    /// of it, with its slope by differences; and its commit is this one's.
+    #[test]
+    fn column_eval_is_this_law() {
+        for pack in packs() {
+            for h in [0.5e-3, 2e-3] {
+                let k = pack.kelvin_step(h);
+                let sharp = pack.column_eval_kelvin(0.0, h);
+                let eps = 1e-5;
+                let law = pack.column_eval_kelvin(eps, h);
+                for &dp in &[0.0, 0.3e-3, 2e-3, 20e-3] {
+                    let c = law.cross(dp);
+                    for &x in &[0.0, 2e-5] {
+                        let s = KelvinState { dp, x };
+                        let xe = k.decay * x;
+                        let (a, ds) = law.kel_corners(dp, xe, &c);
+                        let span = (ds - a).max(0.2e-3);
+                        for i in -20..400 {
+                            let d = a + (i as f64 + 0.37) * 0.01 * span;
+                            let (p, _, _) = sharp.kel_pressure_at(d, dp, xe, &c);
+                            let (q, _) = k.pressure(d, s);
+                            assert!((p - q).abs() <= 1e-9 * q.max(1.0), "{} h {h} δp {dp} x {x}: δ {d}: {p} vs {q}", pack.name);
+                            let (cd, cx) = sharp.kel_commit(d, dp, xe, &c);
+                            let w = k.commit(d, s);
+                            assert!((cd - w.dp).abs() <= 1e-12 + 1e-9 * w.dp && (cx - w.x).abs() <= 1e-15 + 1e-9 * w.x, "{} commit at {d}: ({cd}, {cx}) vs {w:?}", pack.name);
+                            let (pr, kp, _) = law.kel_pressure_at(d, dp, xe, &c);
+                            assert!(pr >= 0.0 && (pr - q).abs() <= 0.25 * k.keff * eps * (1.0 + 1e-9), "{} rounded at {d}: {pr} vs {q}", pack.name);
+                            let e = 1e-3 * eps;
+                            let fd = (law.kel_pressure_at(d + e, dp, xe, &c).0 - law.kel_pressure_at(d - e, dp, xe, &c).0) / (2.0 * e);
+                            assert!((kp - fd).abs() <= 1e-4 * k.keff, "{} slope at {d}: {kp} vs {fd}", pack.name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Cycled on its reload line, the column's loss tangent converges to
     /// the series element's, 1/K* = 1/K₁ + 1/(K₂ + iωc).
     #[test]

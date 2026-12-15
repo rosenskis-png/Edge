@@ -225,6 +225,30 @@ impl ColumnLaw {
         (s, self.sinkage(s).1)
     }
 
+    /// The stress σ with δ(σ) − c·σ = `target`, from a stress `s0` at or
+    /// below the root, and dδ/dσ there (decision 0022's crush branch; c
+    /// below every slope dδ/dσ, so the left side is concave and increasing
+    /// and Newton rises monotonically).
+    pub fn pressure_shifted(&self, target: f64, c: f64, s0: f64) -> (f64, f64) {
+        if let Some(h) = self.linear_hardness() {
+            return (target / (1.0 / h - c), 1.0 / h);
+        }
+        let mut s = s0.max(0.0);
+        let k = self.table.partition_point(|&(d, sg)| d - c * sg < target);
+        if k > 0 {
+            s = s.max(self.table[k - 1].1);
+        }
+        for _ in 0..100 {
+            let (d, dd) = self.sinkage(s);
+            let next = s - (d - c * s - target) / (dd - c);
+            if next <= s * (1.0 + 4.0 * f64::EPSILON) {
+                return (s, dd);
+            }
+            s = next;
+        }
+        (s, self.sinkage(s).1)
+    }
+
     /// ∫₀^σ δ(σ') dσ'.
     fn complementary(&self, sigma: f64) -> f64 {
         let mut c = 0.0;
