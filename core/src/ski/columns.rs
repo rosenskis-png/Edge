@@ -2518,17 +2518,28 @@ impl ColumnContact {
             // Every column swept this step keeps its swept depth (filtered
             // as the surface is), in contact now or not: the candidates
             // here, the rest through the patches that reach beyond them
-            // (`imprint`).
+            // (`imprint`). The lift of an edge along the ski is its start
+            // vertex's (ring and vertex alone), shared by every column the
+            // edge swept: taken once per edge.
+            let mut lifts = Buf::filled(nr * nv, None::<f64>);
             for ((ii, jj), cd) in sw.iter() {
                 let js = cd.ja;
                 let b = if cd.is_line() {
-                    ensure!(js);
-                    vert!(vi(js, cd.ka));
-                    if creases_t[js].is_none() {
-                        crease_verts!(js);
-                        creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
-                    }
-                    cd.b - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka).val()
+                    let l = match lifts[vi(js, cd.ka)] {
+                        Some(l) => l,
+                        None => {
+                            ensure!(js);
+                            vert!(vi(js, cd.ka));
+                            if creases_t[js].is_none() {
+                                crease_verts!(js);
+                                creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
+                            }
+                            let l = lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka).val();
+                            lifts[vi(js, cd.ka)] = Some(l);
+                            l
+                        }
+                    };
+                    cd.b - l
                 } else {
                     cd.b
                 };
