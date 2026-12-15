@@ -115,6 +115,11 @@ The three conditions above are met: the cycle is the driven rig's, the cost is m
   - Tada's machining within 1 %: 0.412 / 0.718 / 1.094 / 1.786.
   - The static hold drifts 1.756 mm at 0.3 s and 1.708 mm at 1.5 and 3 s (1.302 and 1.584 before): more give, and no creep once settled.
   - The rig skid decelerates at 12.91 / 12.71 / 12.26 m/s² at h 1 / 0.5 / 0.25 ms (13.17 / 13.23 / 13.00 before). It is not converged in h under either law: at 0.125 ms 11.52 against the age rule's 12.23, and the rig's depth drifts with h under both (`skid` takes `SERIES=0`).
+    - **Standing (2026-12-15):** it converges, at finer steps, and the reading is an impact. `skid` with `WINDOWS=4` reads four 20 ms windows after the kick. The kick presses the 20°-edged base sideways into the snow, which lifts the rig: the snow pushes up at 3.7× its weight at 4 ms, and from about 24 ms to 64 ms the rig is in a hop, carrying a fraction of its weight. The first window, the reading above, is that impact:
+      - series element: 12.91 / 12.71 / 12.26 / 11.52 / 10.86 / 10.61 m/s² at h 1 / 0.5 / 0.25 / 0.125 / 0.0625 / 0.03125 ms. The increments shrink below 0.125 ms, toward about 10.4.
+      - age rule: 13.16 / 12.23 / 11.19 / 10.37 at 1 / 0.125 / 0.0625 / 0.03125 ms, still moving by 0.8 a halving.
+      - The windows after it (the hop) agree within about 10 % from 1 ms down: 0.94–1.15, 0.48–0.57 and 0.94–1.07 m/s² for 20–80 ms, series element.
+      - So at 1 ms an impact on stiff snow reads about 23 % harder than converged: the implicit step damps the fast contact mode, and more of the kick's momentum goes into the snow. The element converges faster in h than the age rule, whose ages are counted in steps.
 - **Two tests changed with the law, neither loosened.**
   - `flat_press_gives_hardness_times_volume` pressed virgin hard snow 0.15 mm in one 1 ms step. Under the element that press is fast and reads 10 % stiffer (the rate effect above). Mössner's presses are quasi-static, so it now presses over a 1 s step, in which the Kelvin strain relaxes, and holds to 1e-9 as before.
   - `plunge_gains_rho_star_v_squared` took its crushing area from the force over p_v at the depth. A 5 m/s crush now stands above p_v, so that estimate ran 0.4 % high. It now takes the flat face's area and holds to 1e-9 (was 1e-3).

@@ -5,7 +5,9 @@
 //! as the step grows (0003, 2026-12-07 b). Also reports Newton effort.
 //!
 //! Usage: skid [v_side m/s] [edge deg]   (env SWEEP, H, MU_CRUSH, TRACE, SETTLE,
-//! SERIES=0: the age rule in place of the series element, 0022)
+//! SERIES=0: the age rule in place of the series element, 0022; WINDOWS=n
+//! runs n windows of 20 ms after the kick and adds each window's mean
+//! deceleration, to tell the kick's transient from the steady skid)
 use edge_bench::rig::{Rig, RigSpec};
 use edge_core::math::Vec3;
 use edge_core::snow::Snowpack;
@@ -56,8 +58,18 @@ fn main() {
             }
             let v0 = rig.world.bodies[rig.carriage].v.y;
             let n = (0.02 / h) as usize;
+            let windows: usize = std::env::var("WINDOWS").ok().and_then(|s| s.parse().ok()).unwrap_or(1).max(1);
+            let mut wv = vec![v0];
             let (mut it, mut nd) = (0usize, 0usize);
-            for i in 0..n {
+            let mut v1_first = None;
+            for i in 0..n * windows {
+                if i == n {
+                    wv.push(rig.world.bodies[rig.carriage].v.y);
+                    // The first window's reading, as without WINDOWS.
+                    v1_first = Some((rig.world.bodies[rig.carriage].v.y, rig.view().reports().iter().map(|r| r.max_sinkage).fold(0.0, f64::max), it, nd));
+                } else if i > n && i % n == 0 {
+                    wv.push(rig.world.bodies[rig.carriage].v.y);
+                }
                 if std::env::var("TRACE").is_ok() && i % (n / 10).max(1) == 0 {
                     let f = rig.view().reports().iter().fold(Vec3::ZERO, |a, r| a + r.force);
                     let c = &rig.world.bodies[rig.carriage];
@@ -68,10 +80,11 @@ fn main() {
                 it += st.iterations;
                 nd += st.non_descent;
             }
-            let v1 = rig.world.bodies[rig.carriage].v.y;
-            let depth = rig.view().reports().iter().map(|r| r.max_sinkage).fold(0.0, f64::max);
+            wv.push(rig.world.bodies[rig.carriage].v.y);
+            let (v1, depth, it, nd) = v1_first.unwrap_or((rig.world.bodies[rig.carriage].v.y, rig.view().reports().iter().map(|r| r.max_sinkage).fold(0.0, f64::max), it, nd));
+            let later: String = wv.windows(2).skip(1).map(|w| format!("  {:7.2}", (w[0] - w[1]) / 0.02)).collect();
             println!(
-                "  {:<5}  {:5.3}  {:+8.4}                  {:8.2}           {:6.3}      {:5.2}           {nd}",
+                "  {:<5}  {:5.3}  {:+8.4}                  {:8.2}           {:6.3}      {:5.2}           {nd}{later}",
                 sweep,
                 h * 1e3,
                 v1 - v0,
