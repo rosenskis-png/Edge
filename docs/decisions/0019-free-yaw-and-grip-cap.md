@@ -303,6 +303,7 @@ Together they would tell whether the early GS tightness is the ski's bend or the
 **Measured meanwhile:**
 - On the sledge (13°, 35° edges), tilting the terrain under vertical columns instead of tilting gravity moves Δ by 0.07–0.17 m and the time by 1–3 % (Open 7 above).
 - A world on one mean pitch is exact today: tilt gravity by the pitch, and let the terrain carry only the deviations from it.
+- **Standing (2026-12-15):** [0024](0024-columns-on-steep-terrain.md) answers "Steep faces" without a snow frame. Each element computes its contact in a frame rotated to the local normal, and finds its columns by projecting its faces along that normal onto the plan grid, so a face that overhangs in world coordinates is an ordinary face there.
 
 ## Open
 - The 65° residual against tan θ.
