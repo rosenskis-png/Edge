@@ -1,3 +1,5 @@
+> **Windows game development** · [Start with the local Unreal and Rust handoff](docs/HANDOFF.md). The live Windows build is in `C:\Ski` and is ahead of this public branch. Preserve the existing workspace.
+
 > **Playable branch · Larkspur GS** — [Windows, controls and build instructions](descent/README.md). One physical ski, rendered as two. Run `cargo run --release -p edge-descent`. The original research overview follows.
 
 # Edge
