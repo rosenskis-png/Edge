@@ -614,6 +614,17 @@ pub fn hull_cells(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, f: impl 
 /// [`hull_cells`] with the hull grown by `tol` (m) in each axis' span, so
 /// that a centre on its boundary is kept despite round-off.
 pub fn hull_cells_tol(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, tol: f64, mut f: impl FnMut(i64, i64)) {
+    hull_spans(pts, cell, clamp, tol, |o, line, s0, s1| {
+        for s in s0..=s1 {
+            if o == 0 { f(line, s) } else { f(s, line) }
+        }
+    });
+}
+
+/// [`hull_cells_tol`]'s cells as spans, in its order: `f(o, line, s0, s1)`
+/// for each line, with the cells (line, s) for o = 0 and (s, line) for
+/// o = 1, s from s0 to s1.
+pub fn hull_spans(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, tol: f64, mut f: impl FnMut(usize, i64, i64, i64)) {
     let b = bounds(pts);
     let lo = |a: usize| b[2 * a];
     let hi = |a: usize| b[2 * a + 1];
@@ -648,8 +659,9 @@ pub fn hull_cells_tol(pts: &[[f64; 2]], cell: f64, clamp: Option<[i64; 4]>, tol:
             continue;
         }
         let (s0, s1) = range(cell, vlo - tol, vhi + tol);
-        for s in s0.max(smin)..=s1.min(smax) {
-            if o == 0 { f(line, s) } else { f(s, line) }
+        let (s0, s1) = (s0.max(smin), s1.min(smax));
+        if s0 <= s1 {
+            f(o, line, s0, s1);
         }
     }
 }
@@ -771,7 +783,8 @@ pub fn hull(mut p: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 /// [`hull`] of `p` (sorted and deduplicated in place) into `h`.
 pub fn hull_into(p: &mut Vec<[f64; 2]>, h: &mut Vec<[f64; 2]>) {
     h.clear();
-    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    // Unstable: points equal under total_cmp are the same bits.
+    p.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     p.dedup();
     if p.len() < 3 {
         h.extend_from_slice(p);

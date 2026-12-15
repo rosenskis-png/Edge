@@ -33,6 +33,7 @@ The README already requires this ("the momentum of the displaced snow adds resis
     - round-tipped penetrometer (2010): little or no velocity dependence.
   - An older study reports hardness falling about 10× from 6.8·10⁻³ to 65 cm/s.
   - Working hypothesis: quasi-static strength (H_V) plus a separate inertial term (B2). It must be checked against the conflicting study before it is relied on.
+  - **Standing (2026-12-15, 0021 Open 1):** the conflicting study is Gubler 1975 (rammsonde, sieved snow). Floyer & Jamieson 2010 review it and find no velocity dependence to 1.2 m/s; Fukue, Abele & Gow and Federolf's Fast Snowdeformer read flat too. The hypothesis stands, and B2 is built (0021).
 - **B2. Compaction front in low-density snow.** On virgin loading faster than the snow can yield quasi-statically, the snow ahead of the base is brought to the base's speed across a compaction front. The momentum flux is p_dyn ≈ ρ₀·v_n·U with front speed U = v_n·ρ₁/(ρ₁ − ρ₀).
   - This is float, planing and tip dive.
   - **Sources to read:**

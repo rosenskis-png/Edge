@@ -28,7 +28,7 @@ static PHASE_SERIAL_NS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
 /// Event counts, in [`Snapshot::counts`] order: the column contact's
 /// element passes by kind and the columns they evaluated.
-pub const COUNTS: [&str; 7] = ["record passes", "frozen passes", "plain passes", "recorded columns", "frozen columns", "raster rows", "raster visits"];
+pub const COUNTS: [&str; 9] = ["record passes", "frozen passes", "plain passes", "recorded columns", "frozen columns", "raster rows", "raster visits", "sweep visits", "sweep candidates"];
 pub(crate) const N_RECORD: usize = 0;
 pub(crate) const N_FROZEN: usize = 1;
 pub(crate) const N_PLAIN: usize = 2;
@@ -38,6 +38,10 @@ pub(crate) const N_FROZEN_COLS: usize = 4;
 /// plan, before the depth test).
 pub(crate) const N_ROWS: usize = 5;
 pub(crate) const N_VISITS: usize = 6;
+/// Columns the step's sweep visits under its swept edges (before the
+/// depth test), and the candidates it keeps (one per column).
+pub(crate) const N_SWEEP_VISITS: usize = 7;
+pub(crate) const N_SWEEP_CANDS: usize = 8;
 
 static COUNT: [AtomicU64; COUNTS.len()] = [const { AtomicU64::new(0) }; COUNTS.len()];
 

@@ -84,6 +84,12 @@ Single-threaded at 0.5 mm the step costs ~4.4 ms:
 
 The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the force is now the largest part, and every one of its 29 000 contact columns per step is in fresh snow (in the 8 m/s carve, 2 %: the ski re-presses its own last imprint).
 
+**The sweep's candidate store (2026-12-15).** In a fast skid the scan again led the step: the 45 m/s two-ski skid spent 21.7 of its 31.3 ms per step (one ski, one thread) in `begin_step`, finding ≈ 1.2·10⁵ candidates a step with almost no overlap between edges (visits ≈ candidates). Most of it was the store, not the geometry: each visit hashed its column into a map, and the map's keys were then sorted into rows (callgrind: the sort alone 9 % of all instructions, and the map's cache misses do not show in instruction counts).
+- **Now:** a first pass takes each sweeping edge's columns as `hull_cells` spans (`hull_spans`, the same cells in the same order), which give every row's column range over all edges. The candidates go into one dense band of rows, each row dense over its range, written in the same edge and column order with the same keep-the-deepest-first rule, and are read out row by row: no hashing and no sort. A sweep whose band would be mostly empty (more than twice its visits plus 4096 columns) keeps the map. Both paths give the same candidates, rows and runs, so golden is identical, and identical with the map path forced.
+- `hull_into` sorts with `sort_unstable_by`: points equal under `total_cmp` are the same bits, so the hull is the same.
+- **Measured** (`POOLSTAT=1 PAIR=0.25 bench/perf.sh`, 43 scenarios, against the run before it): summed ms per step 229.8 → 182.0; the 45 m/s skid 15.7 → 8.7, the 10 m/s skid at 80° 13.6 → 8.2, the wave landing 15.3 → 9.8; Newton iterations identical in all 43. Desktop estimate: mean 0.80 → 0.65 of real time, worst 2.96 → 1.75, 10 → 5 scenarios above real time. One ski single-threaded: the 45 m/s skid 31.3 → 16.0 ms, its scan 21.7 → 6.8.
+- `COUNTS` reports `sweep visits` and `sweep candidates` per step.
+
 ## Rules and priors changed (under the user's 2026-12-08 grant)
 - **Newton tolerance as a physical quantity.** Benches run with `TOL=1e-4` on the velocity correction and the residual instead of 10⁻¹². Results agree with the strict tolerance at ~4× lower cost. The world default is unchanged.
 - **The column cell is a resolution parameter.** Results must converge as it is halved. It is bounded below by the grain scale.

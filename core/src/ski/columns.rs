@@ -72,7 +72,7 @@ use crate::math::{Real, Vec3};
 use crate::snow::{Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 use crate::scratch::Buf;
-use crate::snow::columns::{Bilinear, FixedMap, Patch, hull, hull_cells, hull_into, range_inv};
+use crate::snow::columns::{Bilinear, FixedMap, Patch, hull, hull_into, hull_spans, range_inv};
 use crate::system::Stage;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -366,6 +366,19 @@ fn clip_convex(mut p: Vec<[f64; 2]>, c: &[[f64; 2]], margin: f64) -> Vec<[f64; 2
 /// A mesh edge for the sweep: its two (ring, vertex) ends and its adjacent
 /// triangles as (quad index, triangle 0 or 1).
 type SweptEdge = ((usize, usize), (usize, usize), [Option<(usize, usize)>; 2]);
+
+/// A swept edge that reaches the snow ([`ColumnContact::scan_into`]): its
+/// ends, the heights of its corners [a₀, b₀, a₁, b₁], its plan map and
+/// its columns' spans.
+struct EdgeScan {
+    ja: usize,
+    ka: usize,
+    jb: usize,
+    kb: usize,
+    z: [f64; 4],
+    inv: Bilinear,
+    spans: (usize, usize),
+}
 
 fn sweep_edges() -> SweepEdges {
     static MODE: std::sync::OnceLock<SweepEdges> = std::sync::OnceLock::new();
@@ -1044,6 +1057,8 @@ impl ColumnContact {
         // sides of the motion (a silhouette) can be on that bottom.
         let mode = sweep_edges();
         let mut edges = Buf::<SweptEdge>::take();
+        let (mut scans, mut spans) = (Buf::<EdgeScan>::take(), Buf::<(bool, i64, i64, i64)>::take());
+        let (mut visits, mut jrange) = (0u64, (i64::MAX, i64::MIN));
         for j in 0..nr {
             for k in 0..nv {
                 let (k1, km) = ((k + 1) % nv, (k + nv - 1) % nv);
@@ -1112,41 +1127,70 @@ impl ColumnContact {
                 clipped = clip_convex(hull(pts.to_vec()), &shape, reach);
                 &clipped
             };
-            // The plan map once per edge (`invert_bilinear`'s operations).
+            // The plan map once per edge (`invert_bilinear`'s operations),
+            // and the edge's columns as spans, in `hull_cells`' order.
             let inv = Bilinear::new(pts[0], pts[1], pts[2], pts[3]);
-            hull_cells(under, cols.cell(), None, |ii, jj| {
-                let (x, y) = cols.centre(ii, jj);
-                let Some((s, t)) = inv.invert(x, y) else { return };
-                let z = (1.0 - s) * (1.0 - t) * a0.z + s * (1.0 - t) * b0.z + (1.0 - s) * t * a1.z + s * t * b1.z;
-                let bd = z0(x, y) - z;
-                // A memory is never negative: no read where nothing is left.
-                let pb = plastic(pack, bd);
-                if pb <= 0.0 || pb <= reader.get(ii, jj) {
-                    return;
-                }
-                let cand = Cand { b: bd, ja, ka, jb, kb, sigma: s, tau: t };
-                let ent = cands.entry((ii, jj)).or_insert(Cand { b: f64::NEG_INFINITY, ..cand });
-                if bd > ent.b {
-                    *ent = cand;
-                }
+            let s0 = spans.len();
+            hull_spans(under, cols.cell(), None, 0.0, |o, line, a, b| {
+                spans.push((o == 0, line, a, b));
+                visits += (b - a + 1) as u64;
+                let (j0, j1) = if o == 0 { (a, b) } else { (line, line) };
+                jrange = (jrange.0.min(j0), jrange.1.max(j1));
             });
+            scans.push(EdgeScan { ja, ka, jb, kb, z: [a0.z, b0.z, a1.z, b1.z], inv, spans: (s0, spans.len()) });
         }
-        // Dense by row: runs of consecutive columns.
-        let mut keys = Buf::<(i64, i64)>::take();
-        keys.extend(cands.keys().map(|&(ii, jj)| (jj, ii)));
-        keys.sort_unstable();
-        let Some(&(jlo, _)) = keys.first() else {
-            sw.map = cands;
-            return;
+        crate::stats::count(crate::stats::N_SWEEP_VISITS, visits);
+        // A column under an edge is a candidate if the edge sweeps it below
+        // its memory; each keeps its deepest sweep (the first on a tie).
+        let mut visit = |sc: &EdgeScan, ii: i64, jj: i64| -> Option<Cand> {
+            let (x, y) = cols.centre(ii, jj);
+            let (s, t) = sc.inv.invert(x, y)?;
+            let [za0, zb0, za1, zb1] = sc.z;
+            let z = (1.0 - s) * (1.0 - t) * za0 + s * (1.0 - t) * zb0 + (1.0 - s) * t * za1 + s * t * zb1;
+            let bd = z0(x, y) - z;
+            // A memory is never negative: no read where nothing is left.
+            let pb = plastic(pack, bd);
+            if pb <= 0.0 || pb <= reader.get(ii, jj) {
+                return None;
+            }
+            Some(Cand { b: bd, ja: sc.ja, ka: sc.ka, jb: sc.jb, kb: sc.kb, sigma: s, tau: t })
         };
-        let jhi = keys.last().expect("nonempty").0;
-        sw.row0 = jlo;
-        sw.rows.resize((jhi - jlo + 1) as usize, (0, 0));
-        sw.bounds = [i64::MAX, i64::MIN, jlo, jhi];
-        for (n, &(jj, ii)) in keys.iter().enumerate() {
-            let r = (jj - jlo) as usize;
-            let cont = n > 0 && keys[n - 1] == (jj, ii - 1);
-            if cont {
+        let keep = |slot: &mut Option<Cand>, cand: Cand| {
+            let ent = slot.get_or_insert(Cand { b: f64::NEG_INFINITY, ..cand });
+            if cand.b > ent.b {
+                *ent = cand;
+            }
+        };
+        let cells = |&(along, line, a, b): &(bool, i64, i64, i64)| (a..=b).map(move |s| if along { (line, s) } else { (s, line) });
+        // Each row's span over all edges: the candidates go into a band
+        // of rows, dense within each span, so none is hashed or sorted
+        // (the 45 m/s skid sweeps 10⁵ columns a step). A sparse sweep (a
+        // span mostly empty) keeps the map.
+        let nrow = if jrange.0 <= jrange.1 { (jrange.1 - jrange.0 + 1) as usize } else { 0 };
+        let mut band = Buf::filled(nrow, (i64::MAX, i64::MIN, 0usize));
+        for &(along, line, a, b) in spans.iter() {
+            if along {
+                for jj in a..=b {
+                    let r = &mut band[(jj - jrange.0) as usize];
+                    (r.0, r.1) = (r.0.min(line), r.1.max(line));
+                }
+            } else {
+                let r = &mut band[(line - jrange.0) as usize];
+                (r.0, r.1) = (r.0.min(a), r.1.max(b));
+            }
+        }
+        let mut size = 0usize;
+        for r in band.iter_mut() {
+            r.2 = size;
+            if r.0 <= r.1 {
+                size += (r.1 - r.0 + 1) as usize;
+            }
+        }
+        // The candidates in (jj, ii) order into the sweep's rows and runs
+        // of consecutive columns.
+        let emit = |sw: &mut Sweep, prev: &mut Option<(i64, i64)>, jj: i64, ii: i64, c: Cand| {
+            let r = (jj - sw.row0) as usize;
+            if *prev == Some((jj, ii - 1)) {
                 sw.runs.last_mut().expect("run").1 = ii;
             } else {
                 if sw.rows[r].1 == 0 {
@@ -1155,9 +1199,71 @@ impl ColumnContact {
                 sw.runs.push((ii, ii, sw.cands.len()));
             }
             sw.rows[r].1 = sw.runs.len();
-            sw.cands.push(cands[&(ii, jj)]);
+            sw.cands.push(c);
             sw.bounds[0] = sw.bounds[0].min(ii);
             sw.bounds[1] = sw.bounds[1].max(ii);
+            *prev = Some((jj, ii));
+        };
+        let start = |sw: &mut Sweep, jlo: i64, jhi: i64| {
+            sw.row0 = jlo;
+            sw.rows.resize((jhi - jlo + 1) as usize, (0, 0));
+            sw.bounds = [i64::MAX, i64::MIN, jlo, jhi];
+        };
+        let mut prev = None;
+        if size as u64 <= 2 * visits + 4096 {
+            let mut dense = Buf::filled(size, None::<Cand>);
+            for sc in scans.iter() {
+                for sp in &spans[sc.spans.0..sc.spans.1] {
+                    for (ii, jj) in cells(sp) {
+                        if let Some(c) = visit(sc, ii, jj) {
+                            let r = &band[(jj - jrange.0) as usize];
+                            keep(&mut dense[r.2 + (ii - r.0) as usize], c);
+                        }
+                    }
+                }
+            }
+            let filled = |r: &(i64, i64, usize)| r.0 <= r.1 && dense[r.2..r.2 + (r.1 - r.0 + 1) as usize].iter().any(Option::is_some);
+            let (Some(rlo), Some(rhi)) = (band.iter().position(filled), band.iter().rposition(filled)) else {
+                crate::stats::count(crate::stats::N_SWEEP_CANDS, 0);
+                sw.map = cands;
+                return;
+            };
+            start(sw, jrange.0 + rlo as i64, jrange.0 + rhi as i64);
+            let mut n = 0u64;
+            for (r, &(i0, i1, o)) in band.iter().enumerate().take(rhi + 1).skip(rlo) {
+                for ii in i0..=i1 {
+                    if let Some(c) = dense[o + (ii - i0) as usize] {
+                        emit(sw, &mut prev, jrange.0 + r as i64, ii, c);
+                        n += 1;
+                    }
+                }
+            }
+            crate::stats::count(crate::stats::N_SWEEP_CANDS, n);
+            sw.map = cands;
+            return;
+        }
+        for sc in scans.iter() {
+            for sp in &spans[sc.spans.0..sc.spans.1] {
+                for (ii, jj) in cells(sp) {
+                    if let Some(c) = visit(sc, ii, jj) {
+                        let mut slot = cands.get(&(ii, jj)).copied();
+                        keep(&mut slot, c);
+                        cands.insert((ii, jj), slot.expect("kept"));
+                    }
+                }
+            }
+        }
+        crate::stats::count(crate::stats::N_SWEEP_CANDS, cands.len() as u64);
+        let mut keys = Buf::<(i64, i64)>::take();
+        keys.extend(cands.keys().map(|&(ii, jj)| (jj, ii)));
+        keys.sort_unstable();
+        let (Some(&(jlo, _)), Some(&(jhi, _))) = (keys.first(), keys.last()) else {
+            sw.map = cands;
+            return;
+        };
+        start(sw, jlo, jhi);
+        for &(jj, ii) in keys.iter() {
+            emit(sw, &mut prev, jj, ii, cands[&(ii, jj)]);
         }
         sw.map = cands;
     }
