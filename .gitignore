@@ -1,4 +1,0 @@
-/target
-/clients/dev/node_modules
-/clients/dev/dist
-*.wasm
