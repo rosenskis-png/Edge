@@ -154,8 +154,13 @@ impl Tile {
     /// depend on their order.
     fn raise(&self, k: usize, v: f64, s: u32) {
         if v > 0.0 {
-            let b = v.to_bits();
-            let prev = self.cells()[k].fetch_max(b, Relaxed);
+            let (b, c) = (v.to_bits(), &self.cells()[k]);
+            // δ_p only grows, so a value below it now stays below: skip the
+            // locked read-modify-write (most columns in contact do not raise).
+            if b < c.load(Relaxed) {
+                return;
+            }
+            let prev = c.fetch_max(b, Relaxed);
             if b > prev {
                 self.stamps()[k].store(s, Relaxed);
             } else if b == prev {
@@ -408,7 +413,15 @@ impl Columns {
             // contact, crushed or not.
             for &(i, j, x) in &lists[l].2 {
                 let ((ti, ii), (tj, jj)) = (split(i), split(j));
-                tiles[&(ti, tj)].write_x(jj * TILE as usize + ii, x, s);
+                let tile = match cur {
+                    Some((k, t)) if k == (ti, tj) => t,
+                    _ => {
+                        let t = &tiles[&(ti, tj)];
+                        cur = Some(((ti, tj), t));
+                        t
+                    }
+                };
+                tile.write_x(jj * TILE as usize + ii, x, s);
             }
         });
     }
