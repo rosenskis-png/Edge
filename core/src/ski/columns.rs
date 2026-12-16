@@ -65,6 +65,7 @@
 //! get no T geometry.
 
 use super::contact::{Bristle, JacobianSeeds, StationReport, crush_weight, slope_gate, station_jacobian_with};
+use super::frame::Frame;
 use super::model::{SkiModel, Station};
 use super::section::Section;
 use crate::body::{BodyId, BodyState, Wrench};
@@ -109,6 +110,10 @@ pub struct ColumnSettings {
     /// Blocks across the element's depth range a coarse face must keep: a
     /// face's stride k needs |∇d|·k·c ≤ d_max/`coarse_res`.
     pub coarse_res: f64,
+    /// On a uniform slope, columns along the snow's normal, computed in its
+    /// frame ([`Frame`], decision 0024 stage 1). Off until the sweep works
+    /// there too (stage 2): with it on, a slope has no step sweep.
+    pub slope_frame: bool,
 }
 
 /// Default [`ColumnSettings::round`] (decision 0010, 2026-12-09): 1 µm
@@ -117,7 +122,7 @@ pub const COLUMN_ROUND: f64 = 1.0e-6;
 
 impl Default for ColumnSettings {
     fn default() -> Self {
-        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false, round: COLUMN_ROUND, inertia: true, coarse: 1, coarse_res: 8.0 }
+        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false, round: COLUMN_ROUND, inertia: true, coarse: 1, coarse_res: 8.0, slope_frame: false }
     }
 }
 
@@ -319,6 +324,30 @@ fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: 
             }
         }
     }
+}
+
+/// [`wet_points`] in the snow's frame on a slope (decision 0024): `vv` in
+/// the frame, whose surface is z = 0; each point given as the plan point of
+/// its anchor.
+fn wet_points_frame(vv: &[Vec3], nv: usize, f: &Frame) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    for r in 0..vv.len() / nv {
+        for k in 0..nv {
+            let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
+            let da = -vv[a].z;
+            if da >= 0.0 {
+                out.push(f.plan(vv[a]));
+            }
+            let next = (r + 1) * nv + k;
+            for b in [b, next] {
+                if b < vv.len() && (da >= 0.0) != (-vv[b].z >= 0.0) {
+                    let t = da / (da + vv[b].z);
+                    out.push(f.plan(vv[a] + (vv[b] - vv[a]) * t));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The plane z = a + b·x + c·y of lower triangle `t3` at vertices `vv`
@@ -1007,7 +1036,8 @@ impl ColumnContact {
         if let Some(tt) = *DUMP.get_or_init(|| std::env::var("COL_DUMP").ok().and_then(|v| v.parse::<f64>().ok()))
             && (ctx.t - tt).abs() < 0.5 * ctx.h
         {
-            let flat: Vec<Vec3> = verts.iter().flatten().copied().collect();
+            let fr = self.frame(ctx.snow);
+            let flat: Vec<Vec3> = verts.iter().flatten().map(|&q| fr.as_ref().map_or(q, |f| f.point(q))).collect();
             let guard = self.passes[e].lock().expect("pass");
             if let Some(fr) = guard.frozen.as_ref() {
                 let law = ctx.snow.pack.column_eval_at(self.settings.round, self.step_h);
@@ -1034,6 +1064,7 @@ impl ColumnContact {
             let (a, b) = self.elem_states(f, states);
             self.rings[ri].pose_rel(&a, &b, Station::rel_log(&a, &b)).0
         };
+        let fr = self.frame(ctx.snow);
         let mut outline = Vec::with_capacity(2 * el.rings.len());
         for (ri, vs) in el.rings.clone().zip(&verts) {
             // Across the ski in plan: perpendicular to the ring-to-ring chord.
@@ -1052,8 +1083,17 @@ impl ColumnContact {
                     (hi, khi) = (*q, k);
                 }
             }
-            outline.push([lo.x, lo.y]);
-            outline.push([hi.x, hi.y]);
+            match &fr {
+                // The anchors under the widest points (0024).
+                Some(f) => {
+                    outline.push(f.plan(f.point(lo)));
+                    outline.push(f.plan(f.point(hi)));
+                }
+                None => {
+                    outline.push([lo.x, lo.y]);
+                    outline.push([hi.x, hi.y]);
+                }
+            }
         }
         // Where the element will stand next (its wet points' hull),
         // from this step's motion.
@@ -1063,8 +1103,22 @@ impl ColumnContact {
             let d = self.ring_last[ri].map_or(Vec3::ZERO, |q| p - q);
             vv.extend(vs.iter().map(|&q| q + d));
         }
-        let ahead = (vv.len() == el.rings.len() * nv).then(|| hull(wet_points(&vv, nv, &ctx.snow.terrain)));
+        let ahead = (vv.len() == el.rings.len() * nv).then(|| {
+            hull(match &fr {
+                Some(f) => {
+                    let vf: Vec<Vec3> = vv.iter().map(|&q| f.point(q)).collect();
+                    wet_points_frame(&vf, nv, f)
+                }
+                None => wet_points(&vv, nv, &ctx.snow.terrain),
+            })
+        });
         (ev, col, poses, verts, outline, ahead)
+    }
+
+    /// The snow's frame on a uniform slope, where columns follow its normal
+    /// (`slope_frame`); `None` elsewhere.
+    fn frame(&self, snow: &Snow) -> Option<Frame> {
+        if self.settings.slope_frame { Frame::of(&snow.terrain) } else { None }
     }
 
     fn elem_states(&self, e: usize, states: &[BodyState<f64>]) -> (BodyState<f64>, BodyState<f64>) {
@@ -1157,7 +1211,8 @@ impl ColumnContact {
         sw.bounds = [0; 4];
         sw.patches.clear();
         sw.vz.clear();
-        if !self.settings.step_sweep || !el.rings.clone().all(|ri| self.start[ri].is_some()) {
+        // On a slope (0024) the sweep waits for stage 2: none.
+        if !self.settings.step_sweep || !el.rings.clone().all(|ri| self.start[ri].is_some()) || self.frame(snow).is_some() {
             sw.map = cands;
             return;
         }
@@ -1518,6 +1573,9 @@ impl ColumnContact {
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         let affine = snow.terrain.is_affine();
         let slack = snow.terrain.curvature_bound();
+        // On a slope the vertices are in the snow's frame (0024): the
+        // surface is z = 0, a column's anchor (x', y') = A·(x − o).
+        let fr = self.frame(snow);
         let half = 0.5 * self.settings.crease_filter * c;
         let mem = |x: f64, y: f64, z: f64| law.swept_memory(z0(x, y) - z);
         let mut reader = cols.reader_with(&mem);
@@ -1528,6 +1586,9 @@ impl ColumnContact {
             .iter()
             .enumerate()
             .map(|(k, q)| {
+                if fr.is_some() {
+                    return -q.z;
+                }
                 let h = match sw.vz.get(k) {
                     Some(&[x, y, h]) if x.to_bits() == q.x.to_bits() && y.to_bits() == q.y.to_bits() => h,
                     _ => z0(q.x, q.y),
@@ -1550,10 +1611,10 @@ impl ColumnContact {
         // At most 7: a block's mask holds its k² columns in a u64.
         let kmax = (self.settings.coarse | 1).min(7);
         let dmax_el = dz.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x));
-        let coarse_ok = decide && kmax > 1 && half == 0.0 && !all_dual && dmax_el > 0.0;
+        let coarse_ok = decide && kmax > 1 && half == 0.0 && !all_dual && dmax_el > 0.0 && fr.is_none();
         let tol = dmax_el / self.settings.coarse_res;
         // Crushing friction: travel since the last commit.
-        let travel = |r: usize| -> Option<Vec3> { self.ring_last[first_ring + r].map(|q0| pv[r] - q0) };
+        let travel = |r: usize| -> Option<Vec3> { self.ring_last[first_ring + r].map(|q0| pv[r] - fr.as_ref().map_or(q0, |f| f.point(q0))) };
         // The crush front's momentum (0021): only with a travel to give
         // the faces a speed.
         let inert_pack = self.settings.inertia && pack.front_density() > 0.0;
@@ -1635,6 +1696,12 @@ impl ColumnContact {
                     if dmax + slack * span * span <= 0.0 {
                         continue;
                     }
+                    // The plan triangle: of the anchors under it on a slope
+                    // (an affine map of the frame's, so inside stays inside).
+                    let plan = match &fr {
+                        Some(f) => q.map(|p| f.plan(p)),
+                        None => [[q[0].x, q[0].y], [q[1].x, q[1].y], [q[2].x, q[2].y]],
+                    };
                     // Plan bounds of the part below the undisturbed surface.
                     let (mut xlo, mut xhi, mut ylo, mut yhi) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
                     let mut grow = |x: f64, y: f64| {
@@ -1646,11 +1713,11 @@ impl ColumnContact {
                     for m in 0..3 {
                         let n = (m + 1) % 3;
                         if !affine || d[m] >= 0.0 {
-                            grow(q[m].x, q[m].y);
+                            grow(plan[m][0], plan[m][1]);
                         }
                         if affine && (d[m] > 0.0) != (d[n] > 0.0) {
                             let f = d[m] / (d[m] - d[n]);
-                            grow(q[m].x + f * (q[n].x - q[m].x), q[m].y + f * (q[n].y - q[m].y));
+                            grow(plan[m][0] + f * (plan[n][0] - plan[m][0]), plan[m][1] + f * (plan[n][1] - plan[m][1]));
                         }
                     }
                     let (i0, i1) = cols.range(xlo, xhi);
@@ -1662,7 +1729,6 @@ impl ColumnContact {
                     let (o_x, o_y) = (q[0].x, q[0].y);
                     let dv_ = nval * (1.0 / nval.z);
                     let (al, be, ga) = (q[0].z, -dv_.x, -dv_.y);
-                    let plan = [[q[0].x, q[0].y], [q[1].x, q[1].y], [q[2].x, q[2].y]];
                     // Crushing friction on this face: decided in f64.
                     let mut crush = false;
                     if let Some(d3) = tr_v {
@@ -1791,8 +1857,11 @@ impl ColumnContact {
                                         continue;
                                     }
                                     nvisits += 1;
+                                    // On a slope, from here on the column is at
+                                    // its anchor in the frame, at the surface.
+                                    let zg = if fr.is_some() { 0.0 } else { z0(x, y) };
+                                    let (x, y) = fr.as_ref().map_or((x, y), |f| f.anchor(x, y));
                                     let (xr, yr) = (x - o_x, y - o_y);
-                                    let zg = z0(x, y);
                                     let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ii, jj);
                                     // Contact onset: the memory, or under the series
                                     // element the memory and its Kelvin strain (the
@@ -2133,6 +2202,8 @@ impl ColumnContact {
         let inert_pack = self.settings.inertia && snow.pack.front_density() > 0.0;
         static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
+        let frm = self.frame(snow);
+        let last = |r: usize| self.ring_last[first_ring + r].map(|q| frm.as_ref().map_or(q, |f| f.point(q)));
         // Planes z = a + b·x + c·y of the lower triangles, for the columns
         // near a crease (a face turned up bounds nothing: −∞).
         let planes: Vec<[f64; 3]> = fr.lower.iter().map(|&t3| lower_plane(vv, t3)).collect();
@@ -2148,7 +2219,7 @@ impl ColumnContact {
             let (al, be, ga) = (q[0].z, -dv_.x, -dv_.y);
             let (mut mo, mut mc, mut mi) = (Moments::default(), Moments::default(), Moments::default());
             let inert = inert_pack
-                && match (self.ring_last[first_ring + ft.j], self.ring_last[first_ring + ft.j + 1]) {
+                && match (last(ft.j), last(ft.j + 1)) {
                     (Some(a), Some(b)) => front_k(((pv[ft.j] - a) + (pv[ft.j + 1] - b)) * 0.5, nval * (1.0 / nval.norm()), law.eps, snow.pack.front_density(), h) > 0.0,
                     _ => false,
                 };
@@ -2235,11 +2306,16 @@ impl ColumnContact {
         let series = law.is_series();
         let aged = !series && law.kfresh != law.ke;
         let c = snow.columns.cell();
-        let c2 = c * c;
+        // On a slope the contact computes in the snow's frame (0024): ring
+        // poses and vertices in it, forces back to the world. A column's
+        // cross-section is its anchor's share of the surface, c²/n_z.
+        let fr = self.frame(snow);
+        let c2 = fr.as_ref().map_or(c * c, |f| c * c / f.nz);
         let (av, bv) = (a.val(), b.val());
         let nr = el.rings.len();
         let nv = self.sections[el.rings.start].len();
         let first_ring = el.rings.start;
+        let last = |r: usize| self.ring_last[first_ring + r].map(|q| fr.as_ref().map_or(q, |f| f.point(q)));
         // Ring poses and vertices in f64; over T (`ensure!`) only for the
         // rings of faces with columns in contact.
         let mut pv = Buf::<Vec3>::take();
@@ -2248,6 +2324,10 @@ impl ColumnContact {
         let rel = Station::rel_log(&av, &bv);
         for ri in el.rings.clone() {
             let (p, r) = self.rings[ri].pose_rel(&av, &bv, rel);
+            let (p, r) = match &fr {
+                Some(f) => (f.point(p), f.rot(&r)),
+                None => (p, r),
+            };
             for v in &self.sections[ri].verts {
                 vv.push(p + r.mul_vec(Vec3::new(0.0, v[0], v[1])));
             }
@@ -2402,6 +2482,10 @@ impl ColumnContact {
                         let lin = |row: usize| (0..12).fold(T::zero(), |acc, k| acc + dq[k] * jr[row][k]);
                         let dp = Vec3::new(lin(0), lin(1), lin(2));
                         let dth = Vec3::new(lin(3), lin(4), lin(5));
+                        let (dp, dth) = match &fr {
+                            Some(f) => (f.dir(dp), f.dir(dth)),
+                            None => (dp, dth),
+                        };
                         ps[r] = Vec3::cst(pv[r]) + dp;
                         lin_r[r] = (dp, dth);
                     }
@@ -2543,7 +2627,7 @@ impl ColumnContact {
             // weight is the quasi-static crush's), and loads the bristle
             // as the face does.
             let (kin, tnv) = if inert && h > 0.0 && self.ring_last[first_ring + j].is_some() && self.ring_last[first_ring + j + 1].is_some() {
-                let tt = |r: usize| ps[r] - Vec3::cst(self.ring_last[first_ring + r].expect("travel"));
+                let tt = |r: usize| ps[r] - Vec3::cst(last(r).expect("travel"));
                 let d3 = (tt(j) + tt(j + 1)) * T::cst(0.5);
                 let nhat = nt * (T::cst(1.0) / nt.norm());
                 // Its value is `front_k`'s, by which the passes skip the
@@ -2566,7 +2650,7 @@ impl ColumnContact {
             // Crushing friction over T.
             let (mut kc, mut gate, mut c_hat) = (T::zero(), T::zero(), Vec3::<T>::zero());
             if crush {
-                let tt = |r: usize| ps[r] - Vec3::cst(self.ring_last[first_ring + r].expect("travel"));
+                let tt = |r: usize| ps[r] - Vec3::cst(last(r).expect("travel"));
                 let d3 = (tt(j) + tt(j + 1)) * T::cst(0.5);
                 let nhat = nt * (T::cst(1.0) / nt.norm());
                 vert!(vi(j, k));
@@ -2749,7 +2833,7 @@ impl ColumnContact {
                             if col.face.len() < nv {
                                 col.face.resize(nv, Vec3::ZERO);
                             }
-                            col.face[k] += fk.val();
+                            col.face[k] += fr.as_ref().map_or(fk.val(), |f| f.dir_back(fk.val()));
                         }
                         fv[t3[mm]] += fk;
                     }
@@ -2779,7 +2863,7 @@ impl ColumnContact {
                     if col.face.len() < nv {
                         col.face.resize(nv, Vec3::ZERO);
                     }
-                    col.face[k] += fk.val();
+                    col.face[k] += fr.as_ref().map_or(fk.val(), |f| f.dir_back(fk.val()));
                 }
                 fv[t3[m]] += fk;
             }
@@ -2818,6 +2902,10 @@ impl ColumnContact {
                 f += fk;
                 m += (verts[vi(r, k)] - ps[r]).cross(fk);
             }
+            let (f, m) = match &fr {
+                Some(fm) => (fm.dir_back(f), fm.dir_back(m)),
+                None => (f, m),
+            };
             if rings_out {
                 ring_force.push(f.val());
                 ring_moment.push(m.val());
@@ -2845,6 +2933,7 @@ impl ColumnContact {
         let mut z_trial = Vec3::<T>::zero();
         if load.val() > 0.0 {
             let centroid = first * (T::cst(1.0) / load);
+            let centroid = fr.as_ref().map_or(centroid, |f| f.point_back_t(centroid));
             let nb = if force.val().norm() > 0.0 { force.normalized() } else { Vec3::new(T::zero(), T::zero(), T::cst(1.0)) };
             // Share of node b, linear along the chord (clamped).
             let ab = b.x - a.x;
@@ -2915,6 +3004,7 @@ impl ColumnContact {
             col.columns += ncols;
         }
         let front_mass = rho_star * c2 * front;
+        let inertia = fr.as_ref().map_or(inertia, |f| f.dir_back(inertia));
         ElemEval { out, force, ring_force, ring_moment, load, z_trial, friction, inertia, front_mass }
     }
 

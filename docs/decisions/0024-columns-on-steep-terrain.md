@@ -1,6 +1,6 @@
 # 0024: Columns on steep terrain
 
-**Status:** stage 0 (the problem, measured) done 2026-12-15. The design below was chosen, and stage 1 is in progress.
+**Status:** stage 0 (the problem, measured) done 2026-12-15. The design below was chosen. Stage 1 (uniform slopes) built 2026-12-16 behind `ColumnSettings::slope_frame`, off by default until stage 2 brings the sweep into the frame.
 
 ## Context
 - **The user's direction (2026-12-15).** The mountain will have chutes of 40–60°. Ideally the snow should behave correctly at any angle snow can hold.
@@ -82,6 +82,48 @@ Every reading is taken in the snow's frame. The setup is GS ski, 43 kg, at the s
 4. **The cell along the fall line.** The plan grid spaces columns c/cos α apart in the snow along the fall line: 1.41c at 45°, 2c at 60°. The edge's strip needs about 0.5 mm on firm snow (0010), so a steep world needs a finer plan cell, or cells set per contact (0010, "The flat ski").
 
 **How we will know it works:** the steep bench's two frames agree at every slope (15–60°) and every edge, within the noise of the lattice and the cell. A ski's behaviour then depends only on its angle to the snow, not on the snow's angle to gravity.
+
+## Stage 1: built (2026-12-16)
+**What was built.** `ski::frame::Frame` and its use in the column contact, behind `ColumnSettings::slope_frame` (off by default).
+- **Where it applies.** The frame is built for an affine `Terrain::slope` with a nonzero gradient. Elsewhere it is `None` and the code takes the old path, bit for bit: golden is identical, single- and multi-threaded.
+  - Stage 1 uses one frame per world, the slope's own. On a plane, per-element frames would all be that frame. Curved terrain (stage 3) needs n_e per element.
+- **The rotation.** R takes the slope's normal n to z, by Rodrigues' formula: R = I + [v]× + [v]×²/(1 + n_z), v = n × z. No angle is formed.
+  - A column keeps its plan cell. Its anchor is the surface point above the cell's centre, at frame position (x', y') = A·(x − o_x, y − o_y) with z' = 0. A is the top-left 2×2 of R plus R's third column times the gradient.
+  - A face is rasterized on the plan grid through its vertices' anchors, P(q') = o + A⁻¹·q'_xy. P is affine, so the triangle stays a triangle, the row scan, spans and depth floor run unchanged, and each column belongs to one face.
+- **What is in the frame.**
+  - **Eval:** ring poses, vertices, the dual increments (dp and dθ rotated by R), the plane, the depths, the law, the crushing friction's direction and gate, and the crush front's travel (the last commit's ring points mapped into the frame). The cross-section is c²/n_z.
+  - **Back to the world:** the ring wrenches (with Rᵀ, before the Jacobian), the face forces, the momentum flux, and the bristle's centroid.
+  - **Record and frozen passes:** vertex depths are −z', columns sit at their anchors, and the crease bands and lower planes use the anchors.
+  - **The commit:** the outline and the region ahead are given as the anchors under the frame's points.
+- **Not yet in the frame.** The step sweep, its patches and the settle are left for stage 2, so with `slope_frame` on a slope has no sweep. The coarse blocks are also off in the frame.
+
+**Check.** The steep bench, with the sweep off in both frames (`SWEEP=0`). The vertical baseline is the same bench with `NORMAL=0`. Drift is in mm, and Δz is the settle depth along the normal relative to grav (mm, + shallower).
+
+| Scenario | grav | vertical columns | Δz | normal columns | Δz |
+|---|---|---|---|---|---|
+| hold 15°, e30, Stuben | 1.64 | 1.48 | +0.08 | 1.46 | −0.02 |
+| hold 15°, e30, hard | 0.48 | 0.73 | +0.35 | 1.03 | +0.47 |
+| hold 30°, e35, Stuben | 3.57 | **1848** | −0.28 | 3.61 | −0.10 |
+| hold 30°, e45, Stuben | 2.62 | 1.99 | −0.22 | 2.52 | +0.02 |
+| hold 30°, e45, hard | 10.5 | 2.86 | +2.17 | 3.85 | +2.24 |
+| hold 45°, e50, Stuben | 2.14 | **3411** | +6.2 | 1.82 | +0.06 |
+| hold 45°, e60, Stuben | 0.62 | 0.89 | −0.07 | 0.66 | −0.03 |
+| run 15° / 30° / 45°, flat, Stuben | μ 0.040 | 0.040 | +0.016 / +0.018 / +0.097 | 0.040 | 0.000 / 0.000 / 0.000 |
+| hold 30° e35, 45° e50, 45° e60, 60° e65, all hard; 60° e65 Stuben | slide 1.6–6.1 m | slide | | slide (within 15 % of grav) | |
+
+The lattice is matched at the plan cell c·cos α: the terrain frame's columns along the fall line, which runs across the held edge, are then c apart, as the reference's are.
+
+| Scenario | grav at cell 0.45 / 0.5 / 0.55 mm | normal columns at c·cos α |
+|---|---|---|
+| hold 15°, e30, hard | drift 0.23 / 0.48 / 0.73; z 163.95 / 163.91 / 164.83 | 0.52; z 163.90 |
+| hold 30°, e45, hard | drift 3.67 / 10.5 / 6.92; z 144.78 / 143.08 / 145.00 | 5.26; z 144.74 |
+
+**Readings:**
+- With columns along the normal, the two frames agree on every Stuben hold to 0.1 mm in depth and within the drift's own scatter. Vertical columns let two of them slide away (1.8 m and 3.4 m) where the reference holds.
+- The fall-line runs now settle to the reference's depth exactly. Vertical columns sat up to 0.1 mm high.
+- The hard holds agree within the reference's own scatter between neighbouring cells, once the lattice is matched. The 30° e45 hold is near the grip limit, and there the reference's depth moves 2 mm between cells of 0.45, 0.5 and 0.55 mm. The unmatched 2.2 mm in the first table is that noise.
+- **Not a result of this stage:** with the sweep off, the reference itself slides on hard snow from 30° (1.6 m at e35, where it held within 4 mm with the sweep in stage 0). The sweep carries the hold on hard snow. So the frame cannot become the default before stage 2.
+- **Cost:** the reference's: 0.9–1.6 ms a step on the holds and 6.2–6.5 ms on the runs, against 1.0–1.6 ms and 6.2–7.7 ms.
 
 ## Not changed by this
 - The terrain is a height field, so it holds any slope below vertical but no overhanging terrain (cornices, spines that curl over).

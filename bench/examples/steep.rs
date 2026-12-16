@@ -15,7 +15,9 @@
 //! run), the settle depth along the snow normal (relative to the
 //! reference's) and the cost.
 //! Env: EDGE_THREADS, T (s after a 0.3 s settle), CELL (mm), FRAME (grav or
-//! terrain: only that one).
+//! terrain: only that one), SWEEP=0 (no step sweep: the terrain frame has
+//! none until 0024 stage 2), TCELL (mm: the terrain frame's cell alone),
+//! NORMAL=1 (columns along the snow's normal on the slope, 0024 stage 1).
 
 use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
@@ -83,9 +85,10 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
     let ski = mossner_ski("gs");
     let e = sc.edge.to_radians();
     let h = 2e-3_f64.min(pack.step_limit(ski.edge.radius, e));
-    let spec = CornerSpec { ski, pack, load: 43.0, edge_angle: -e, pitch_kr: 0.0, h, disc: Discretization::default(), columns: ColumnSettings { coarse: env("COARSE").map_or(1, |k| k as u8), coarse_res: env("COARSE_N").unwrap_or(8.0), ..ColumnSettings::default() } };
+    let spec = CornerSpec { ski, pack, load: 43.0, edge_angle: -e, pitch_kr: 0.0, h, disc: Discretization::default(), columns: ColumnSettings { coarse: env("COARSE").map_or(1, |k| k as u8), coarse_res: env("COARSE_N").unwrap_or(8.0), step_sweep: env("SWEEP").is_none_or(|v| v != 0.0), slope_frame: env("NORMAL").is_some_and(|v| v != 0.0), ..ColumnSettings::default() } };
     let mut c = Corner::build(&spec);
     let cell = env("CELL").map_or(c.world.snow.pack.column_cell(), |x| x * 1e-3);
+    let cell = if tilt_terrain { env("TCELL").map_or(cell, |x| x * 1e-3) } else { cell };
     c.world.snow.columns = Columns::new(cell);
     // Downhill: −y in the reference frame for a hold (the carriage heads
     // +x, its left edge uphill), +x for a run.

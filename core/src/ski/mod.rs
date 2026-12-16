@@ -4,6 +4,7 @@
 pub mod columns;
 pub mod contact;
 pub mod design;
+pub mod frame;
 pub mod model;
 pub mod profile;
 pub mod section;
