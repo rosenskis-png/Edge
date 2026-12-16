@@ -1,6 +1,6 @@
 # 0024: Columns on steep terrain
 
-**Status:** stage 0 (the problem, measured) done 2026-12-15. The design below was chosen. Stage 1 (uniform slopes) built 2026-12-16 behind `ColumnSettings::slope_frame`, off by default until stage 2 brings the sweep into the frame.
+**Status:** stage 0 (the problem, measured) done 2026-12-15. The design below was chosen. Stages 1–2 (uniform slopes: the passes, then the sweep and patches) built 2026-12-16; `ColumnSettings::slope_frame` is on by default. Curved terrain (stage 3) and the fall-line cell (stage 4) remain.
 
 ## Context
 - **The user's direction (2026-12-15).** The mountain will have chutes of 40–60°. Ideally the snow should behave correctly at any angle snow can hold.
@@ -96,6 +96,7 @@ Every reading is taken in the snow's frame. The setup is GS ski, 43 kg, at the s
   - **Record and frozen passes:** vertex depths are −z', columns sit at their anchors, and the crease bands and lower planes use the anchors.
   - **The commit:** the outline and the region ahead are given as the anchors under the frame's points.
 - **Not yet in the frame.** The step sweep, its patches and the settle are left for stage 2, so with `slope_frame` on a slope has no sweep. The coarse blocks are also off in the frame.
+- **Standing (2026-12-16):** stage 2 (below) brought the sweep and patches into the frame, and `slope_frame` is now on by default. The coarse blocks are still off in the frame.
 
 **Check.** The steep bench, with the sweep off in both frames (`SWEEP=0`). The vertical baseline is the same bench with `NORMAL=0`. Drift is in mm, and Δz is the settle depth along the normal relative to grav (mm, + shallower).
 
@@ -124,6 +125,80 @@ The lattice is matched at the plan cell c·cos α: the terrain frame's columns a
 - The hard holds agree within the reference's own scatter between neighbouring cells, once the lattice is matched. The 30° e45 hold is near the grip limit, and there the reference's depth moves 2 mm between cells of 0.45, 0.5 and 0.55 mm. The unmatched 2.2 mm in the first table is that noise.
 - **Not a result of this stage:** with the sweep off, the reference itself slides on hard snow from 30° (1.6 m at e35, where it held within 4 mm with the sweep in stage 0). The sweep carries the hold on hard snow. So the frame cannot become the default before stage 2.
 - **Cost:** the reference's: 0.9–1.6 ms a step on the holds and 6.2–6.5 ms on the runs, against 1.0–1.6 ms and 6.2–7.7 ms.
+
+## Stage 2: the sweep and patches in the frame, and the default (2026-12-16)
+**What was built.** The step sweep runs in the frame too (`scan_into`).
+- **The candidates.** The poses and the last commit's vertices are mapped into the frame. A swept edge's four corners go to the plan quad of their anchors.
+  - The anchor map is affine, so a column's place on the quad, (s, t), is the same in plan as in the frame. The scan's spans and cells are therefore unchanged.
+  - The swept depth is 0 − z′(s, t), the corners' heights over the frame's plane. `swept_depth` takes the start into the frame as well.
+- **The patches.** A patch is read in plan as z₀ − z (`swept_memory`). On a slope each corner is written at its anchor, at height z₀(anchor) + z′.
+  - z₀ is affine, so its bilinear interpolation over the quad is z₀ itself. The patch's depth at any column is then its depth along the normal, exactly. The settle reads it unchanged.
+  - This is exact on a plane only. Curved terrain (stage 3) needs the patch to carry its frame.
+- **The wet points** (the sweep's hull, and the region ahead from stage 1) are the anchors of the frame's wet points.
+- **Made the default:** `slope_frame` is on. Off, it gives vertical columns, for comparison.
+  - It changes only worlds on a uniform slope with a real `Terrain::slope`. The perfsuite, the catalogue and the replay viewer tilt gravity over flat snow, so they are unchanged.
+  - In golden only the 12° rig moves: load 306 N as before, velocity by a few mm/s, Newton iterations 1255 → 1229. The native/WASM identity is the same rig, now 88c73c2d810970c2 at 1000 steps, identical both ways.
+
+**Check 1: the steep bench with the sweep on in both frames.** Columns along the normal, against stage 0's vertical columns. Drift is in mm, and Δz is in mm as above.
+
+| Scenario | grav | vertical (stage 0) | Δz | normal | Δz |
+|---|---|---|---|---|---|
+| hold 15°, e30, Stuben | 1.53 | 1.53 | −0.04 | 1.53 | −0.04 |
+| hold 15°, e30, hard | 1.99 | 1.99 | +0.34 | 0.37 | −0.34 |
+| hold 30°, e35, Stuben | 3.93 | 1.16 | −1.12 | 3.31 | +0.01 |
+| hold 30°, e35, hard | 4.00 | 8.40 | +0.44 | 3.91 | −0.07 |
+| hold 30°, e45, Stuben | 2.46 | 1.87 | −0.16 | 2.45 | +0.04 |
+| hold 30°, e45, hard | 2.85 | 2.61 | +0.17 | 1.48 | −0.76 |
+| hold 45°, e50, Stuben | 2.50 | 1.54 | +1.98 | 1.88 | +0.19 |
+| hold 45°, e50, hard | 20.2 | **545** | +3.30 | 57.0 | +2.81 |
+| hold 45°, e60, Stuben | 0.28 | 0.85 | −0.62 | 0.28 | +0.03 |
+| hold 45°, e60, hard | 4.62 | 2.41 | −0.47 | 1.03 | −0.15 |
+| hold 60°, e65, Stuben | 3.67 | 7.01 | +1.88 | 3.98 | +0.16 |
+| hold 60°, e65, hard (slides: the grip cap) | 686 | 2688 | +0.12 | 578 | +0.64 |
+| run 15° / 30° / 45°, flat, Stuben | μ 0.040 | 0.040 | +0.015 / +0.017 / +0.098 | 0.040 | 0.000 |
+
+**Check 2: sideslips and skids** (new in the bench). A sideslip is a hold edged below its grip. A skid is launched at 10 m/s, 45° from its held heading toward the downhill-facing base. Drift (mm) or final speed (m/s), with columns along the normal.
+
+| Scenario | grav | normal | Δz |
+|---|---|---|---|
+| sideslip 30°, e20, Stuben / hard | 428 / 594 | 438 / 594 | +0.10 / +0.10 |
+| skid 30°, e20, Stuben / hard | 11.65 / 11.57 | 11.66 / 11.73 | +0.01 / −0.09 |
+| sideslip 45°, e30, Stuben / hard | 1552 / 2577 | 1572 / 2184 | +1.16 / −3.19 |
+| skid 45°, e30, Stuben / hard | 13.22 / 13.10 | 13.36 / 13.17 | +0.01 / +0.20 |
+| sideslip 60°, e40, Stuben / hard | 3025 / 4026 | 3034 / 4044 | +0.11 / −0.14 |
+| skid 60°, e40, Stuben / hard | 15.10 / 14.72 | 15.01 / 14.86 | 0.00 / +0.46 |
+
+**Check 3: the lattice.** Each hard hold, and the one sideslip off by more than 3 %, re-run with the terrain frame at the matched cell c·cos α and grav at 0.45 and 0.55 mm. Drift (mm) and the carriage's height z (mm).
+
+| Scenario | grav 0.45 / 0.5 / 0.55 mm | normal at c·cos α |
+|---|---|---|
+| hold 15°, e30, hard | 0.84 / 1.99 / 0.39; z 165.02 / 164.71 / 164.17 | 1.60; z 164.68 |
+| hold 30°, e35, hard | 4.42 / 4.00 / 3.83; z 161.13 / 161.04 / 160.85 | 4.05; z 160.89 |
+| hold 30°, e45, hard | 1.75 / 2.85 / 1.20; z 145.50 / 146.15 / 145.25 | 2.65; z 146.02 |
+| hold 45°, e50, hard | 29.8 / 20.2 / 27.3 (54.4 at 0.40, 29.1 at 0.35); z 136.5–137.3 | 35.5 (25.7 at 0.40, 36.5 at 0.30); z 137.1–137.8 |
+| hold 45°, e60, hard | 5.93 / 4.62 / 6.08; z 114.64 / 113.84 / 113.97 | 5.63; z 114.44 |
+| hold 60°, e65, hard (slides) | 730 / 686 / 741; z 109.54 / 109.14 / 109.46 | 633; z 109.47 |
+| sideslip 45°, e30, hard | 2379 / 2577 / 2519; z 167.90 / 168.95 / 166.72 | 2303 (2245 at 0.40); z 166.61 (166.46) |
+
+**Check 4: the sledge turn** (0007's 13° gate, GS ski, `sledge_turn gs`): the real slope (`TILTED`) against tilted gravity.
+
+| | Δ (m) | time over 66.9 m |
+|---|---|---|
+| tilted gravity (the reference) | 2.34 | 8.63 s |
+| real slope, normal columns | 2.47 | 8.65 s |
+| real slope, vertical columns | 3.28 | 8.39 s |
+
+**Readings:**
+- On Stuben every hold, sideslip and skid agrees with the reference: depth within 0.2 mm, drift within its scatter, speed within 1 %. The one exception is the 45° e30 sideslip's settle depth, +1.2 mm, taken while it slides.
+- The runs settle at the reference's depth exactly.
+- On hard snow, once the lattice is matched, five of the six holds fall inside the reference's scatter between neighbouring cells. In the other two near-limit cases the terrain frame sits at the edge of that scatter:
+  - 45° e50: the drifts overlap, and the depth is about 0.5 mm shallower on average.
+  - The 45° e30 sideslip slides 3 % less than the reference's least, and sits 0.1 mm lower than its lowest.
+  - Near the grip limit the reference itself moves 8 % in slide and 2 mm in depth from cell to cell. These differences are of that size, and no mechanism other than the lattice separates the two frames.
+- The sledge's track matches the reference's to 0.01 m at every point until it tips past the fall line, where the run is chaotic. With vertical columns it departs earlier and runs 3 % fast.
+- **Cost** (one pass each, the machine otherwise idle): holds take 1.2–2.0 ms a step in the terrain frame, against the reference's 1.1–1.4. Skids take 1.8–2.6 ms, against 2.0–3.1.
+
+**What is left.** Stage 3: curved terrain, with a frame per element and patches that carry their frame. Stage 4: the fall-line cell, which the hard holds above show matters at 45° and more.
 
 ## Not changed by this
 - The terrain is a height field, so it holds any slope below vertical but no overhanging terrain (cornices, spines that curl over).

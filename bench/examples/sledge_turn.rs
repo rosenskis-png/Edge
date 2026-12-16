@@ -20,8 +20,8 @@
 //! (binding pitch stiffness, N·m/rad), CAMBER (m), T_MAX (s), TRACE (path CSV to this
 //! file), PROFILE (station loads), STEPLOG, RETRY_LOG, NTRACE (Newton
 //! iterates of every NTRACE-th step), TILTED (tilt the terrain under
-//! vertical gravity, so the columns stay vertical, instead of gravity over
-//! flat snow).
+//! vertical gravity instead of gravity over flat snow; the columns follow
+//! the slope's normal, 0024), NORMAL=0 (with TILTED: vertical columns).
 use edge_bench::sledge::{RETRY_DEPTH, Sledge, SledgeSpec, mossner_ski};
 use edge_core::math::{Vec3, det};
 use edge_core::ski::{ColumnSettings, Discretization, SkiDesign, SkiProfile};
@@ -174,7 +174,7 @@ fn main() {
         pitch_kr: env("PITCH_KR").unwrap_or(0.0),
         h,
         disc: Discretization::default(),
-        columns: ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), inertia: std::env::var("INERTIA").as_deref() != Ok("0"), ..ColumnSettings::default() },
+        columns: ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), inertia: std::env::var("INERTIA").as_deref() != Ok("0"), slope_frame: std::env::var("NORMAL").as_deref() != Ok("0"), ..ColumnSettings::default() },
     };
     let prof = SkiProfile::new(r.ski.clone());
     let mut sl = Sledge::build(&spec);

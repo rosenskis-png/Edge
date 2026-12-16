@@ -111,8 +111,9 @@ pub struct ColumnSettings {
     /// face's stride k needs |∇d|·k·c ≤ d_max/`coarse_res`.
     pub coarse_res: f64,
     /// On a uniform slope, columns along the snow's normal, computed in its
-    /// frame ([`Frame`], decision 0024 stage 1). Off until the sweep works
-    /// there too (stage 2): with it on, a slope has no step sweep.
+    /// frame with the sweep and its patches ([`Frame`], decision 0024
+    /// stages 1–2). On by default; off, a slope's columns are vertical (the
+    /// old contact, for comparison).
     pub slope_frame: bool,
 }
 
@@ -122,7 +123,7 @@ pub const COLUMN_ROUND: f64 = 1.0e-6;
 
 impl Default for ColumnSettings {
     fn default() -> Self {
-        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false, round: COLUMN_ROUND, inertia: true, coarse: 1, coarse_res: 8.0, slope_frame: false }
+        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false, round: COLUMN_ROUND, inertia: true, coarse: 1, coarse_res: 8.0, slope_frame: true }
     }
 }
 
@@ -221,11 +222,18 @@ const SWEEP_MARGIN: f64 = 2e-3;
 
 /// The swept depth b at column (x, y) under candidate `cd`'s patch: from
 /// its crease's ends at the last commit (`start`, the element's rings) and
-/// now (`verts`, the element's vertices); `zg` the undisturbed surface.
-fn swept_depth<T: Real>(start: &[Option<Vec<Vec3>>], nv: usize, verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64, zg: f64) -> T {
+/// now (`verts`, the element's vertices); `zg` the undisturbed surface. On
+/// a slope (`fr`, 0024) `verts`, (x, y) and `zg` are in the snow's frame,
+/// and the start (kept in the world) is taken there.
+#[allow(clippy::too_many_arguments)]
+fn swept_depth<T: Real>(start: &[Option<Vec<Vec3>>], nv: usize, verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64, zg: f64, fr: Option<&Frame>) -> T {
     let (s, t) = (cd.sigma, cd.tau);
-    let a0 = Vec3::<T>::cst(start[cd.ja].as_ref().expect("start")[cd.ka]);
-    let b0 = Vec3::<T>::cst(start[cd.jb].as_ref().expect("start")[cd.kb]);
+    let at = |j: usize, k: usize| {
+        let q = start[j].as_ref().expect("start")[k];
+        fr.map_or(q, |f| f.point(q))
+    };
+    let a0 = Vec3::<T>::cst(at(cd.ja, cd.ka));
+    let b0 = Vec3::<T>::cst(at(cd.jb, cd.kb));
     let (a1, b1) = (verts[cd.ja * nv + cd.ka], verts[cd.jb * nv + cd.kb]);
     let p = a0 * T::cst((1.0 - s) * (1.0 - t)) + b0 * T::cst(s * (1.0 - t)) + a1 * T::cst((1.0 - s) * t) + b1 * T::cst(s * t);
     let ps_ = (b0 - a0) * T::cst(1.0 - t) + (b1 - a1) * T::cst(t);
@@ -331,6 +339,13 @@ fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: 
 /// its anchor.
 fn wet_points_frame(vv: &[Vec3], nv: usize, f: &Frame) -> Vec<[f64; 2]> {
     let mut out = Vec::new();
+    wet_points_frame_into(vv, nv, f, &mut out);
+    out
+}
+
+/// [`wet_points_frame`] into `out` (cleared first).
+fn wet_points_frame_into(vv: &[Vec3], nv: usize, f: &Frame, out: &mut Vec<[f64; 2]>) {
+    out.clear();
     for r in 0..vv.len() / nv {
         for k in 0..nv {
             let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
@@ -347,7 +362,6 @@ fn wet_points_frame(vv: &[Vec3], nv: usize, f: &Frame) -> Vec<[f64; 2]> {
             }
         }
     }
-    out
 }
 
 /// The plane z = a + b·x + c·y of lower triangle `t3` at vertices `vv`
@@ -1211,11 +1225,16 @@ impl ColumnContact {
         sw.bounds = [0; 4];
         sw.patches.clear();
         sw.vz.clear();
-        // On a slope (0024) the sweep waits for stage 2: none.
-        if !self.settings.step_sweep || !el.rings.clone().all(|ri| self.start[ri].is_some()) || self.frame(snow).is_some() {
+        if !self.settings.step_sweep || !el.rings.clone().all(|ri| self.start[ri].is_some()) {
             sw.map = cands;
             return;
         }
+        // On a slope (0024) the sweep is found in the snow's frame: the
+        // poses and the start there, each column at its anchor (surface
+        // z = 0), the edges' plan quads through the anchor map. That map
+        // is affine, so a column's place on a quad, (s, t), is the same in
+        // plan as in the frame.
+        let fr = self.frame(snow);
         let pack = &snow.pack;
         let cols = &snow.columns;
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
@@ -1230,6 +1249,10 @@ impl ColumnContact {
         let mut outn = Buf::<Vec3>::take();
         for ri in el.rings.clone() {
             let (p, r) = self.rings[ri].pose(a, b);
+            let (p, r) = match &fr {
+                Some(f) => (f.point(p), f.rot(&r)),
+                None => (p, r),
+            };
             let rv = r.val();
             let sec = &self.sections[ri];
             for (v, n) in sec.verts.iter().zip(&sec.normals) {
@@ -1250,19 +1273,28 @@ impl ColumnContact {
         // terrain had covered it (0014).
         let (mut wet, mut shape) = (Buf::<[f64; 2]>::take(), Buf::<[f64; 2]>::take());
         let vz = (!snow.terrain.is_affine()).then_some(&mut sw.vz);
-        wet_points_into(&vv, nv, &snow.terrain, &mut wet, vz);
+        match &fr {
+            Some(f) => wet_points_frame_into(&vv, nv, f, &mut wet),
+            None => wet_points_into(&vv, nv, &snow.terrain, &mut wet, vz),
+        }
         if el.rings.clone().all(|ri| self.start[ri].is_some()) {
             let mut sv = Buf::<Vec3>::take();
-            sv.extend(el.rings.clone().flat_map(|ri| self.start[ri].as_deref().unwrap_or_default().iter().copied()));
+            sv.extend(el.rings.clone().flat_map(|ri| self.start[ri].as_deref().unwrap_or_default().iter().map(|&q| fr.as_ref().map_or(q, |f| f.point(q)))));
             let mut ws = Buf::<[f64; 2]>::take();
-            wet_points_into(&sv, nv, &snow.terrain, &mut ws, None);
+            match &fr {
+                Some(f) => wet_points_frame_into(&sv, nv, f, &mut ws),
+                None => wet_points_into(&sv, nv, &snow.terrain, &mut ws, None),
+            }
             wet.extend(ws.iter().copied());
         }
         hull_into(&mut wet, &mut shape);
         let reach = SWEEP_MARGIN;
         let patches = &mut sw.patches;
         let ri0 = el.rings.start;
-        let at0 = |r: usize, k: usize| self.start[ri0 + r].as_ref().unwrap()[k];
+        let at0 = |r: usize, k: usize| {
+            let q = self.start[ri0 + r].as_ref().unwrap()[k];
+            fr.as_ref().map_or(q, |f| f.point(q))
+        };
         // Outward normals of the two triangles of each quad (j, k), as the
         // f64 pass splits it ([A, B, C], [A, C, D] with A = (j, k),
         // B = (j, k+1), C = (j+1, k+1), D = (j+1, k)), at the guess and at
@@ -1339,14 +1371,23 @@ impl ColumnContact {
                 }
             }
             let corners = [a0, b0, a1, b1];
-            if corners.iter().all(|q| z0(q.x, q.y) - q.z + slack * 1e-2 <= pack.elastic_limit()) {
+            let depth = |q: &Vec3| if fr.is_some() { -q.z } else { z0(q.x, q.y) - q.z };
+            if corners.iter().all(|q| depth(q) + slack * 1e-2 <= pack.elastic_limit()) {
                 continue;
             }
-            let pl = |q: Vec3| [q.x, q.y];
+            let pl = |q: Vec3| fr.as_ref().map_or([q.x, q.y], |f| f.plan(q));
             let pts = [pl(a0), pl(b0), pl(a1), pl(b1)];
             let within = shape.len() >= 3 && pts.iter().all(|&q| (0..shape.len()).all(|m| inside_edge(shape[m], shape[(m + 1) % shape.len()], q) + reach >= 0.0));
             if !within {
-                patches.push(corners.map(|q| [q.x, q.y, q.z]));
+                // A patch is read in plan as z₀ − z (`swept_memory`). On a
+                // slope each corner goes at its anchor, at the surface
+                // there plus its height z' over it: z₀ is affine, so the
+                // patch's depth at any column is its depth along the
+                // normal, exactly.
+                patches.push(match &fr {
+                    Some(_) => std::array::from_fn(|m| [pts[m][0], pts[m][1], z0(pts[m][0], pts[m][1]) + corners[m].z]),
+                    None => corners.map(|q| [q.x, q.y, q.z]),
+                });
             }
             let clipped;
             let under: &[[f64; 2]] = if within {
@@ -1377,7 +1418,7 @@ impl ColumnContact {
             let (s, t) = sc.inv.invert(x, y)?;
             let [za0, zb0, za1, zb1] = sc.z;
             let z = (1.0 - s) * (1.0 - t) * za0 + s * (1.0 - t) * zb0 + (1.0 - s) * t * za1 + s * t * zb1;
-            let bd = z0(x, y) - z;
+            let bd = if fr.is_some() { 0.0 } else { z0(x, y) } - z;
             // A memory is never negative: no read where nothing is left.
             let xe = if law.is_series() {
                 if bd <= 0.0 {
@@ -1910,7 +1951,7 @@ impl ColumnContact {
                                         // reloading from it leaves no pressure: zero
                                         // over T as well (the clamp), so no dual
                                         // evaluation. Kept as a raise for the memory.
-                                        let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, x, y, zg);
+                                        let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, x, y, zg, fr.as_ref());
                                         if series {
                                             if (bt > dv).then(|| law.kel_sweeps(bt, m, kr)).flatten().is_some_and(|f| f >= m + law.eps && dv <= f + kr - law.eps) {
                                                 out.kraises.push(KCol { ii, jj, dv: bt, m, xe: kr, c: law.cross(m), load: false });
@@ -2271,7 +2312,7 @@ impl ColumnContact {
             for w in &fr.special[ft.special.0..ft.special.1] {
                 let dv = w.zg - (al + be * (w.x - o_x) + ga * (w.y - o_y));
                 if let (Some(cd), false, false, true) = (&w.cand, w.near, all_dual, half == 0.0) {
-                    let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, w.x, w.y, w.zg);
+                    let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, w.x, w.y, w.zg, frm.as_ref());
                     if series {
                         if (bt > dv).then(|| law.kel_sweeps(bt, w.m, w.kr)).flatten().is_some_and(|f| f >= w.m + law.eps && dv <= f + w.kr - law.eps) {
                             out.kraises.push(KCol { ii: w.ii, jj: w.jj, dv: bt, m: w.m, xe: w.kr, c: law.cross(w.m), load: false });
@@ -2384,7 +2425,7 @@ impl ColumnContact {
             r
         };
         // The swept depth b at column (x, y) of a candidate, over T.
-        let patch = |verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64| -> T { swept_depth(&self.start[first_ring..], nv, verts, cd, x, y, z0(x, y)) };
+        let patch = |verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64, zg: f64| -> T { swept_depth(&self.start[first_ring..], nv, verts, cd, x, y, zg, fr.as_ref()) };
 
         // The f64 pass: shared by every evaluation at this pose.
         let key = {
@@ -2692,13 +2733,13 @@ impl ColumnContact {
                 let bt = w.cand.as_ref().map(|cd| {
                     let js = cd.ja;
                     if !cd.is_line() {
-                        return patch(&verts, cd, x, y);
+                        return patch(&verts, cd, x, y, zg);
                     }
                     if creases_t[js].is_none() {
                         crease_verts!(js);
                         creases_t[js] = Some(creases[js].iter().map(|&(kk, _)| crease_geom(&verts, nv, js, kk)).collect());
                     }
-                    patch(&verts, cd, x, y) - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka)
+                    patch(&verts, cd, x, y, zg) - lift_at(&verts, creases_t[js].as_ref().unwrap(), js, cd.ka)
                 });
                 let mut crush_w = T::zero();
                 let (pd, cw) = if series {

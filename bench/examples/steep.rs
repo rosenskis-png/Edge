@@ -1,5 +1,5 @@
 //! Steep terrain: one ski on a real slope against the same ski on flat snow
-//! under tilted gravity (decision 0024, stage 0).
+//! under tilted gravity (decision 0024).
 //!
 //! Gravity's own stress in the snow (ρgh ≈ 300 Pa at 0.1 m) is three or more
 //! orders below a ski's, so a ski on a uniform slope must behave as on flat
@@ -8,16 +8,19 @@
 //! terrain: the whole rig is rotated so that gravity is vertical and the snow
 //! is the plane `Terrain::slope`, and every reading is taken back in the
 //! snow's frame. Any difference is the contact's dependence on which way is
-//! down: today's columns are vertical.
+//! down: vertical columns until 0024, now columns along the snow's normal.
+//! What remains is the lattice: the plan grid spaces the columns c/cos α
+//! apart along the fall line.
 //!
 //! Usage: steep [filter…]. Each scenario runs in both frames ("grav", the
 //! reference, and "terrain") and prints the drift (a hold), the glide μ (a
 //! run), the settle depth along the snow normal (relative to the
 //! reference's) and the cost.
 //! Env: EDGE_THREADS, T (s after a 0.3 s settle), CELL (mm), FRAME (grav or
-//! terrain: only that one), SWEEP=0 (no step sweep: the terrain frame has
-//! none until 0024 stage 2), TCELL (mm: the terrain frame's cell alone),
-//! NORMAL=1 (columns along the snow's normal on the slope, 0024 stage 1).
+//! terrain: only that one), SWEEP=0 (no step sweep), TCELL (mm: the
+//! terrain frame's cell alone; c·cos α matches the reference's spacing
+//! across a held edge),
+//! NORMAL=0 (vertical columns on the slope, as before 0024).
 
 use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
@@ -32,6 +35,9 @@ enum Kind {
     Hold,
     /// Straight down the fall line, flat, launched at 10 m/s.
     Run,
+    /// Heading down the fall line, launched at 10 m/s at this slip angle
+    /// (deg) toward the downhill-facing base: a skid, the heading held.
+    Skid(f64),
 }
 
 struct Sc {
@@ -58,11 +64,19 @@ fn scenarios() -> Vec<Sc> {
     for slope in [15.0, 30.0, 45.0] {
         v.push(Sc { name: format!("run slope{slope} e0 stuben"), snow: "stuben", slope, edge: 0.0, kind: Kind::Run });
     }
+    // Sideslips (edged below the hold) and skids: the sweep at work.
+    for (slope, e) in [(30.0, 20.0), (45.0, 30.0), (60.0, 40.0)] {
+        for snow in ["stuben", "hard"] {
+            v.push(Sc { name: format!("slip slope{slope} e{e} {snow}"), snow, slope, edge: e, kind: Kind::Hold });
+            v.push(Sc { name: format!("skid slope{slope} s45 e{e} {snow}"), snow, slope, edge: e, kind: Kind::Skid(45.0) });
+        }
+    }
     v
 }
 
 struct Out {
-    /// Snow-frame drift (mm) over the run, or the glide μ.
+    /// Snow-frame drift (mm) over the run, the glide μ, or a skid's speed
+    /// at the end (m/s).
     val: f64,
     /// The carriage's height along the snow normal after the settle (mm).
     z_settle: f64,
@@ -85,7 +99,7 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
     let ski = mossner_ski("gs");
     let e = sc.edge.to_radians();
     let h = 2e-3_f64.min(pack.step_limit(ski.edge.radius, e));
-    let spec = CornerSpec { ski, pack, load: 43.0, edge_angle: -e, pitch_kr: 0.0, h, disc: Discretization::default(), columns: ColumnSettings { coarse: env("COARSE").map_or(1, |k| k as u8), coarse_res: env("COARSE_N").unwrap_or(8.0), step_sweep: env("SWEEP").is_none_or(|v| v != 0.0), slope_frame: env("NORMAL").is_some_and(|v| v != 0.0), ..ColumnSettings::default() } };
+    let spec = CornerSpec { ski, pack, load: 43.0, edge_angle: -e, pitch_kr: 0.0, h, disc: Discretization::default(), columns: ColumnSettings { coarse: env("COARSE").map_or(1, |k| k as u8), coarse_res: env("COARSE_N").unwrap_or(8.0), step_sweep: env("SWEEP").is_none_or(|v| v != 0.0), slope_frame: env("NORMAL").is_none_or(|v| v != 0.0), ..ColumnSettings::default() } };
     let mut c = Corner::build(&spec);
     let cell = env("CELL").map_or(c.world.snow.pack.column_cell(), |x| x * 1e-3);
     let cell = if tilt_terrain { env("TCELL").map_or(cell, |x| x * 1e-3) } else { cell };
@@ -93,6 +107,10 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
     // Downhill: −y in the reference frame for a hold (the carriage heads
     // +x, its left edge uphill), +x for a run.
     let fall = if sc.kind == Kind::Hold { -90f64.to_radians() } else { 0.0 };
+    let skid = match sc.kind {
+        Kind::Skid(s) => Some(s.to_radians()),
+        _ => None,
+    };
     let (sa, ca) = (det::sin(sc.slope.to_radians()), det::cos(sc.slope.to_radians()));
     let g_ref = Vec3::new(9.81 * sa * det::cos(fall), 9.81 * sa * det::sin(fall), -9.81 * ca);
     // Reference → world: R0·Rz(−fall).
@@ -132,9 +150,11 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
         }
     }
     out.z_settle = back(c.world.bodies[c.carriage].x).z * 1e3;
-    if sc.kind == Kind::Run {
-        // Launch along the fall line in the reference frame.
-        let v0 = r.mul_vec(Vec3::new(10.0, 0.0, 0.0));
+    if sc.kind != Kind::Hold {
+        // Launch along the fall line in the reference frame, or at the
+        // slip angle from it toward −y (the uphill edge, +y, trailing).
+        let s = skid.unwrap_or(0.0);
+        let v0 = r.mul_vec(Vec3::new(10.0 * det::cos(s), -10.0 * det::sin(s), 0.0));
         for b in c.world.bodies.iter_mut() {
             b.v = v0;
             b.w = Vec3::ZERO;
@@ -160,6 +180,7 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
     let x1 = back(c.world.bodies[c.carriage].x);
     out.val = match sc.kind {
         Kind::Hold => ((x1.x - x0.x) * (x1.x - x0.x) + (x1.y - x0.y) * (x1.y - x0.y)).sqrt() * 1e3,
+        Kind::Skid(_) => back(c.world.bodies[c.carriage].v).norm(),
         Kind::Run => {
             // a = g(sin α − μ cos α), fitted over the second half.
             let pts: Vec<&(f64, f64)> = speeds.iter().filter(|p| p.0 >= 0.5 * t_end).collect();
@@ -179,7 +200,11 @@ fn main() {
     let only = std::env::var("FRAME").ok();
     println!("{:<30} {:>8} {:>10} {:>10} {:>9}  {:>8} {:>10} {:>10} {:>9}", "scenario", "grav", "z mm", "ms/step", "", "terrain", "Δz mm", "ms/step", "");
     for sc in scenarios().into_iter().filter(|s| filters.is_empty() || filters.iter().any(|f| s.name.contains(f.as_str()))) {
-        let what = if sc.kind == Kind::Hold { "drift mm" } else { "μ" };
+        let what = match sc.kind {
+            Kind::Hold => "drift mm",
+            Kind::Run => "μ",
+            Kind::Skid(_) => "v m/s",
+        };
         let g = (only.as_deref() != Some("terrain")).then(|| run(&sc, false));
         let t = (only.as_deref() != Some("grav")).then(|| run(&sc, true));
         let show = |o: &Option<Out>, z0: f64| match o {
