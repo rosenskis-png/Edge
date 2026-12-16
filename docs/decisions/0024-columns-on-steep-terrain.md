@@ -212,6 +212,7 @@ The lattice is matched at the plan cell c·cos α: the terrain frame's columns a
 - **The wet points.** Crossings are found in the frame and interpolated in plan. The slack for the surface's curvature between two vertices is κl²/6.
 - **Also built.** `Terrain::height_gradient` (one B-spline lookup, or one sincos per wave, bit-identical to the separate calls) and `det::sincos`.
 - **Not in the frame:** the coarse blocks, as before.
+  - **Standing (2026-12-16):** they are now in the frame (below, "The coarse blocks in the frame").
 
 **Check 1: per-element frames on a plane equal stage 2.** On the steep bench, terrain frame, `COL_ELEM_FRAME=1` exercises every curved path (Newton depths, anchor heights, the frame-plane inversion) on a plane where the answer is known. All 27 rows are identical to the slope frame's closed forms, to the printed digit, except one: the 45° Stuben skid ends at 13.360 m/s against 13.355. This covers 12 holds, 3 runs, 6 sideslips and 6 skids at 15–60°, on Stuben and hard snow, drift and depth included. The one difference is the 1 nm Newton stop against the closed form, grown through a skid. The cost is about the same.
 
@@ -271,6 +272,51 @@ The largest change in the snow force in one step, on hard snow, is 63 N with nor
 - On the suite's curved terrain the catalogue's crest, dip and absorption checks pass with the same readings. Two rows move, and both move within their own chaos, measured.
 - The game's height-field terrain gets normal columns once it merges `main`. That costs about 10–15 % in the contact.
 - **Not measured: an exact reference on curved terrain.** There is none: tilted gravity is exact only on a plane. Check 1 tests the code paths, and checks 2–4 test the behaviour.
+
+## The coarse blocks in the frame (2026-12-16)
+**What was built.** The coarse blocks (0010, `ColumnSettings::coarse`) run in the frame, on uniform slopes and curved terrain.
+- A block's sampled column and, at the commit, each of its columns take their frame positions, as fine columns do (`Frame::column`).
+- The stride test, |∇d|·k·c ≤ d_max/N, is unchanged. It reads the depth's gradient over the plan grid. On a plane the depth along n is linear in plan, and on curved terrain it departs from linear by the same κL² bound the fine rows use.
+- Off by default, as before, and golden is identical.
+
+**Check: uniform slopes.** The steep bench's fall-line runs (a flat base, where blocks apply), with k = 5, ms a step on one thread:
+
+| run | reference, no blocks → blocks | terrain frame, no blocks → blocks | μ | depth against the reference with blocks |
+|---|---|---|---|---|
+| 15° | 25.9 → 14.8 | 24.5 → 16.0 | 0.040 in all four | −0.001 mm |
+| 30° | 24.2 → 14.0 | 21.0 → 12.1 | 0.040 | −0.003 mm |
+| 45° | 29.1 → 14.5 | 19.0 → 11.1 | 0.040 | +0.003 mm |
+
+**Check: curved terrain.** The perfsuite's roller, dip and wave scenarios, normal columns, with no blocks and with k = 5. Each pass ran alone, threads auto, ms a step:
+
+| scenario | no blocks | blocks | readings |
+|---|---|---|---|
+| carriage, roller 0.15 m, 6 / 11 m/s | 10.6 / 11.4 | 7.8 / 7.6 | the same; air 0.61 → 0.59 s |
+| carriage, dip | 10.1 | 7.4 | peak 1.58 W, the same |
+| carriage, roller 0.4 m | 8.4 | 5.8 | air 1.67 → 1.70 s (its chaos, check 3 above) |
+| skier, roller 0.15 m, 6 / 11 m/s | 20.3 / 19.7 | 13.9 / 14.2 | the same |
+| skier, dip | 19.3 | 13.6 | the same |
+| skier, roller 0.4 m, absorbing / stiff | 19.2 / 12.1 | 14.2 / 7.6 | the same |
+| carves on waves | 2.6–4.7 | 2.4–5.3 | the 30 m/s carve's slip 3.48° → 2.62°; the 15 mm one spins out in both |
+| whole set | mean RT 5.31, worst frame 55.0 | mean RT 3.94, worst frame 27.8 | catalogue 7 pass, 0 fail in both |
+
+- Vertical columns with blocks run at mean RT 3.70. With blocks, normal columns on curved terrain cost less than vertical columns did without them (5.07).
+- The 30 m/s wave carve's slip moves the same way with vertical columns (3.06° → 3.37°). It is a carve at 1 ms steps with retries, and it moves by a few tenths of a degree with any change of discretization.
+
+**The whole suite with blocks** (`SET=all T=3`, k = 5, against the replay run of e536acf without blocks). This is the comparison 0010 left open, the skier set and the other snows included:
+- **Unchanged:** 60 of 90 lines read the same.
+- **The last digit:** the driven carves and skids, the holds and the hockey stops on ice and on a slope. Examples: R_path 22.6 → 22.5 m; the 30° sideslip's drift 3631 → 3659 mm (0.8 %).
+- **Within their own chaos:**
+  - the free skids and the traverse that spins: heading 101° → 96°, 110° → 112°;
+  - the unheld hockey stop on Stuben: 2.8 → 3.2 m/s at the end;
+  - the carves that spin out on the waves and over the 0.4 m roller;
+  - the rigid carriage's air.
+- **The catalogue:** 34 pass and 4 fail, against 33 and 5. The one that flips is 3.11, the skier's carve with air drag, at its band's edge: R_path 21.3 → 21.8 m against a lower end of 21.7 m. A detector, not a result.
+- **Cost:** mean RT 2.70 → 2.18. The stands on soft, groomed, Stuben and hard snow halve. One frame is worse: the carve over the 0.4 m roller crash-lands spun out in both (slip 41° and 73°), with 33 and 45 retries, and its worst frame goes from RT 29.6 to 84.3. Without it, the worst frame falls from 58.9 to 27.1.
+- **Against turning it on:**
+  - The soft new-snow stand (fsoft) reads the same, but needs 4.35 Newton iterations and 2.27 line searches a step, against 2.52 and 0.30.
+  - **A gap not tested:** a block reads one column's memory for all k² columns, and its stride test looks only at the face's depth, not at how the memory varies across the block. A flat base crossing an old track's edge (moguls, a second pass, the game's tracked-out snow) samples that edge instead of resolving it. No scenario in the suite has a flat ski crossing an old track.
+  - So `coarse` stays off by default. Turning it on needs a memory-spread test in the stride decision, a scenario that crosses an old track, and the soft-snow iterations understood.
 
 ## Not changed by this
 - The terrain is a height field, so it holds any slope below vertical but no overhanging terrain (cornices, spines that curl over).

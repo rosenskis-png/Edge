@@ -135,6 +135,19 @@ impl Frame {
     pub fn anchor3(&self, x: f64, y: f64, z0: f64) -> Vec3 {
         self.r.mul_vec(Vec3::new(x, y, z0) - self.o)
     }
+    /// Column (x, y)'s position in the frame: its anchor on the surface,
+    /// at z' = 0 on a uniform slope ([`Frame::anchor`]), else at its height
+    /// over the frame's plane ([`Frame::anchor3`]).
+    #[inline]
+    pub fn column(&self, x: f64, y: f64, terrain: &Terrain) -> (f64, f64, f64) {
+        if self.affine {
+            let (ax, ay) = self.anchor(x, y);
+            (ax, ay, 0.0)
+        } else {
+            let q = self.anchor3(x, y, terrain.height(x, y));
+            (q.x, q.y, q.z)
+        }
+    }
     /// The plan point of the anchor whose axis passes through frame point
     /// q, and q's depth below it along the axis (+ below the surface). On a
     /// uniform slope P(q) and −q_z; on curved terrain, Newton along n from

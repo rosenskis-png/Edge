@@ -336,6 +336,16 @@ fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: 
     }
 }
 
+/// A column's position where the contact computes: its plan centre at the
+/// surface, or in a frame its anchor ([`Frame::column`]).
+#[inline]
+fn col_pos(fr: Option<&Frame>, x: f64, y: f64, terrain: &crate::snow::Terrain) -> (f64, f64, f64) {
+    match fr {
+        None => (x, y, terrain.height(x, y)),
+        Some(f) => f.column(x, y, terrain),
+    }
+}
+
 /// [`wet_points`] in the snow's frame (decision 0024): `vv` in the frame;
 /// each point given as the plan point of its anchor. On a uniform slope
 /// the surface is z' = 0; on curved terrain each vertex's depth along the
@@ -1776,7 +1786,7 @@ impl ColumnContact {
         // At most 7: a block's mask holds its k² columns in a u64.
         let kmax = (self.settings.coarse | 1).min(7);
         let dmax_el = dz.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x));
-        let coarse_ok = decide && kmax > 1 && half == 0.0 && !all_dual && dmax_el > 0.0 && fr.is_none();
+        let coarse_ok = decide && kmax > 1 && half == 0.0 && !all_dual && dmax_el > 0.0;
         let tol = dmax_el / self.settings.coarse_res;
         // Crushing friction: travel since the last commit.
         let travel = |r: usize| -> Option<Vec3> { self.ring_last[first_ring + r].map(|q0| pv[r] - fr.as_ref().map_or(q0, |f| f.point(q0))) };
@@ -2024,17 +2034,7 @@ impl ColumnContact {
                                     nvisits += 1;
                                     // On a slope, from here on the column is at
                                     // its anchor in the frame, at the surface.
-                                    let (x, y, zg) = match &fr {
-                                        None => (x, y, z0(x, y)),
-                                        Some(f) if f.affine => {
-                                            let (ax, ay) = f.anchor(x, y);
-                                            (ax, ay, 0.0)
-                                        }
-                                        Some(f) => {
-                                            let q = f.anchor3(x, y, z0(x, y));
-                                            (q.x, q.y, q.z)
-                                        }
-                                    };
+                                    let (x, y, zg) = col_pos(fr.as_ref(), x, y, &snow.terrain);
                                     let (xr, yr) = (x - o_x, y - o_y);
                                     let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ii, jj);
                                     // Contact onset: the memory, or under the series
@@ -2241,9 +2241,8 @@ impl ColumnContact {
                                     let b = mask.trailing_zeros() as i64;
                                     (ri, rj) = (oi + b % kk, oj + b / kk);
                                 }
-                                let (x, y) = ((ri as f64 + 0.5) * c, (rj as f64 + 0.5) * c);
+                                let (x, y, zg) = col_pos(fr.as_ref(), (ri as f64 + 0.5) * c, (rj as f64 + 0.5) * c, &snow.terrain);
                                 let (xr, yr) = (x - o_x, y - o_y);
-                                let zg = z0(x, y);
                                 let mut dv = zg - (al + be * xr + ga * yr);
                                 // The memory is never negative, and no column
                                 // of the block lies deeper than `spread`.
@@ -2728,8 +2727,8 @@ impl ColumnContact {
                 let c = snow.columns.cell();
                 for &BRaise { ii, jj, b, x, y, zf, be, ga } in pbraises.iter() {
                     b.each(ii, jj, |i, j| {
-                        let (xi, yi) = ((i as f64 + 0.5) * c, (j as f64 + 0.5) * c);
-                        let dv = z0(xi, yi) - (zf + be * (xi - x) + ga * (yi - y));
+                        let (xi, yi, zg) = col_pos(fr.as_ref(), (i as f64 + 0.5) * c, (j as f64 + 0.5) * c, &snow.terrain);
+                        let dv = zg - (zf + be * (xi - x) + ga * (yi - y));
                         let (m, kr) = self.column_state(&mut reader, &law, &self.decay, i, j);
                         let a0 = if series { m + kr } else { m };
                         if dv <= a0 - law.eps {
