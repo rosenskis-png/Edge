@@ -428,6 +428,7 @@ The largest change in the snow force in one step, on hard snow, is 63 N with nor
   - `steep` lays the terrain frame out at c·cos α by default; `TCELL` sets the plan cell itself.
   - `perfsuite` takes `plan_cell` at the terrain's steepest by default. Its curved terrain is gentle: the roller400 and the dip reach about 13°, the roller150 6° and the waves 1–2°, so their cells refine by 0.5–2.5 %. `CELL` still sets the plan cell.
 - **The steep bench gained 70° cases** (holds at e75, a sideslip and a skid at e50) and a 60° fall-line run.
+- **What moved:** the replays of perfsuite's curved terrain, from the finer cell. The catalogue reads the same (33 pass, 5 fail), and so do the smooth rows (crest, dip, absorption, the roller150 carve). The chaotic ones moved within their scatter: the rigid carriage over the 0.4 m roller, and the carves on waves at their grip limit. Golden, the identity digest and the reference tier do not use these defaults.
 
 **Check: the whole steep bench at the matched cell** (`steep`, threads auto; reference against terrain frame; drift in mm, μ, or a skid's final speed in m/s):
 
