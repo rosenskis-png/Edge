@@ -48,7 +48,8 @@
 //! wrench, length and twist from its target, after every step, to stderr. A
 //! fall (the body's up axis past `corner::FALL_TILT` from the snow normal)
 //! ends a run: the drive lets go and the line reads "fell at".
-//! ROCK=height,length,width[,at,dy,yaw,round] and TREE=radius[,at,dy] add
+//! ROCK=height,length,width[,at,dy,yaw,round], JAG=height,len[,at,width,size,tilt,seed] (a strip of
+//! jagged rock: tilted blocks) and TREE=radius[,at,dy] add
 //! rigid obstacles (0027; `obstacles`), and the line then reads the
 //! contact; OBSTTRACE=1 prints it every 5 steps to stderr.
 //!
@@ -353,6 +354,35 @@ fn obstacles(c: &mut Corner) -> Option<SystemId> {
         assert!(half.x > 0.0 && half.y > 0.0, "ROCK: length and width must exceed twice the rounding");
         let rot = Mat3::exp_rot(Vec3::new(0.0, 0.0, yaw));
         c.world.snow.obstacles.push(Obstacle::rock(Shape::RoundedBox { c: Vec3::new(x, y, top - 0.5), rot, half, r }));
+    }
+    // JAG=height,len[,at,width,size,tilt,seed] (mm; m; m ahead, 3; m
+    // across, 1.2; mm, 60; degrees, 35; 1): a strip of jagged rock, blocks
+    // of random size (0.5–1.5 × size across, 8 cm half-depth), yaw and tilt
+    // (up to `tilt`), rounded 10 mm (twice the ski's sampling), the highest point of each scattered from
+    // 0.4 to 1 × height above the snow, packed 1.2 to the strip's area.
+    if let Some(v) = envs("JAG") {
+        let (h, len) = (v[0] * 1e-3, v[1]);
+        let (at, wid) = (v.get(2).copied().unwrap_or(3.0), v.get(3).copied().unwrap_or(1.2));
+        let (size, tilt, seed) = (v.get(4).copied().unwrap_or(60.0) * 1e-3, v.get(5).copied().unwrap_or(35.0).to_radians(), v.get(6).copied().unwrap_or(1.0) as u64);
+        let mut st = 0x9e37_79b9_7f4a_7c15u64 ^ seed.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mut u = move || {
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            (st >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let r = 10e-3;
+        let n = (1.2 * len * wid / (size * size)).ceil() as usize;
+        for _ in 0..n {
+            let (x, y) = (p.x + at + u() * len, p.y + (u() - 0.5) * wid);
+            let half = Vec3::new(0.5 * size * (0.5 + u()) - r, 0.5 * size * (0.5 + u()) - r, 0.08 - r);
+            let (az, ph, yaw) = (u() * std::f64::consts::TAU, u() * tilt, u() * std::f64::consts::TAU);
+            let rot = Mat3::exp_rot(Vec3::new(ph * edge_core::math::det::cos(az), ph * edge_core::math::det::sin(az), 0.0)).mul(&Mat3::exp_rot(Vec3::new(0.0, 0.0, yaw)));
+            // The highest point of the rotated box, above its centre.
+            let up = (0..3).map(|i| rot.m[2][i].abs() * [half.x, half.y, half.z][i]).sum::<f64>() + r;
+            let top = c.world.snow.surface(x, y) + h * (0.4 + 0.6 * u());
+            c.world.snow.obstacles.push(Obstacle::rock(Shape::RoundedBox { c: Vec3::new(x, y, top - up), rot, half, r }));
+        }
     }
     if let Some(v) = envs("TREE") {
         let (x, y) = (p.x + v.get(1).copied().unwrap_or(4.0), p.y + v.get(2).copied().unwrap_or(0.0) * 1e-3);

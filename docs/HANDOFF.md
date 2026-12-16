@@ -177,7 +177,9 @@ The pushed game branch leaves `core/`, `bench/` and `wasm/` byte-identical to `a
 - Buried rocks are felt only where the ski sinks through the cover: never on Stuben under 1 cm, but in 10 cm of new snow under 3–6 cm.
 - Trees at 6–15 m/s put 26–96 kN on the rigid body (about 5–19 kN per collider sphere).
 
-Open there: binding release, wet rock, a body in parts, and a fall test that counts spins (the absorb skier can spin upright).
+- Jagged rock (strips of tilted blocks, `JAG`) brakes a little more than a smooth slab: effective μ 0.33–0.42 against 0.28–0.32. It does not stop a skier over 3 m (friction alone could not), but it spins every run 230–1071°, which in reality would be a fall.
+
+Open there: binding release, wet rock, base gouging and edge bite on sharp rock, a body in parts, and a fall test that counts spins (the absorb skier can spin upright).
 
 **Validation sprint 1 (2026-12-16, [0026](decisions/0026-validation-sprint.md)).** The sledge gate's early radius is the skis' camber (unsourced). Reid 2020 is checked against its text. Federolf 2004's field unloading (1.5·10¹⁰ Pa/m) independently supports Theile's reload stiffness. Next in the sprint: a sourced camber for the presets (the Mössner skis' camber will not come: Mössner 2014 gives none, the user, 2026-12-16), then data that tests the snow law rather than the ski (pressure profiles, Scott 2007; ordinary snow).
 

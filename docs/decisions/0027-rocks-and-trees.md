@@ -109,6 +109,27 @@ At 2 ms the tip strike's peak is about half its converged value (convergence, be
 
 The tip strike lasts about a millisecond, so its peak is not resolved at 2 ms (5.4 → 10.3 kN). What follows from it is converged: impulse, speed, contact time and outcome. The tree's fall time after the rebound moves (1.42 → 1.26 s), since what follows a rebound is sensitive; the impact itself is converged.
 
+## Jagged rock against a smooth slab (2026-12-16)
+**The user's question:** the skier kept its speed across a bare rock band (0028), which fits a perfectly smooth rock; does a jagged one stop the skis as they scrape along it?
+
+**The bench** (`JAG=height,len[,at,width,size,tilt,seed]` in `perfsuite`): a strip 3 m long and 1.2 m wide, packed with blocks 3–9 cm across, each with a random yaw and tilted up to 35°. They are rounded 10 mm, twice the ski's sampling, and their highest points are scattered from 0.4 to 1 × the height above the snow. The slab (`ROCK`) has the same height, 3 m long. The skier is on legs, running straight on 15° Stuben. The effective μ is the retarding force over the contact (gravity along the slope plus the measured deceleration, less the air drag of a straight stance, C_dA 0.66 m²), over the mean normal force from the impulse. Mass 86.7 kg.
+
+| Rock, entry speed | Speed across | Time on it | Effective μ | Heading turned |
+|---|---|---|---|---|
+| Slab 30 mm, 10 m/s | 10.10 → 10.01 m/s | 0.46 s | ≈ 0.28 (the law's 0.31 for the base) | 0° |
+| Jagged 30 mm, 10 m/s, three seeds | 10.37 → 9.85 / 9.94 / 9.93 m/s | 0.37–0.38 s | ≈ 0.33–0.36 | 230–447° |
+| Jagged 30 mm, tilts to 60° | 10.36 → 9.56 m/s | 0.39 s | ≈ 0.42 | 1071° |
+| Jagged 30 mm, blocks 1.5–4.5 cm | 10.36 → 9.92 m/s | 0.37 s | ≈ 0.34 | 372° |
+| Slab / jagged 60 mm, 10 m/s | 10.09 → 9.94 / 10.36 → 9.76 m/s | 0.46 / 0.39 s | ≈ 0.30 / 0.37 | 0° / 513° |
+| Slab / jagged 30 mm, 5 m/s | 5.20 → 5.08 / 5.75 → 5.27 m/s | 0.97 / 0.89 s | ≈ 0.32 / 0.36 | 0° / 823° |
+
+**Reading:**
+- **The constant speed was not the rock's smoothness.** μ = 0.31 is already a rough-rock value (P-Tex on smooth steel is 0.10), and on 15° it nearly balances gravity (tan 15° = 0.27, plus drag). On flatter ground the same rock slows the skier, and on steeper ground it does not stop it.
+- **Jaggedness adds 0.04–0.13 to the effective μ** (0.28–0.32 on the slab, 0.33–0.42 jagged). That comes from the faces the skis strike and the damping of each strike. The skis ride the highest points, and the upturned shovel lifts them over faces, so they do not drop into the gaps.
+- **No run stops,** and friction alone would not stop one over 3 m. From 10 m/s at μ 0.45, stopping needs about 29 m of rock on 15°, or 11 m on the flat.
+- **What a jagged rock does do is catch the skis unevenly.** Every jagged run spun the skier, 230–1071°, where the slab spun none. In reality that catch is what ends the run, as a fall. The absorb-mode skier has no balance and slides on upright (item 1 below). That is the gap, not the friction.
+- **Not modelled, and would add braking on sharp rock:** the base gouged (ploughing; Bowden–Tabor's (2/π)·tan α would add about 0.1–0.4 for asperity flanks of 10–30°, part of which the 0.31 already holds) and the edges biting (item 5). No ski-on-rock measurement was found, so neither is added.
+
 ## Cost
 - **Without obstacles:** nothing. Per term the candidate list is empty and the term returns at once.
 - **With one in reach:** up to 13 points per station × ~340 stations per ski, only where a station is within reach. The runs above cost what the same runs cost without the rock, within the threaded timing's scatter (12–14 ms per 2 ms step against 12.2).
