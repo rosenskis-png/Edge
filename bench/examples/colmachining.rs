@@ -7,7 +7,7 @@
 //! Usage: colmachining [load_N_per_m] [deg]
 //! Env: CELLS (comma-separated mm; 0.5,0.25,0.125), STEPS (240), SWEEP=0,
 //! MU_CRUSH (0), STATE (1 average, 2 hard Federolf; both), HV (N/mm³: a
-//! Mössner snow, once), TRACE.
+//! Mössner snow, once), COARSE (the blocks' largest stride; 5, 1: off), COARSE_N, TRACE.
 
 use edge_core::body::BodyState;
 use edge_core::math::{Mat3, Vec3, det};
@@ -59,7 +59,7 @@ fn run(pack: &Snowpack, cell: f64, theta: f64, n_total: f64) -> (f64, f64, usize
     let rot = Mat3::exp_rot(Vec3::new(theta, 0.0, 0.0));
     let place = Placement { origin: Vec3::ZERO, rot };
     let m = SkiModel::build(&mut w, SkiProfile::new(uniform_test_beam(LENGTH, WIDTH, 0.014)), Discretization::default(), place, None);
-    let settings = ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), crease_filter: std::env::var("FILTER").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), ..ColumnSettings::default() };
+    let settings = ColumnSettings { step_sweep: std::env::var("SWEEP").as_deref() != Ok("0"), crease_filter: std::env::var("FILTER").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), coarse: std::env::var("COARSE").ok().and_then(|s| s.parse().ok()).unwrap_or(ColumnSettings::default().coarse), coarse_res: std::env::var("COARSE_N").ok().and_then(|s| s.parse().ok()).unwrap_or(ColumnSettings::default().coarse_res), ..ColumnSettings::default() };
     let mut c = ColumnContact::new(&m, settings);
     let base = w.states();
     let lowest = (0..c.stations().len())

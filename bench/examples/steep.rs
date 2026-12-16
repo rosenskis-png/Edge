@@ -135,7 +135,7 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
     let ski = mossner_ski("gs");
     let e = sc.edge.to_radians();
     let h = 2e-3_f64.min(pack.step_limit(ski.edge.radius, e));
-    let spec = CornerSpec { ski, pack, load: 43.0, edge_angle: -e, pitch_kr: 0.0, h, disc: Discretization::default(), columns: ColumnSettings { coarse: env("COARSE").map_or(1, |k| k as u8), coarse_res: env("COARSE_N").unwrap_or(8.0), step_sweep: env("SWEEP").is_none_or(|v| v != 0.0), slope_frame: env("NORMAL").is_none_or(|v| v != 0.0), ..ColumnSettings::default() } };
+    let spec = CornerSpec { ski, pack, load: 43.0, edge_angle: -e, pitch_kr: 0.0, h, disc: Discretization::default(), columns: ColumnSettings { coarse: env("COARSE").map_or(ColumnSettings::default().coarse, |k| k as u8), coarse_res: env("COARSE_N").unwrap_or(ColumnSettings::default().coarse_res), step_sweep: env("SWEEP").is_none_or(|v| v != 0.0), slope_frame: env("NORMAL").is_none_or(|v| v != 0.0), ..ColumnSettings::default() } };
     let mut c = Corner::build(&spec);
     let cell = env("CELL").map_or(c.world.snow.pack.column_cell(), |x| x * 1e-3);
     let cell = if tilt_terrain { env("TCELL").map_or(cell, |x| x * 1e-3) } else { cell };

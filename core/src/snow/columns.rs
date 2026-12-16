@@ -209,6 +209,10 @@ pub struct Columns {
     /// commit times of the last [`STAMP_RING`] steps by stamp.
     step: u32,
     times: Vec<f64>,
+    /// Columns the origin has moved in all ([`Self::shift`]): column (i, j)
+    /// is column (i, j) + this of the unmoved grid, for anything laid out
+    /// on the grid itself (the coarse blocks' lattice).
+    moved: (i64, i64),
 }
 
 /// The greatest f32 not above `v`, and the least not below it.
@@ -232,7 +236,11 @@ pub fn tile_of(i: i64, j: i64) -> (i64, i64) {
 
 impl Columns {
     pub fn new(cell: f64) -> Self {
-        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0), pend: Vec::new(), ahead: (Vec::new(), 0.0), arena: Vec::new(), compact_at: COMPACT_MIN, step: 0, times: vec![f64::NEG_INFINITY; STAMP_RING as usize] }
+        Self { cell, tiles: TileMap::default(), kept: (f64::NAN, Vec::new(), 0.0), prev: (Vec::new(), 0.0), pend: Vec::new(), ahead: (Vec::new(), 0.0), arena: Vec::new(), compact_at: COMPACT_MIN, step: 0, times: vec![f64::NEG_INFINITY; STAMP_RING as usize], moved: (0, 0) }
+    }
+    /// Columns the origin has moved in all, in i and j.
+    pub fn moved(&self) -> (i64, i64) {
+        self.moved
     }
     /// Start imprinting the step committed at time `t`: the raises and
     /// patches that follow carry its stamp (decision 0019). Further calls
@@ -303,6 +311,7 @@ impl Columns {
     pub fn shift(&mut self, s: &crate::system::Shift) {
         let (d, (ti, tj)) = (s.d, s.tiles);
         debug_assert_eq!(s.cols, (ti * TILE, tj * TILE));
+        self.moved = (self.moved.0 + s.cols.0, self.moved.1 + s.cols.1);
         let old = std::mem::take(&mut self.tiles);
         self.tiles.reserve(old.len());
         for (patch, b, _) in self.arena.iter_mut() {

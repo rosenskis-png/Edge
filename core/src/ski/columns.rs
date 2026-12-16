@@ -105,10 +105,13 @@ pub struct ColumnSettings {
     /// with no density has none.
     pub inertia: bool,
     /// Largest stride k (odd; 1: off) of the coarse blocks under faces whose
-    /// depth varies little across a block (see [`Blk`]).
+    /// depth varies little across a block (see [`Blk`]). 5 by default
+    /// (decision 0024, "The coarse blocks in the frame").
     pub coarse: u8,
     /// Blocks across the element's depth range a coarse face must keep: a
-    /// face's stride k needs |∇d|·k·c ≤ d_max/`coarse_res`.
+    /// face's stride k needs |∇d|·k·c ≤ d_max/`coarse_res`, and a block
+    /// goes one column at a time where its columns' onsets (memory and
+    /// Kelvin strain) spread wider than that same d_max/`coarse_res`.
     pub coarse_res: f64,
     /// Columns along the snow's normal, computed in its frame with the
     /// sweep and its patches ([`Frame`], decision 0024): a uniform slope's
@@ -125,7 +128,7 @@ pub const COLUMN_ROUND: f64 = 1.0e-6;
 
 impl Default for ColumnSettings {
     fn default() -> Self {
-        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false, round: COLUMN_ROUND, inertia: true, coarse: 1, coarse_res: 8.0, slope_frame: true }
+        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false, round: COLUMN_ROUND, inertia: true, coarse: 5, coarse_res: 12.0, slope_frame: true }
     }
 }
 
@@ -1788,6 +1791,11 @@ impl ColumnContact {
         let dmax_el = dz.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x));
         let coarse_ok = decide && kmax > 1 && half == 0.0 && !all_dual && dmax_el > 0.0;
         let tol = dmax_el / self.settings.coarse_res;
+        let moved = snow.columns.moved();
+        // The blocks' memory test (below); `COL_SPREAD=0` skips it, to
+        // compare.
+        static SPREAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let spread_ok = *SPREAD.get_or_init(|| std::env::var("COL_SPREAD").as_deref() != Ok("0"));
         // Crushing friction: travel since the last commit.
         let travel = |r: usize| -> Option<Vec3> { self.ring_last[first_ring + r].map(|q0| pv[r] - fr.as_ref().map_or(q0, |f| f.point(q0))) };
         // The crush front's momentum (0021): only with a travel to give
@@ -2155,12 +2163,15 @@ impl ColumnContact {
                         // How much deeper than its column a block's
                         // deepest column can lie.
                         let spread = (gx.abs() + gy.abs()) * kk as f64 * c;
-                        let bi0 = i0.div_euclid(kk);
+                        // The lattice is the unmoved grid's: a column's
+                        // block does not change when the origin moves.
+                        let (pi, pj) = (moved.0.rem_euclid(kk), moved.1.rem_euclid(kk));
+                        let bi0 = (i0 + pi).div_euclid(kk);
                         blocks.clear();
-                        blocks.resize((i1.div_euclid(kk) - bi0 + 1) as usize, (0, 0, 0, 0, false));
-                        for bj in j0.div_euclid(kk)..=j1.div_euclid(kk) {
+                        blocks.resize(((i1 + pi).div_euclid(kk) - bi0 + 1) as usize, (0, 0, 0, 0, false));
+                        for bj in (j0 + pj).div_euclid(kk)..=(j1 + pj).div_euclid(kk) {
                             blocks.fill((0, 0, 0, 0, false));
-                            let oj = bj * kk;
+                            let oj = bj * kk - pj;
                             for jj in oj.max(j0)..=(oj + kk - 1).min(j1) {
                                 nrows += 1;
                                 let y = (jj as f64 + 0.5) * c;
@@ -2203,14 +2214,14 @@ impl ColumnContact {
                                 for &(r0, r1, _) in sw.row(jj) {
                                     let (u0, u1) = (r0.max(lo), r1.min(hi));
                                     if u0 <= u1 {
-                                        for bi in u0.div_euclid(kk)..=u1.div_euclid(kk) {
+                                        for bi in (u0 + pi).div_euclid(kk)..=(u1 + pi).div_euclid(kk) {
                                             blocks[(bi - bi0) as usize].4 = true;
                                         }
                                     }
                                 }
                                 let r = (jj - oj) * kk;
-                                for bi in lo.div_euclid(kk)..=hi.div_euclid(kk) {
-                                    let oi = bi * kk;
+                                for bi in (lo + pi).div_euclid(kk)..=(hi + pi).div_euclid(kk) {
+                                    let oi = bi * kk - pi;
                                     let (c0, c1) = (lo.max(oi), hi.min(oi + kk - 1));
                                     let n = c1 - c0 + 1;
                                     let acc = &mut blocks[(bi - bi0) as usize];
@@ -2225,7 +2236,7 @@ impl ColumnContact {
                                 if n == 0 {
                                     continue;
                                 }
-                                let (oi, nf) = ((bi0 + bo as i64) * kk, n as f64);
+                                let (oi, nf) = ((bi0 + bo as i64) * kk - pi, n as f64);
                                 if swept {
                                     fine_rows!(oi.max(i0), (oi + kk - 1).min(i1), oj.max(j0), (oj + kk - 1).min(j1));
                                     continue;
@@ -2236,7 +2247,8 @@ impl ColumnContact {
                                 // pressure stand for the block's (weight n);
                                 // the commit takes each column's own.
                                 let (fi, fj) = (si as f64 / nf, sj as f64 / nf);
-                                let (mut ri, mut rj) = (fi.round() as i64, fj.round() as i64);
+                                // Ties up (not away from 0), the same wherever the origin is.
+                                let (mut ri, mut rj) = ((fi + 0.5).floor() as i64, (fj + 0.5).floor() as i64);
                                 if !(oi..oi + kk).contains(&ri) || !(oj..oj + kk).contains(&rj) || mask >> ((rj - oj) * kk + ri - oi) & 1 == 0 {
                                     let b = mask.trailing_zeros() as i64;
                                     (ri, rj) = (oi + b % kk, oj + b / kk);
@@ -2249,9 +2261,27 @@ impl ColumnContact {
                                 if dv + spread + mg <= -law.eps {
                                     continue;
                                 }
+                                // A block whose columns' onsets spread wider
+                                // than the face's own tolerance (an old
+                                // track's edge, a groove) goes one by one: its
+                                // column's state would stand for columns it
+                                // does not match.
+                                let blk = Blk { k: ks, mask };
+                                if spread_ok {
+                                    let (mut alo, mut ahi) = (f64::INFINITY, f64::NEG_INFINITY);
+                                    blk.each(oi, oj, |i, j| {
+                                        let (m, kr) = self.column_state(&mut reader, &law, &self.decay, i, j);
+                                        let a = if series { m + kr } else { m };
+                                        alo = alo.min(a);
+                                        ahi = ahi.max(a);
+                                    });
+                                    if ahi - alo > tol {
+                                        fine_rows!(oi.max(i0), (oi + kk - 1).min(i1), oj.max(j0), (oj + kk - 1).min(j1));
+                                        continue;
+                                    }
+                                }
                                 let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ri, rj);
                                 let a0 = if series { m + kr } else { m };
-                                let blk = Blk { k: ks, mask };
                                 let mut cached = None;
                                 let mut zs = al + be * xr + ga * yr;
                                 if let Some(r) = rec.as_deref_mut()
@@ -2280,10 +2310,11 @@ impl ColumnContact {
                                     }
                                 }
                                 out.braises.push(BRaise { ii: oi, jj: oj, b: blk, x, y, zf: zs, be, ga });
-                                out.ncols += n as usize;
                                 if dv <= a0 - law.eps {
                                     continue;
                                 }
+                                // In contact as its column is.
+                                out.ncols += n as usize;
                                 let c = cached.unwrap_or_else(|| law.cross(m));
                                 let (p, kp, ds) = if series { law.kel_pressure_at(dv, m, kr, &c) } else { law.pressure_k_at(dv, m, kr, &c) };
                                 mo.add(p * nf, kp * nf, xr, yr);
@@ -2408,7 +2439,6 @@ impl ColumnContact {
                 let a0 = if series { m + kr } else { m };
                 if b.k > 1 {
                     out.braises.push(BRaise { ii, jj, b, x, y, zf: zs, be, ga });
-                    out.ncols += b.n() as usize;
                 }
                 if dv <= a0 - law.eps {
                     continue;
@@ -2428,7 +2458,9 @@ impl ColumnContact {
                     }
                 }
                 if b.k > 1 {
-                    // Its columns' raises: `braises`, above.
+                    // Its columns' raises: `braises`, above. Counted in
+                    // contact as its column is.
+                    out.ncols += b.n() as usize;
                 } else if series {
                     out.kraises.push(KCol { ii, jj, dv, m, xe: kr, c, load: true });
                     out.ncols += 1;

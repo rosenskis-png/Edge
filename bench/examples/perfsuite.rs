@@ -26,7 +26,10 @@
 //! whose centripetal demand the snow carries alone, v² = DEMAND·g·tan θ·R_e, after the settle),
 //! DEMAND (a carve's lateral demand as a share of g·tan θ; 0.5), EDGE (deg), LOAD (kg per ski), ERAD (µm, edge radius), FREE (no lateral drive force: the snow alone turns the ski), CN (N·s/m, a vertical damper
 //! on the carriage), DY (µm lateral offset of the
-//! rig against the grid), ORIGIN (m: the rig moved by this in x and y,
+//! rig against the grid), TRACK (mm: an old track's memory, a band 70 mm
+//! wide at 30° across the launch line, TRACK_AT m ahead; 1.2), COARSE (the
+//! coarse blocks' largest stride; 5, 1: off), COARSE_N, COL_SPREAD=0 (the
+//! blocks without their memory test, to compare), ORIGIN (m: the rig moved by this in x and y,
 //! flat terrain only), RECENTRE (m: `World::recentre`), PAIR (m: two skis
 //! this far apart, `Corner::build_pair`). TRACE=i prints the Newton trace of
 //! steps i ± 2; RETRYLOG=1 the first failed solves. LIST=1 prints names only.
@@ -517,7 +520,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         pitch_kr: 0.0,
         h,
         disc: Discretization::default(),
-        columns: ColumnSettings { ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), inertia: std::env::var("INERTIA").as_deref() != Ok("0"), coarse: env("COARSE").map_or(1, |k| k as u8), coarse_res: env("COARSE_N").unwrap_or(8.0), slope_frame: env("NORMAL").is_none_or(|v| v != 0.0), ..ColumnSettings::default() },
+        columns: ColumnSettings { ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), inertia: std::env::var("INERTIA").as_deref() != Ok("0"), coarse: env("COARSE").map_or(ColumnSettings::default().coarse, |k| k as u8), coarse_res: env("COARSE_N").unwrap_or(ColumnSettings::default().coarse_res), slope_frame: env("NORMAL").is_none_or(|v| v != 0.0), ..ColumnSettings::default() },
     };
     // Two skis (stance m apart) on a carriage of twice the load: the side
     // force doubles with it.
@@ -585,6 +588,31 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     } else {
         let cell = c.world.snow.pack.column_cell();
         c.world.snow.columns = Columns::new(cell);
+    }
+    // An old track across the path (the coarse blocks' memory test, 0024):
+    // a band 70 mm wide of memory TRACK mm deep, at 30° to the launch
+    // heading (+x), crossing the line TRACK_AT m (1.2) ahead of the body,
+    // inside the memory's reach so that the first commit keeps it.
+    if let Some(d) = env("TRACK") {
+        let p = c.world.bodies[0].x;
+        let (cx, cy) = (p.x + env("TRACK_AT").unwrap_or(1.2), p.y);
+        let (s, co) = (det::sin(30f64.to_radians()), det::cos(30f64.to_radians()));
+        let cols = &mut c.world.snow.columns;
+        let cell = cols.cell();
+        let (half_w, half_l) = (0.035, 0.5);
+        let r = half_l + half_w;
+        let (i0, i1) = (((cx - r) / cell).floor() as i64, ((cx + r) / cell).ceil() as i64);
+        let (j0, j1) = (((cy - r) / cell).floor() as i64, ((cy + r) / cell).ceil() as i64);
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let (x, y) = ((i as f64 + 0.5) * cell - cx, (j as f64 + 0.5) * cell - cy);
+                // Along the band and across it.
+                let (a, b) = (x * co + y * s, -x * s + y * co);
+                if a.abs() <= half_l && b.abs() <= half_w {
+                    cols.raise(i, j, d * 1e-3);
+                }
+            }
+        }
     }
     if let Some(tol) = env("TOL") {
         c.world.newton.tol_velocity = tol;

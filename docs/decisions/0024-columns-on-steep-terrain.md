@@ -317,6 +317,57 @@ The largest change in the snow force in one step, on hard snow, is 63 N with nor
   - The soft new-snow stand (fsoft) reads the same, but needs 4.35 Newton iterations and 2.27 line searches a step, against 2.52 and 0.30.
   - **A gap not tested:** a block reads one column's memory for all k² columns, and its stride test looks only at the face's depth, not at how the memory varies across the block. A flat base crossing an old track's edge (moguls, a second pass, the game's tracked-out snow) samples that edge instead of resolving it. No scenario in the suite has a flat ski crossing an old track.
   - So `coarse` stays off by default. Turning it on needs a memory-spread test in the stride decision, a scenario that crosses an old track, and the soft-snow iterations understood.
+  - **Standing (2026-12-16, later):** all three were done the same day, and the blocks are now on by default (below).
+
+## The memory test and the default (2026-12-16)
+**What was built.**
+- **The memory test.** Before a block's column stands for the block, every column of the block is read. If their onsets (δ_p plus the Kelvin strain) spread wider than d_max/`coarse_res`, the block goes column by column, as a block holding a column swept this step already did. It is the same tolerance the stride test puts on the face's depth. `COL_SPREAD=0` skips the test, to compare.
+- **An old track to cross** (perfsuite `TRACK`, mm). It stamps a band of memory 70 mm wide at 30° across the launch line, 1.2 m ahead of the body, inside the memory's reach.
+- **The lattice on the unmoved grid.** The blocks are cut by (i + m) mod k, where m is the columns the origin has moved in all (`Columns::moved`). Before, they were cut by i mod k. An origin shift moves whole tiles of 64 columns, which are never a multiple of 5, so every shift re-cut the snow into different blocks.
+- **Ties rounded up.** A block's evaluated column is its centroid rounded with floor(x + ½), not `round`, which breaks ties away from zero and so differently on either side of the origin.
+- The last two are origin-invariance bugs in the blocks as built in c8cfa2c. They were found when turning the blocks on failed the moved-origin test (`bench/tests/origin.rs`) by 0.84 µm and 2·10⁻⁵ of the load, where it must hold to roundoff. With both fixed it passes.
+
+**Check: crossing an old track.** A flat ski at 10 m/s down 15° (Stuben), across a track 0.5 mm deep. The table gives the largest difference from the run without blocks over the run (carriage height):
+
+| | without the track | with the track |
+|---|---|---|
+| the track's own effect (no blocks, track against none) | | −150 to +105 µm in height, ±29 mm/s vertical |
+| blocks without the memory test | 2.36 µm | 2.67 µm |
+| blocks with it | 2.19 µm | 2.26 µm |
+
+- The carriage drops into the track and rebounds. Blocks follow that response to 2–3 µm either way, about their difference without a track.
+- Without the test, a block sampled at a track edge adds about 0.5 µm. The test removes it.
+
+**Check: the soft new-snow stand.** Unchecked blocks needed 4.35 Newton iterations and 2.27 line searches a step. With the memory test it needs 2.53 and 0.35, the same as with no blocks (2.52 and 0.30). That earlier trouble was a block reading one column's memory for columns that did not match it.
+
+**Check: the whole suite** (`SET=all T=3`, k = 5 with the memory test and N = 8, against e536acf's replay run without blocks):
+- **Unchanged:** 53 of 84 lines read the same.
+- **The last digit, or within their chaos:** the rest, as with unchecked blocks above.
+- **The catalogue:** 34 pass and 4 fail. The one that flips is 3.11 at its band's edge (R_path 21.3 → 22.1 m).
+- **Summed step cost over the suite** (threads auto): 397.8 ms with no blocks, 345.0 with checked blocks, 313.4 with unchecked ones.
+  - On one thread, checked and unchecked blocks cost the same on edged skids and carves, where blocks hardly apply (10.32 / 10.13 ms against 10.32 / 10.14). Differences of 15–37 % seen there at threads auto were noise.
+  - On a flat ski the test costs 14–18 % over unchecked blocks (one thread). The straight glide runs at 16.3 ms a step against 27.4 without blocks.
+
+**The reference tier, and the tolerance.** With the blocks on, the reference tier matched its recorded values except one: the 60° column machining at 0.25 mm, F_c/N 1.786 → 1.801.
+- There a face tilted 30° lies 4.4 mm deep. The tolerance d_max/8 (0.55 mm) let it take blocks of 3 columns, and the sampling at its contact line moved the force by 0.8 %, with no saving.
+- **Not a principled bound:** the law's elastic range. δ_e = σ_b/k_e is 0.4 mm on Federolf's average piste and 0 for a law with no onset, so it is no scale to bound a block by.
+- **The bound kept:** N is a numerical tolerance. It is tightened until the converged readings stop moving: at N = 12 the machining reads 1.786 again at every angle.
+  - The flat runs cost within 1–5 % of what they did at N = 8 (one thread: straight 17.61 → 17.73 ms, the Stuben stand 14.98 → 15.19, the glide-out 15.30 → 16.01).
+  - Their readings are the same.
+- `coarse_res` is now 12.
+- (The statistic "columns in contact" counted all of a block's columns. It now counts them only when the block's column is in contact, as for a single column; that changes no force.)
+
+**The default.** `coarse` is now 5 and `coarse_res` 12, with the memory test always on.
+- **What moved:**
+  - golden's carve, skid and skier digests, with every printed reading the same (the skid's load 961 → 962 N). The 12° rig takes no blocks at N = 12 and keeps its digest.
+  - the replays.
+- **Unchanged:** the native/WASM digest (88c73c2d810970c2: that world takes no blocks).
+- **The reference tier** matches its recorded values, the machining exactly. Elsewhere the last digit moves:
+  - the 170 N hold's drift 1.756 / 1.708 → 1.744 / 1.700 mm;
+  - the rig skid 12.91 / 12.71 / 12.26 → 12.92 / 12.72 / 12.27 m/s²;
+  - a skid's R_path 318.3 → 318.7 m;
+  - a carve's slip −0.09° → −0.08°.
+- **Still open:** a moving flat ski needs more Newton iterations with blocks (2.2 → 3.6 on the straight glide). This is the step-to-step jitter of a 2.5 mm resolution (0010, "Why it is 2×"). It costs time, but it changes no reading the suite takes.
 
 ## Not changed by this
 - The terrain is a height field, so it holds any slope below vertical but no overhanging terrain (cornices, spines that curl over).
