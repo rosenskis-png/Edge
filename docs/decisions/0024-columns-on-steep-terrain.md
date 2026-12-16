@@ -368,6 +368,52 @@ The largest change in the snow force in one step, on hard snow, is 63 N with nor
   - a skid's R_path 318.3 → 318.7 m;
   - a carve's slip −0.09° → −0.08°.
 - **Still open:** a moving flat ski needs more Newton iterations with blocks (2.2 → 3.6 on the straight glide). This is the step-to-step jitter of a 2.5 mm resolution (0010, "Why it is 2×"). It costs time, but it changes no reading the suite takes.
+  - **Standing (2026-12-16):** its cause is now measured, and it is not a 2.5 mm resolution as such: it is blocks straddling the column law's contact corner (below, "The blocks' Newton penalty"). It stays open, with no fix that pays.
+
+## The blocks' Newton penalty (2026-12-16)
+**The question.** With blocks, a gliding flat ski needs 3.6 Newton iterations a step against 2.2 (the straight glide down 15°, Stuben, 10 → 18.6 m/s). The step still costs less (16.8 ms against 23.9 on one thread), but the extra iteration takes back part of the saving.
+
+**What it is.**
+- Newton contracts at the same rate with blocks, about 10³ an iteration. What differs is where it starts: the residual at the step's guess is 15–20 times larger (1.5·10⁻³ against 9·10⁻⁵ at step 600). So one more iteration is needed.
+- The snow load jitters from step to step. The rms of its second difference is 0.82 N with blocks against 0.029 N without, on a load of 446 N.
+- **The cause is the column law's corners.** A ski gliding on firm snow sinks about as far as the law's elastic range (δ_e ≈ 0.4 mm). Under the tail, the columns ride the forebody's track a fraction of a millimetre past their onset. A block's columns spread over about ±d_max/12 ≈ 0.4 mm in depth past onset, so 25 columns straddle the contact corner while one column's depth and state stand for them all. The block's force is then all or nothing across the corner. The ski crosses about 10 columns of the lattice a step, so which blocks straddle changes every step.
+- **Measured per block** at the recording pass, against the exact sum over its columns (rms over 14 million blocks): the error is 2.6 % of the block's force.
+  - Blocks straddling the contact corner are 6 % of blocks and carry 70 % of the squared error.
+  - Taking each column's own depth with the block's mean state is worse, 6.6 %. The onsets vary across the contact boundary column by column, not smoothly.
+
+**What was tried**, on the glide (T = 1.5 s, one thread; none kept):
+
+| | iterations | load jitter (N) | ms/step |
+|---|---|---|---|
+| no blocks | 2.18 | 0.029 | 21.5–23.9 |
+| blocks (the default) | 3.61 | 0.82 | 16.2–16.9 |
+| the block's depth and moment arm at its centroid | 3.54 | | 16.2 |
+| and its columns' mean state | 3.45 | | 18.0 |
+| only full blocks (partial ones column by column) | 3.45 | 0.68 | 22.1 |
+| blocks straddling contact go column by column | 2.65 | 0.057 | 20.2 |
+| blocks straddling contact or the yield corner go column by column | 2.33 | 0.028 | 20.1 |
+| that, with the centroid and the mean state | 1.96 | 0.020 | 20.4 |
+| the law's mean over the block's spread of depth past onset (exact on the reload line, the trapezoid past the yield corner) | 3.57 | 0.47 | 17.8 |
+
+- Sending the straddling blocks column by column removes the jitter, but it costs what the blocks save. Those blocks are 15 % of blocks and hold about three times as many columns as the coarse blocks evaluate.
+- A smooth rule (the law's mean over the block's spread) only halves the jitter. The onsets do not spread uniformly, as that rule assumes.
+- So the penalty is the price of sampling the contact boundary coarsely, and the only remedy found is to resolve it. The blocks stay as they are: the glide costs 16–17 ms a step with them, against 21.5–24 without.
+
+**The commit.** With blocks, the commit costs 4.3–4.6 ms a step against 1.6 without (`POOLSTAT`). It visits every column of every block. It must: under the series element, every loaded column's Kelvin strain moves every step.
+- Two cuts measured no change in wall time (three alternating runs each, within ±10 % noise), and were not kept:
+  - skipping the crossing solve for a column short of the yield corner's least depth;
+  - walking a block's mask without division.
+
+**The replays** (0e85d52 against e536acf, threads auto):
+- **The catalogue reads the same:** 33 pass and 5 fail (S7 ×3, 3.11, 9.03). 3.11's R_path moves 21.3 → 21.6 m.
+- **Cost:** the summed step cost is 370.8 → 329.7 ms.
+  - Flat and standing runs are 20–46 % cheaper.
+  - Edged carves read 0–40 % dearer. One-thread checks put that down to noise: the 35° carve on average Federolf snow costs 4.98 against 5.03 ms, the 170 N hold 3.27 against 3.28.
+- **The roller400 carve's worst frame** rose from 29.6 to 142 times real time. That is the carriage tumbling off the roller, with retries 33 → 66 over 3 s on one thread. Swept over four lateral offsets of the rig (DY 0, 0.3, 0.7 and 1.3 mm, one thread):
+  - retries read 33 / 48 / 32 / 43 without blocks and 66 / 48 / 62 / 37 with them;
+  - the worst frame reads 117–383 times real time without blocks and 200–433 with them.
+  - Across the suite the retries move both ways: the free roller400 16 → 10, wave15 11 → 3, wave5 at 30 m/s 6 → 21.
+  - So blocks may add some retries to a legless carriage's tumbling landings, within a wide scatter. The skier on legs shows none: its roller400 worst frame went 58.9 → 32.9.
 
 ## Not changed by this
 - The terrain is a height field, so it holds any slope below vertical but no overhanging terrain (cornices, spines that curl over).

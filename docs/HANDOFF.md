@@ -105,7 +105,7 @@ docs/      this file, decisions, constants, provenance, references, validation;
   - **The memory test.** A block whose columns' onsets spread wider than the depth tolerance goes column by column. Crossing a 0.5 mm old track, blocks follow the run without them to 2.3 µm against a 150 µm response, and the soft new-snow stand converges as without blocks.
   - **The origin bugs, fixed.** Two origin-invariance bugs in the blocks (the lattice and tie rounding) showed up when the blocks were turned on and the moved-origin test failed.
   - **Over the suite:** 53 of 84 lines read the same, and the rest move in the last digit or within their chaos. The summed step cost falls 397.8 → 345.0 ms.
-  - **Open:** a moving flat ski still needs 3.6 Newton iterations against 2.2, the jitter of a 2.5 mm resolution.
+  - **Open, now understood:** a moving flat ski still needs 3.6 Newton iterations against 2.2. The load jitters from step to step because blocks straddle the column law's contact corner: under a gliding tail the columns sit a fraction of a millimetre past onset, about the depth spread of a block. Resolving those blocks removes the jitter (1.96 iterations) but costs what the blocks save, and a smooth quadrature only halves it (0024, "The blocks' Newton penalty"). The blocks stay: the glide costs 16–17 ms a step with them, against 21.5–24 without.
 - What a step costs and where it goes: 0010 (the cost entries) and `POOLSTAT=1`.
 
 ## Open, ranked by what the game needs
