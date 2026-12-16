@@ -1,6 +1,6 @@
 # 0025: Rough snow: surface relief
 
-**Status:** stage 1 (relief separate from the terrain, in the pack's own snow) built and measured 2026-12-16. Stage 2 (other skiers' old tracks as a lasting memory) and stage 3 (loose snow on the surface) are open.
+**Status:** stage 1 (relief separate from the terrain, in the pack's own snow) built and measured 2026-12-16. Stage 2 (other skiers' old tracks as a lasting memory) built and measured the same day. Stage 3 (loose snow on the surface) is open.
 
 ## Context
 - **The user's question (2026-12-16),** with a photo of skied-up corduroy: how do the columns handle ski tracks, corduroy, corn, chunky snow, and rough, uneven surfaces in general?
@@ -140,11 +140,58 @@ The carves hold on corduroy as on smooth snow.
   - the unsourced reload stiffness sets the bounce;
   - the carriage has no damping.
 
+## Decision (stage 2): old tracks
+- **`Relief::track(a, b, width, depth, tilt)`:** a band from a to b, `width` wide.
+  - Its pressed depth across the band is depth + tilt·v, with v the offset from its centre line and 0 outside. `Relief::pressed` gives the deepest of all tracks at a plan point.
+  - A track adds no height. Its floor is the memory: a column swept to depth b keeps the law's own memory F(b) (`swept_memory`, as a swept patch does), so it crushes again only below that.
+- **Read, not stored.** Every contact reader takes the larger of a column's own memory and the old tracks' at its centre (`Columns::reader_base`, `OldTracks`).
+  - The old tracks' memory is stamped a ring before the newest step: older than any table, so its reload is aged and its Kelvin strain relaxed (0019, 0022).
+  - Nothing is written to the tiles, so forgetting beyond the skis' reach loses nothing. A column the ski presses deeper keeps its own, deeper memory.
+  - The reader caches the last depth and its memory: inside a track of even depth the law runs once.
+- **Without tracks nothing changes:** the readers take no base (`Relief::has_tracks`). Golden identical, and a trace with tracks is bit-identical with and without the cache.
+- **What it is:** one pass's compaction in the pack's own snow, aged as the series element ages any track. It is not the sintering that hardens an old track over hours, nor the berms beside it (Open).
+
+## Stage 2 results (2026-12-16)
+The scenario is the carriage running straight on a flat ski, 15° slope, Stuben, 10 m/s, 4 s (about 57 m). The track is 100 mm wide and 2 mm deep, 200 m long, centred 1.2 m ahead (perfsuite `OLD`). Without a track the heading holds at 0°.
+
+| Run | Heading after 4 s | Yaw at 5 m | Yaw at 10 m |
+|---|---|---|---|
+| no track | 0° | 0° | 0° |
+| along the line, centred under the ski | 0° | | |
+| across the line at 30° | 0° | | |
+| along, 30 mm off-centre (one edge over the rim) | −34° | −5.0° | −10.7° |
+| mirror (30 mm to the other side) | +29° | +4.7° | +10.0° |
+| the same, h = 1 ms | −42° | −5.6° | −12.1° |
+| the same, cell 0.25 mm | −40° | −5.3° | −11.4° |
+| a plain groove 1.8 mm deep, no compaction (`LINE`) | −24° | −3.7° | −8.3° |
+| hard snow, track 0.5 mm deep | −14° | −2.0° | −4.0° |
+| fresh snow (`fsoft`), track 5 mm deep (4 retries) | −2° | −3.9° | −7.5° |
+| the skier on legs (`SET=skier`) | −21° | −1.3° | −3.1° |
+
+- **An off-centre track pushes a flat ski out of it.** Within the first few metres the rim kicks the ski's yaw away from the track, and the ski is 60 mm to the side at 5 m. On the far side the ski runs on fresh snow and keeps turning slowly.
+- **The early yaw is the measure.** It agrees within about 10 % across h and the cell and is mirror-symmetric within 6 %.
+- **The heading after 4 s is not.** A flat ski has no yaw stiffness, so once kicked its heading drifts with no restoring moment: −34° at h = 2 ms, −42° at h = 1 ms.
+- **It is mostly geometry.** A plain groove of the same depth gives about 75 % of the kick; the track's compacted floor gives the rest. A centred track and one crossed at 30° give nothing: the moment needs a rim under one side.
+- **Legs take most of it.** The skier on legs yaws a quarter as much as the rigid carriage.
+- **Accuracy limits.** The track's floor is the law's one-pass memory, which rests on the presets' unsourced k_e (as the bounce does). No one has measured a ski's response to a rut, so there is nothing to validate the size against. Skiers describe ruts both grabbing a ski and throwing it out, so experience does not settle even the direction. A carriage that cannot roll may also differ here from a ski that can tip toward the track.
+
 ## Cost
 On rough snow Newton needs 1.3–2× the iterations and up to 5 line searches per step. Every crest puts the column law's onset corner under the ski, as the corner-straddling blocks do (0024, the blocks' Newton penalty). A step costs from 30 % less (along the ridges, where less of the base touches) to 60 % more (across). No fix has been tried.
 
+Old tracks (stage 2), on one thread, against 21.4 ms/step with no relief:
+- a track 1 µm deep, which pays every read and changes nothing: 25.0 ms. About 5 % of that is the relief's paths and about 12 % the reads;
+- a 2 mm track centred under the ski: 26.7 ms;
+- the threaded timings vary by ±15 % from run to run on this VM, too much to resolve these.
+
+Before the depth cache the centred track cost 48 % more threaded (7.91 against 5.36 ms); with it, 7.09.
+
 ## Open
-1. **Old tracks (stage 2).** The mechanism exists: a track is compacted columns, its memory a swept patch's (`swept_memory`). What is missing is a lasting base memory: track imprints given as a function and read into new tiles, aged. Until then the bench's `TRACK` option seeds one band within the memory's reach.
+1. **Old tracks beyond one pass (stage 2 is built, above).** Still missing:
+   - a track hardened by hours of sintering, or pressed by many skiers;
+   - the berms beside it (stage 3);
+   - a piste's worth of tracks from the game: `Relief::Sum` loops over its parts per read, so hundreds need a spatial index.
+
+   The bench's older `TRACK` option, which seeds one band of memory within the memory's reach, stays for comparison.
 2. **Loose snow on the surface (stage 3):** berms, crumbs, crud, chunks, corn. It needs snow that leaves the column (HANDOFF, displaced snow).
 3. **The relief's own material.** Freshly tilled corduroy is weaker than the set pack under it. Resorts give a rule of thumb of about 8 h of sintering (unsourced). A relief layer with its own law needs a per-column layer depth. Sourced penetration data on fresh grooming is wanted.
 4. **The cost of rough snow** (above).

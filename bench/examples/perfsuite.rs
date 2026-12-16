@@ -29,7 +29,8 @@
 //! rig against the grid), TRACK (mm: an old track's memory, a band 70 mm
 //! wide at 30° across the launch line, TRACK_AT m ahead; 1.2), CORD and LINE
 //! (surface relief, 0025: corduroy `pitch,height[,angle]` and a groove or
-//! ridge `width,height,angle[,at]`, mm, mm, deg, m), COARSE (the
+//! ridge `width,height,angle[,at]`, mm, mm, deg, m; OLD an old track
+//! `width,depth,angle[,at,dy,tilt]`, mm, mm, deg, m, mm, mm/mm), COARSE (the
 //! coarse blocks' largest stride; 5, 1: off), COARSE_N, COL_SPREAD=0 (the
 //! blocks without their memory test, to compare), ORIGIN (m: the rig moved by this in x and y,
 //! flat terrain only), RECENTRE (m: `World::recentre`), PAIR (m: two skis
@@ -624,8 +625,8 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     // Surface relief (0025), in the pack's own snow: CORD=pitch,height[,angle]
     // (mm, mm valley to crest, deg of the ridges from the launch heading,
     // 0: along it), a crest through the body's start; LINE=width,height,
-    // angle[,at] (mm, mm with < 0 a groove, deg from the launch heading, m
-    // ahead of the body; 1.2), its centre line crossing the launch line.
+    // angle[,at,dy] (mm, mm with < 0 a groove, deg from the launch heading,
+    // m ahead of the body, 1.2; mm to the left of its start, 0).
     let mut parts = Vec::new();
     if let Some(v) = envs("CORD") {
         let p = c.world.bodies[0].x;
@@ -633,7 +634,19 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     }
     if let Some(v) = envs("LINE") {
         let p = c.world.bodies[0].x;
-        parts.push(Relief::line([p.x + v.get(3).copied().unwrap_or(1.2), p.y], v[2].to_radians(), v[0] * 1e-3, v[1] * 1e-3));
+        parts.push(Relief::line([p.x + v.get(3).copied().unwrap_or(1.2), p.y + v.get(4).copied().unwrap_or(0.0) * 1e-3], v[2].to_radians(), v[0] * 1e-3, v[1] * 1e-3));
+    }
+    // OLD=width,depth,angle[,at,dy,tilt] (mm, mm, deg from the launch
+    // heading, m ahead, mm across, mm per mm): an old track 200 m long
+    // centred `at` ahead and `dy` to the left of the body's start, pressed
+    // `depth` below the surface (its columns keep the law's memory of it,
+    // aged; 0025 stage 2).
+    if let Some(v) = envs("OLD") {
+        let p = c.world.bodies[0].x;
+        let (at, dy) = (v.get(3).copied().unwrap_or(1.2), v.get(4).copied().unwrap_or(0.0) * 1e-3);
+        let (s, co) = (det::sin(v[2].to_radians()), det::cos(v[2].to_radians()));
+        let (cx, cy) = (p.x + at, p.y + dy);
+        parts.push(Relief::track([cx - 100.0 * co, cy - 100.0 * s], [cx + 100.0 * co, cy + 100.0 * s], v[0] * 1e-3, v[1] * 1e-3, v.get(5).copied().unwrap_or(0.0)));
     }
     if !parts.is_empty() {
         c.world.snow.relief = if parts.len() == 1 { parts.pop().unwrap() } else { Relief::Sum(parts) };

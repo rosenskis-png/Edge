@@ -73,7 +73,7 @@ use crate::math::{Real, Vec3};
 use crate::snow::{ColumnEval, Cross, Snow, Snowpack};
 use crate::system::{EvalCtx, ForceSystem, TermBodies};
 use crate::scratch::Buf;
-use crate::snow::columns::{Bilinear, Decay, FixedMap, Patch, hull, hull_into, hull_spans, range_inv};
+use crate::snow::columns::{Bilinear, OldTracks, Decay, FixedMap, Patch, hull, hull_into, hull_spans, range_inv};
 use crate::system::Stage;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -352,6 +352,15 @@ fn col_pos(fr: Option<&Frame>, x: f64, y: f64, snow: &Snow) -> (f64, f64, f64) {
         Some(f) => f.column(x, y, &snow.terrain),
     };
     if snow.relief.is_none() { (u, v, z) } else { (u, v, z + snow.relief.height(x, y)) }
+}
+
+/// The memory old tracks left at plan point (x, y) (decision 0025): the
+/// law's memory of a press to the tracks' depth there, 0 outside them.
+/// Old tracks for a reader (decision 0025): their pressed depth from the
+/// relief, the memory from the column law; none without tracks.
+#[inline]
+fn old_tracks<'a>(snow: &Snow, pressed: &'a (dyn Fn(f64, f64) -> f64 + Sync), memory: &'a (dyn Fn(f64) -> f64 + Sync)) -> Option<OldTracks<'a>> {
+    snow.relief.has_tracks().then_some(OldTracks { pressed, memory })
 }
 
 /// The relief's highest rise above the terrain (0 if none or never
@@ -1139,7 +1148,8 @@ impl ColumnContact {
             if let Some(fr) = guard.frozen.as_ref() {
                 let law = ctx.snow.pack.column_eval_at(self.settings.round, self.step_h);
                 let mem = |x: f64, y: f64, z: f64| law.swept_memory(ctx.snow.surface(x, y) - z);
-                let mut reader = ctx.snow.columns.reader_with(&mem);
+                let (pressed, memory) = (|x: f64, y: f64| ctx.snow.relief.pressed(x, y), |b: f64| law.swept_memory(b));
+                let mut reader = ctx.snow.columns.reader_base(&mem, old_tracks(ctx.snow, &pressed, &memory));
                 for ft in &fr.tris {
                     let pl = lower_plane(&flat, ft.t3);
                     for w in &fr.cols[ft.cols.0..ft.cols.1] {
@@ -1352,7 +1362,8 @@ impl ColumnContact {
         let lift = relief_lift(snow);
         let law = pack.column_eval_at(self.settings.round, clock.0);
         let mem = |x: f64, y: f64, z: f64| law.swept_memory(snow.surface(x, y) - z);
-        let mut reader = cols.reader_with(&mem);
+        let (pressed, memory) = (|x: f64, y: f64| snow.relief.pressed(x, y), |b: f64| law.swept_memory(b));
+        let mut reader = cols.reader_base(&mem, old_tracks(snow, &pressed, &memory));
         let nr = el.rings.len();
         let nv = self.sections[el.rings.start].len();
         let mut vv = Buf::<Vec3>::take();
@@ -1776,7 +1787,8 @@ impl ColumnContact {
         };
         let half = 0.5 * self.settings.crease_filter * c;
         let mem = |x: f64, y: f64, z: f64| law.swept_memory(snow.surface(x, y) - z);
-        let mut reader = cols.reader_with(&mem);
+        let (pressed, memory) = (|x: f64, y: f64| snow.relief.pressed(x, y), |b: f64| law.swept_memory(b));
+        let mut reader = cols.reader_base(&mem, old_tracks(snow, &pressed, &memory));
         static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
         // Depth of each vertex below the undisturbed surface.
@@ -2806,7 +2818,8 @@ impl ColumnContact {
             // that of the grid; only the pressure was sampled.
             if !pbraises.is_empty() {
                 let mem = |x: f64, y: f64, z: f64| law.swept_memory(snow.surface(x, y) - z);
-                let mut reader = snow.columns.reader_with(&mem);
+                let (pressed, memory) = (|x: f64, y: f64| snow.relief.pressed(x, y), |b: f64| law.swept_memory(b));
+                let mut reader = snow.columns.reader_base(&mem, old_tracks(snow, &pressed, &memory));
                 let c = snow.columns.cell();
                 for &BRaise { ii, jj, b, x, y, zf, be, ga } in pbraises.iter() {
                     b.each(ii, jj, |i, j| {

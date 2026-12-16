@@ -18,8 +18,9 @@
 //! meet again at any speed. The reach covers rotation and reversal: a ski
 //! pivoting about its binding sweeps its ends on circles of that radius,
 //! and a ski can slide back as far. The rule is in distance, not time, so
-//! the memory held does not grow with speed. Long-term tracks are not
-//! modelled (they belong to the terrain, at a coarser scale).
+//! the memory held does not grow with speed. Other skiers' old tracks
+//! are not kept here: they are given as a function (`Relief::track`) and
+//! read beside a column's own memory ([`Columns::reader_base`], 0025).
 //!
 //! Snow a ski swept through within a step is recorded as the swept patch
 //! itself ([`Columns::sweep`]), not column by column. A patch is written
@@ -371,7 +372,12 @@ impl Columns {
     /// A reader that caches the last tile (lookups along a row stay in it).
     /// Without `mem` it ignores patches not yet written.
     pub fn reader(&self) -> Reader<'_> {
-        Reader { cols: self, key: (i64::MIN, i64::MIN), tile: None, mem: None }
+        Reader { cols: self, key: (i64::MIN, i64::MIN), tile: None, mem: None, base: None, last: (0.0, 0.0) }
+    }
+    /// [`Self::reader_with`] that also reads old tracks' lasting memory
+    /// through `base` (decision 0025).
+    pub fn reader_base<'a>(&'a self, mem: PatchMemory<'a>, base: Option<OldTracks<'a>>) -> Reader<'a> {
+        Reader { mem: Some(mem), base, ..self.reader() }
     }
     /// A reader that includes patches not yet written, through `mem`.
     pub fn reader_with<'a>(&'a self, mem: PatchMemory<'a>) -> Reader<'a> {
@@ -652,6 +658,22 @@ pub struct Reader<'a> {
     key: (i64, i64),
     tile: Option<&'a Tile>,
     mem: Option<PatchMemory<'a>>,
+    /// The memory old tracks left at a column's centre (decision 0025),
+    /// lasting: a read takes the larger of it and the column's own, as
+    /// stamped long ago (aged).
+    base: Option<OldTracks<'a>>,
+    /// The last pressed depth read and the memory it leaves: within a
+    /// track of even depth every column presses alike, so the sweep law
+    /// runs once.
+    last: (f64, f64),
+}
+
+/// Old tracks (decision 0025): the depth they pressed the snow to at a
+/// column's centre (x, y), and the memory a sweep to depth b leaves.
+#[derive(Clone, Copy)]
+pub struct OldTracks<'a> {
+    pub pressed: &'a (dyn Fn(f64, f64) -> f64 + Sync),
+    pub memory: &'a (dyn Fn(f64) -> f64 + Sync),
 }
 
 /// Column index range whose centres lie in [lo, hi] (may be empty).
@@ -1061,6 +1083,14 @@ impl Reader<'_> {
     /// or a pending patch; the later stamp on a tie, as a write would).
     #[inline]
     pub fn get_st(&mut self, i: i64, j: i64) -> (f64, u32) {
+        let own = self.own_st(i, j);
+        match self.base {
+            None => own,
+            Some(b) => self.based(i, j, own, b),
+        }
+    }
+    #[inline]
+    fn own_st(&mut self, i: i64, j: i64) -> (f64, u32) {
         let ((ti, ii), (tj, jj)) = (split(i), split(j));
         if (ti, tj) != self.key {
             self.enter(ti, tj);
@@ -1071,6 +1101,22 @@ impl Reader<'_> {
             (false, Some(mem)) => self.patched(t, i, j, (v, st), mem),
             _ => (v, st),
         }
+    }
+    /// The larger of a column's own memory and the old tracks' at its
+    /// centre, the latter stamped a ring before the newest step: older than
+    /// any table, so its reload is aged and its Kelvin strain relaxed.
+    #[inline(never)]
+    fn based(&mut self, i: i64, j: i64, (v, st): (f64, u32), base: OldTracks) -> (f64, u32) {
+        let (x, y) = self.cols.centre(i, j);
+        let b = (base.pressed)(x, y);
+        if b <= 0.0 {
+            return (v, st);
+        }
+        if b.to_bits() != self.last.0.to_bits() {
+            self.last = (b, (base.memory)(b));
+        }
+        let w = self.last.1;
+        if w > v { (w, self.cols.step.wrapping_sub(STAMP_RING + 1)) } else { (v, st) }
     }
     /// Tile (ti, tj) as the current one: out of line, as reads move to
     /// another tile once in TILE columns along a row at most.

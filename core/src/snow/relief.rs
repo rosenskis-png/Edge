@@ -48,7 +48,15 @@ pub enum Relief {
     /// direction (−c_y, c_x) through (o_x, o_y): height·s(1 − |v|/w) for
     /// |v| < w, v the distance across it, w its half-width; zero beyond.
     Line { ox: f64, oy: f64, cx: f64, cy: f64, half_width: f64, inv_half: f64, height: f64 },
-    /// The sum of its parts.
+    /// An old track (stage 2): a straight band from (a_x, a_y), length
+    /// `len` along (−c_y, c_x), half-width w, where an earlier ski pressed
+    /// the snow to depth max(0, depth + tilt·v) below its surface, v the
+    /// offset across the band (an edged ski's bed slopes: tilt ≈ tan θ).
+    /// It adds no height: the bed lies lower because its columns keep the
+    /// memory of that press ([`Relief::pressed`]), as the snow's law says.
+    Track { ax: f64, ay: f64, cx: f64, cy: f64, len: f64, half_width: f64, depth: f64, tilt: f64 },
+    /// The sum of its parts (heights add; old tracks' presses take the
+    /// deepest).
     Sum(Vec<Relief>),
 }
 
@@ -70,8 +78,42 @@ impl Relief {
         let (s, c) = (det::sin(along), det::cos(along));
         Relief::Line { ox: at[0], oy: at[1], cx: -s, cy: c, half_width: 0.5 * width, inv_half: 2.0 / width, height }
     }
+    /// An old track from `a` to `b` (plan), `width` wide, pressed `depth`
+    /// below the surface on its centre line, deeper by `tilt` per metre
+    /// across towards its left (seen from `a` to `b`).
+    pub fn track(a: [f64; 2], b: [f64; 2], width: f64, depth: f64, tilt: f64) -> Self {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        assert!(len > 0.0 && width > 0.0 && depth >= 0.0, "a track needs a length, a width and a depth ≥ 0");
+        Relief::Track { ax: a[0], ay: a[1], cx: -dy / len, cy: dx / len, len, half_width: 0.5 * width, depth, tilt }
+    }
     pub fn is_none(&self) -> bool {
         matches!(self, Relief::None)
+    }
+    /// Whether any part is an old track (its memory is read per column).
+    pub fn has_tracks(&self) -> bool {
+        match self {
+            Relief::Track { .. } => true,
+            Relief::Sum(parts) => parts.iter().any(|p| p.has_tracks()),
+            _ => false,
+        }
+    }
+    /// How deep below the surface old tracks pressed the snow at plan
+    /// point (x, y): the deepest of them, 0 outside every track. The
+    /// memory a column keeps from it is the law's own
+    /// (`ColumnEval::swept_memory`), aged.
+    #[inline]
+    pub fn pressed(&self, x: f64, y: f64) -> f64 {
+        match self {
+            &Relief::Track { ax, ay, cx, cy, len, half_width, depth, tilt } => {
+                let (rx, ry) = (x - ax, y - ay);
+                let v = rx * cx + ry * cy;
+                let u = rx * cy - ry * cx;
+                if v.abs() > half_width || u < 0.0 || u > len { 0.0 } else { (depth + tilt * v).max(0.0) }
+            }
+            Relief::Sum(parts) => parts.iter().fold(0.0, |m, p| m.max(p.pressed(x, y))),
+            _ => 0.0,
+        }
     }
     /// The height at plan point (x, y) (m, along the terrain's normal).
     #[inline]
@@ -88,6 +130,7 @@ impl Relief {
                 let v = ((x - ox) * cx + (y - oy) * cy).abs();
                 if v >= half_width { 0.0 } else { height * step(1.0 - v * inv_half) }
             }
+            Relief::Track { .. } => 0.0,
             Relief::Sum(parts) => parts.iter().map(|p| p.height(x, y)).sum(),
         }
     }
@@ -97,6 +140,7 @@ impl Relief {
             Relief::None => (0.0, 0.0),
             &Relief::Ridges { height, .. } => (-0.5 * height, 0.5 * height),
             &Relief::Line { height, .. } => (height.min(0.0), height.max(0.0)),
+            Relief::Track { .. } => (0.0, 0.0),
             Relief::Sum(parts) => parts.iter().fold((0.0, 0.0), |(lo, hi), p| {
                 let (a, b) = p.bounds();
                 (lo + a, hi + b)
@@ -140,6 +184,7 @@ impl Relief {
                 let (a, b) = (f(near), f(far));
                 (a.min(b), a.max(b))
             }
+            Relief::Track { .. } => (0.0, 0.0),
             Relief::Sum(parts) => parts.iter().fold((0.0, 0.0), |(lo, hi), p| {
                 let (a, b) = p.range_box(x0, x1, y0, y1);
                 (lo + a, hi + b)
@@ -152,6 +197,7 @@ impl Relief {
             Relief::None => 0.0,
             &Relief::Ridges { height, inv_pitch, .. } => 3.0 * height * inv_pitch,
             &Relief::Line { height, inv_half, .. } => 1.5 * height.abs() * inv_half,
+            Relief::Track { .. } => 0.0,
             Relief::Sum(parts) => parts.iter().map(|p| p.grade_bound()).sum(),
         }
     }
@@ -172,6 +218,10 @@ impl Relief {
             Relief::Line { ox, oy, .. } => {
                 *ox -= d.x;
                 *oy -= d.y;
+            }
+            Relief::Track { ax, ay, .. } => {
+                *ax -= d.x;
+                *ay -= d.y;
             }
             Relief::Sum(parts) => parts.iter_mut().for_each(|p| p.shift(d)),
         }
@@ -245,6 +295,26 @@ mod tests {
                 assert!(slo <= lo + g + 1e-12 && shi >= hi - g - 1e-12, "{f:?}: [{lo}, {hi}] loose against [{slo}, {shi}]");
             }
         }
+    }
+
+    /// An old track: its press inside the band (with its tilt), none
+    /// beyond its width or its ends, no height; a sum keeps the deepest.
+    #[test]
+    fn track_press() {
+        let t = Relief::track([0.0, 0.0], [2.0, 0.0], 0.08, 1e-3, 0.02);
+        assert_eq!(t.height(1.0, 0.0), 0.0);
+        assert!((t.pressed(1.0, 0.0) - 1e-3).abs() < 1e-15);
+        // Left of the direction of travel (+y here) is deeper.
+        assert!((t.pressed(1.0, 0.03) - (1e-3 + 0.02 * 0.03)).abs() < 1e-15);
+        assert_eq!(t.pressed(1.0, 0.041), 0.0);
+        assert_eq!(t.pressed(-0.01, 0.0), 0.0);
+        assert_eq!(t.pressed(2.01, 0.0), 0.0);
+        let s = Relief::Sum(vec![t.clone(), Relief::track([1.0, -1.0], [1.0, 1.0], 0.07, 2e-3, 0.0)]);
+        assert!((s.pressed(1.0, 0.0) - 2e-3).abs() < 1e-15);
+        assert!(s.has_tracks() && !Relief::ridges([0.0, 0.0], 0.0, 0.025, 1e-3).has_tracks());
+        let mut m = t.clone();
+        m.shift(Vec3::new(5.0, -3.0, 0.0));
+        assert!((m.pressed(1.0 - 5.0, 0.03 + 3.0) - t.pressed(1.0, 0.03)).abs() < 1e-15);
     }
 
     /// A groove: its depth on the centre line, zero beyond its width, and
