@@ -168,6 +168,8 @@ The pushed game branch leaves `core/`, `bench/` and `wasm/` byte-identical to `a
 - Not reviewable: `codex/pc-launch` (base `b76f938`, the Rust bridge `descent/src/bridge.rs`) is only on the Windows machine.
 
 ## Next
+**The snow cover is on its own branch (2026-12-16): `claude/snow-cover`, decision 0028 there.** The snow's depth over an implied ground, and snow by location (a class map over a palette of snowpacks, a column grid per snow). It departs from validated physics with marked judgment calls (the user's go-ahead, 2026-12-16), so it stays off `main` until the user decides. Read that branch's HANDOFF for its state.
+
 **Rocks and trees (2026-12-16, [0027](decisions/0027-rocks-and-trees.md)).** Built and measured with the skier on legs at 10 m/s on Stuben:
 - 2–10 cm rocks under both skis are ridden over: the shovel climbs a 10 cm face, 5–10 kN at the strike.
 - 20 cm and 50 cm rocks throw the skier.
