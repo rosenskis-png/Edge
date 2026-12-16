@@ -1039,17 +1039,23 @@ pub struct Snow {
     /// How deep the snow is over the ground (decision 0028); none: deep
     /// everywhere, as before.
     pub cover: Option<cover::Cover>,
+    /// Which snow lies where (decision 0028, stage 2); none: the world's
+    /// one snowpack everywhere, as before. Set with [`Snow::set_map`].
+    pub map: Option<cover::SnowMap>,
+    /// The column grids of the map's palette, one per entry (class k ≥ 1
+    /// in `grids[k − 1]`), each at its snow's cell ([`Snow::set_map`]).
+    pub grids: Vec<Columns>,
 }
 
 impl Snow {
     /// No snow: contact is disabled.
     pub fn none() -> Self {
-        Self { terrain: Terrain::None, relief: Relief::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None }
+        Self { terrain: Terrain::None, relief: Relief::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None, map: None, grids: Vec::new() }
     }
     /// Columns at the reference cell [`COLUMN_CELL`] (0.25 mm). At play,
     /// set the cell from the snow: `columns = Columns::new(pack.column_cell())`.
     pub fn new(terrain: Terrain, pack: Snowpack) -> Self {
-        Self { terrain, relief: Relief::None, pack, columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None }
+        Self { terrain, relief: Relief::None, pack, columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None, map: None, grids: Vec::new() }
     }
     /// The undisturbed surface's height at plan point (x, y), terrain and
     /// relief, for vertical columns (along the normal in the snow's frame,
@@ -1068,15 +1074,78 @@ impl Snow {
         if let Some(c) = &mut self.cover {
             c.shift(s.d);
         }
+        if let Some(m) = &mut self.map {
+            m.shift(s.d);
+        }
+        for g in self.grids.iter_mut() {
+            let sk = s.at_cell(g.cell());
+            g.shift(&sk);
+        }
+    }
+    /// Put snow by location on the world (0028 stage 2): the map, and a
+    /// column grid per palette snow at its own cell for terrain up to
+    /// `slope` steep ([`Snowpack::plan_cell`]), rounded down to the world
+    /// grid's cell times a power of two, so that a recentring
+    /// ([`crate::world::World::shift_origin`]) moves every grid by whole
+    /// tiles. Set the world's grid first.
+    pub fn set_map(&mut self, map: cover::SnowMap, slope: f64) {
+        let c0 = self.columns.cell();
+        self.grids = map.palette.iter().map(|p| {
+            let want = p.plan_cell(slope);
+            let mut c = c0;
+            while c * 2.0 <= want * (1.0 + 1e-9) && c < 1.0 {
+                c *= 2.0;
+            }
+            while c > want * (1.0 + 1e-9) && c > 1e-6 {
+                c *= 0.5;
+            }
+            Columns::new(c)
+        }).collect();
+        self.map = Some(map);
+    }
+    /// The column grid of class k: the world's own for 0.
+    #[inline]
+    pub fn columns_of(&self, k: u8) -> &Columns {
+        if k == 0 { &self.columns } else { &self.grids[k as usize - 1] }
+    }
+    #[inline]
+    pub fn columns_of_mut(&mut self, k: u8) -> &mut Columns {
+        if k == 0 { &mut self.columns } else { &mut self.grids[k as usize - 1] }
+    }
+    /// The coarsest grid's cell: a recentring moves by whole tiles of it.
+    pub fn max_cell(&self) -> f64 {
+        self.grids.iter().fold(self.columns.cell(), |m, g| m.max(g.cell()))
+    }
+    /// The snow's class at plan point (x, y) (0028): 0, the world's own
+    /// snowpack, without a map.
+    #[inline]
+    pub fn class_at(&self, x: f64, y: f64) -> u8 {
+        self.map.as_ref().map_or(0, |m| m.class_at(x, y))
+    }
+    /// The snowpack of class k: the world's own for 0, else the map's.
+    #[inline]
+    pub fn pack_of(&self, k: u8) -> &Snowpack {
+        if k == 0 { &self.pack } else { &self.map.as_ref().expect("a class without a snow map").palette[k as usize - 1] }
+    }
+    /// How many snowpacks the world holds: its own and the map's palette.
+    pub fn classes(&self) -> usize {
+        1 + self.map.as_ref().map_or(0, |m| m.palette.len())
     }
     /// After every system's imprint for the step: the columns' once-per-step
     /// work ([`Columns::finish`]), each patch written with the plastic
     /// sinkage the snow keeps under it.
     pub fn finish_step(&mut self) {
-        let Snow { columns, terrain, relief, pack, .. } = self;
+        let Snow { columns, terrain, relief, pack, map, grids, .. } = self;
+        let depth = |x: f64, y: f64, z: f64| if relief.is_none() { terrain.height(x, y) } else { terrain.height(x, y) + relief.height(x, y) } - z;
         let law = pack.column_eval_at(0.0, columns.last_step());
-        let mem = |x: f64, y: f64, z: f64| law.swept_memory(if relief.is_none() { terrain.height(x, y) } else { terrain.height(x, y) + relief.height(x, y) } - z);
-        columns.finish(&mem);
+        columns.finish(&|x: f64, y: f64, z: f64| law.swept_memory(depth(x, y, z)));
+        // Each palette grid keeps the sinkage of its own snow.
+        if let Some(m) = map {
+            for (p, g) in m.palette.iter().zip(grids.iter_mut()) {
+                let law = p.column_eval_at(0.0, g.last_step());
+                g.finish(&|x: f64, y: f64, z: f64| law.swept_memory(depth(x, y, z)));
+            }
+        }
     }
 }
 
@@ -1084,6 +1153,31 @@ impl Snow {
 mod tests {
     use super::*;
     use crate::math::Dual;
+
+    /// Snow by location (0028): each palette snow gets a grid at the world
+    /// grid's cell times a power of two, at or below its own; a recentring
+    /// moves each grid by whole tiles of its own.
+    #[test]
+    fn map_grids() {
+        let mut snow = Snow::new(Terrain::flat(0.0), Snowpack::mossner("Stuben", 0.670e9));
+        snow.columns = Columns::new(0.5e-3);
+        let pal = vec![Snowpack::new_snow_10(), Snowpack::groomed(), Snowpack::mossner("Stuben", 0.670e9)];
+        let want: Vec<f64> = pal.iter().map(|p| p.plan_cell(0.0)).collect();
+        snow.set_map(cover::SnowMap::new([0.0, 0.0], 1.0, 2, 1, vec![0, 1], pal), 0.0);
+        for (g, w) in snow.grids.iter().zip(&want) {
+            let r = g.cell() / 0.5e-3;
+            assert!(r >= 1.0 && r.fract() == 0.0 && (r as u64).is_power_of_two() && g.cell() <= w * (1.0 + 1e-9) && 2.0 * g.cell() > *w, "{} for {w}", g.cell());
+        }
+        assert_eq!(snow.max_cell(), 2e-3);
+        assert_eq!((snow.class_at(0.2, 0.0), snow.class_at(0.8, 0.0)), (0, 1));
+        assert_eq!(snow.pack_of(1).name, Snowpack::new_snow_10().name);
+        let n = Columns::tile_columns();
+        let s = crate::system::Shift { d: crate::math::Vec3::new((4 * n) as f64 * 0.5e-3, -((8 * n) as f64) * 0.5e-3, 0.25), cols: (4 * n, -8 * n), tiles: (4, -8) };
+        let s2 = s.at_cell(2e-3);
+        assert_eq!((s2.cols, s2.tiles), ((n, -2 * n), (1, -2)));
+        snow.shift_origin(&s);
+        assert_eq!((snow.class_at(0.2 - s.d.x, -s.d.y), snow.class_at(0.8 - s.d.x, -s.d.y)), (0, 1));
+    }
 
     /// New snow sinks as Abele & Gow's envelope compacts it, D·(1 −
     /// ρ₀/ρ_f(σ)), plus the elastic ramp and the base's σ'/H_b in series;

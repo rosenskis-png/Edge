@@ -152,6 +152,8 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | Crushed film that halves the friction step from rock to snow (`GROUND_FILM`) | 2 mm | judgment call | A few millimetres of crushed snow keep the base off the rock; no measurement found |
 | Densities that set the ground's stop for a pack with no inertia (`cover::densities`) | 450 → 700 kg/m³ | from 0021 | The piste's ρ₀ and ρ₁ (`PISTE_DENSITY`, `PISTE_CRUSHED`) |
 | Ground contact law and μ on rock | as obstacles | from 0027 | The ski's stiffness, damping and the rock pairs' μ in the table above |
+| A palette snow's grid cell (`Snow::set_map`) | its `plan_cell`, rounded down to the world grid's cell × 2ⁿ | numerical | Powers of two keep a recentring whole tiles in every grid |
+| Class grid in the bench (perfsuite `SNOWMAP`) | 0.5 m | bench | Places an edge precisely; a generator's would be 5–10 m |
 
 ## Test rig (bench/src/rig.rs)
 Fixture properties of the testing machine, not of the ski or the snow. No source: chosen stiff enough not to dominate the ski's response.

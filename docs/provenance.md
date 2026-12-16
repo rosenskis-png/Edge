@@ -91,6 +91,9 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 | The ground holds the ski with 0027's rigid law (penalty, Hunt–Crossley, Coulomb), skis only | design (0028) | The body and boots have no snow contact (0017), so no ground either |
 | Friction from the rock's to the snow's through the crushed layer t: μ_snow + (μ_rock − μ_snow)·exp(−t·ln 2 / 2 mm) | judgment call (0028) | Right at both ends; the form and the 2 mm film are unmeasured |
 | Not modelled: the column's stiffening as its crushed layer nears the ground; a law whose own depth differs from the cover's; ground other than rock | open | 0028 "Stage 1 leaves out" |
+| Snow by location: a class per node of a plan grid (nearest node) over a palette of snowpacks; class 0 the world's own | design (0028 stage 2) | The generator's (later the snow-cover model's) output. Boundaries are sharp; a transition is another palette snow. |
+| Each ski element takes one snow per step, from its centre at the guess | numerical (0028) | Elements are ≤ 9 cm, so a boundary is sharp to within one |
+| A column grid per snow at its own cell (powers of two of the world's); memory does not cross a boundary | numerical (0028) | One grid at the finest cell cost new snow more than 40× (0028). A track entering another snow starts fresh there. |
 
 ## Skier (core/src/skier.rs, decision 0017)
 | Mechanism | Status | Basis / note |

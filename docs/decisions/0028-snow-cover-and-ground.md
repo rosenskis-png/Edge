@@ -1,6 +1,6 @@
 # 0028: The snow cover over the ground, and snow by location
 
-**Status:** stage 1 built and measured 2026-12-16, on branch `claude/snow-cover` only. It is not merged into `main`, because it departs from validated physics (the user, 2026-12-16). Off unless a world has a cover: with none, every result is bit-identical (golden unchanged). The judgment calls are marked as such.
+**Status:** stages 1 (the ground under the snow) and 2 (snow by location) built and measured 2026-12-16, on branch `claude/snow-cover` only. It is not merged into `main`, because it departs from validated physics (the user, 2026-12-16). Off unless a world has a cover or a snow map: with neither, every result is bit-identical (golden unchanged, native/WASM identity 88c73c2d810970c2 unchanged). The judgment calls are marked as such.
 
 ## Context
 - **The user's question (2026-12-16),** after seeing the game's procedural prototype (a granite massif, 23 runs, cliffs, forest, ~1,100 m of vertical): what the snow, terrain and physics need before a game like it can be built on them. Three things were named:
@@ -54,8 +54,41 @@ The band's edge is a step in the ground (the cover's spline rounds it over 0.1 m
 - **A law whose own depth differs from the cover's.** The new-snow preset's envelope keeps its 10 cm, so new snow 50 mm deep is a 10 cm law stopped at 50 mm.
 - **Ground other than rock.** Under a piste the "ground" is often old snow. That is stage 2 (snow by location) and phase 2 (layers).
 
+## Stage 2: snow by location (built)
+One world now holds several snows: groomed piste, its edge, the powder beyond, a wind slab.
+- **The map** (`cover::SnowMap`, set with `Snow::set_map`): a class per node of a plan grid, read at the nearest node, and a palette of snowpacks. Class 0 is the world's own snowpack (`Snow::pack`); class k is `palette[k − 1]`. The generator's grid would be 5–10 m. The bench uses 0.5 m.
+- **Each ski element takes one snow per step** (≤ 9 cm long): the class at its centre at the step's guess. Every pass, the evaluation and the commit of that step use it: the column law, the crush front's density, the friction, the reload and decay tables. A boundary is sharp to within an element. This is a numerical choice, like the element's frame (0024).
+- **Each snow has its own column grid** (`Snow::grids`), at its own cell (`Snowpack::plan_cell`), rounded down to the world grid's cell times a power of two. An element reads and writes its snow's grid.
+  - **Why:** one grid at the finest snow's cell made new snow unaffordable. 10 cm of new snow on Stuben's 0.5 mm grid had not finished 4 s of skiing after 12 minutes, against 16 s on its own 2 mm grid (the cell bounds are 0.5–2 mm, so 16× the columns, and more in the sweep).
+  - **The cost of separate grids:** memory does not cross a boundary. A track that runs from one snow into another starts fresh in the second, and its columns in the first stay where they were. Physically the snow changes there anyway. The error is confined to the boundary.
+  - **Recentring** (`World::shift_origin`) moves by whole tiles of the coarsest grid. The cells are powers of two apart, so that is whole tiles of every grid (`Shift::at_cell`). With no map, the move is unchanged.
+- **Snows of a world must share `series`** (the columns keep one kind of state, 0022). This is asserted.
+- **The step must suit the hardest snow** the skis can reach. The bench takes the shorter of the two snows' `step_limit`.
+- **The ground (stage 1) takes the local snow's** densities and friction.
+
+### Measured (skier on legs, 4 s; the other snow from 3 m ahead of the skis' middle unless stated)
+| Run | End speed | Distance | Peak load | Reading |
+|---|---|---|---|---|
+| Straight, 15°, 10 m/s, all Stuben | 16.8 m/s | 54.2 m | 1.0 W | reference |
+| Same, all new snow (10 cm) | 15.4 m/s | 51.6 m | 1.1 W | reference |
+| Stuben into new snow | 15.5 m/s | 51.9 m | 1.9 W | The skis ride at the piste's surface. Ahead, the new snow's surface is at the same height, so the shovel plows into 5 cm of fresh: a jolt of 1.9 W, then the new snow's speed. |
+| New snow onto Stuben | 16.5 m/s | 53.1 m | 2.0 W, 0.05 s of air | Sunk about 5 cm, the skis meet the piste as a 5 cm step and are thrown up onto it. |
+| Stuben with a 1 m strip of new snow | 16.7 m/s | 54.0 m | 1.2 W, 0.02 s of air | A short drag and a small hop |
+| Carve, 35° edge, flat, 8 m/s: Stuben / new snow / Stuben into new snow at 2 m | 5.0 / 4.6 / 4.6 m/s | | 1.4 / 1.4 / 1.9 W | R_path 21.6 / 23.0 / 23.0 m: once in the new snow, the carve is the new snow's |
+
+**Checks:**
+- A map whose other snow is never reached (1 km ahead) gives readings identical to no map.
+- Recentring every 5 m, with grids of 0.5 and 2 mm, matches the run without recentring to the readings' precision, as recentring does without a map. That covers both directions of crossing.
+- Unit tests: nearest-node classes and shifts; grid cells at powers of two; per-grid shifts by whole tiles.
+
+**What the bench leaves to the generator:** both snows' surfaces lie at one height here. A real piste edge rarely does: grooming lowers the surface, and fresh snow raises the snow beside it. The terrain is the snow's surface (stage 1), so the generator sets those heights, and the physics does the rest. The 5 cm step from new snow onto the piste is then the generator's to shape.
+
+### Stage 2 leaves out
+- **Blended boundaries:** classes are nearest-node. A transition (wind-affected, half-groomed) is another palette snow.
+- **The viewer** (`wasm/src/viewer.rs`) draws the world's own grid only.
+- **A track's memory across a boundary** (above).
+
 ## Plan for the later stages
-1. **Stage 2, snow by location:** a palette of snowpacks plus a class field on the cover's grid (nearest cell), so one world holds groomed piste, its edge and the powder beyond. Each ski element takes its snow from its centre at the step's guess, and the whole step uses it. Tables (reload, decay) per palette entry. With no classes, nothing changes.
-2. **Mechanics from state:** layers with a coupled crust, wet snow and its friction.
-3. **The snow-cover model:** exposure fields (elevation and temperature, sun, wind, shedding, forest, people), a weather scenario, a reduced snowpack of 3–5 layers per 5–10 m cell, output as grain classes. Its references were named from memory and are not yet checked, so none is cited as provenance: Fierz et al. 2009 (the international classification), Lehning et al. 2002 (SNOWPACK), Vionnet et al. 2012 (Crocus), Liston & Elder 2006 (SnowModel), Winstral et al. 2002 (the wind-shelter index Sx), Bernhardt & Schulz 2010 (SnowSlide), Hedstrom & Pomeroy 1998 (interception), Geldsetzer & Jamieson 2000 (density from hand hardness), Kietzig et al. 2010 (ice friction).
-4. **Live evolution:** the cover changing under play (tracks, scraping to the ground, sluff).
+1. **Mechanics from state:** layers with a coupled crust, wet snow and its friction.
+2. **The snow-cover model:** exposure fields (elevation and temperature, sun, wind, shedding, forest, people), a weather scenario, a reduced snowpack of 3–5 layers per 5–10 m cell, output as grain classes. Its references were named from memory and are not yet checked, so none is cited as provenance: Fierz et al. 2009 (the international classification), Lehning et al. 2002 (SNOWPACK), Vionnet et al. 2012 (Crocus), Liston & Elder 2006 (SnowModel), Winstral et al. 2002 (the wind-shelter index Sx), Bernhardt & Schulz 2010 (SnowSlide), Hedstrom & Pomeroy 1998 (interception), Geldsetzer & Jamieson 2000 (density from hand hardness), Kietzig et al. 2010 (ice friction).
+3. **Live evolution:** the cover changing under play (tracks, scraping to the ground, sluff).

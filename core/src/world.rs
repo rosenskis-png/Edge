@@ -209,8 +209,11 @@ impl World {
     pub fn shift_origin(&mut self, p: Vec3) -> Vec3 {
         let n = crate::snow::columns::Columns::tile_columns();
         let cell = self.snow.columns.cell();
-        let pitch = n as f64 * cell;
-        let (ti, tj) = ((p.x / pitch).round() as i64, (p.y / pitch).round() as i64);
+        // Whole tiles of the coarsest grid (another snow's, 0028): r of
+        // this grid's tiles each.
+        let r = (self.snow.max_cell() / cell).round() as i64;
+        let pitch = (n * r) as f64 * cell;
+        let (ti, tj) = ((p.x / pitch).round() as i64 * r, (p.y / pitch).round() as i64 * r);
         let cols = (ti * n, tj * n);
         let d = Vec3::new(cols.0 as f64 * cell, cols.1 as f64 * cell, (p.z * 1024.0).round() / 1024.0);
         let s = Shift { d, cols, tiles: (ti, tj) };

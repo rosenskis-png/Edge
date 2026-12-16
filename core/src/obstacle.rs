@@ -329,9 +329,11 @@ struct Ground<'a> {
 pub const GROUND_FILM: f64 = 0.002;
 
 impl<'a> Ground<'a> {
-    fn new(snow: &'a Snow, cover: &'a Cover) -> Self {
-        let (r0, r1) = densities(&snow.pack);
-        Self { snow, cover, crush: 1.0 - r0 / r1, left: r0 / r1, mu_snow: snow.pack.mu_kinetic }
+    /// Under snow of class `k` (0028 stage 2; 0 for the world's own).
+    fn new(snow: &'a Snow, cover: &'a Cover, k: u8) -> Self {
+        let pack = snow.pack_of(k);
+        let (r0, r1) = densities(pack);
+        Self { snow, cover, crush: 1.0 - r0 / r1, left: r0 / r1, mu_snow: pack.mu_kinetic }
     }
     /// Signed distance of p above the ground as the ski meets it (first
     /// order: the gap to the surface along its normal, less the depth at
@@ -370,7 +372,7 @@ pub struct ObstacleContact {
     /// Per term, the obstacles within reach this step (from the guess).
     cand: Vec<Vec<u32>>,
     /// Per term, whether the ground under the snow (0028) is within reach.
-    near_ground: Vec<bool>,
+    near_ground: Vec<Option<u8>>,
     reports: Vec<ObstacleReport>,
 }
 
@@ -436,7 +438,7 @@ impl ObstacleContact {
     }
     fn sync(&mut self) {
         self.cand.resize(self.terms.len(), Vec::new());
-        self.near_ground.resize(self.terms.len(), false);
+        self.near_ground.resize(self.terms.len(), None);
         self.reports.resize(self.terms.len(), ObstacleReport::default());
     }
     /// What each term touched in the last accepted step.
@@ -491,7 +493,7 @@ impl ObstacleContact {
             *w = Wrench::zero();
         }
         let cand = &self.cand[i];
-        let ground = if self.near_ground[i] { ctx.snow.cover.as_ref().map(|c| Ground::new(ctx.snow, c)) } else { None };
+        let ground = self.near_ground[i].and_then(|k| ctx.snow.cover.as_ref().map(|c| Ground::new(ctx.snow, c, k)));
         if cand.is_empty() && ground.is_none() {
             return;
         }
@@ -599,7 +601,7 @@ impl ForceSystem for ObstacleContact {
     crate::forward_terms!();
     fn begin_step(&mut self, ctx: &EvalCtx, guess: &[BodyState<f64>]) {
         let obs = &ctx.snow.obstacles;
-        let ground = ctx.snow.cover.as_ref().map(|c| Ground::new(ctx.snow, c));
+        let cover = ctx.snow.cover.as_ref();
         for (i, t) in self.terms.iter().enumerate() {
             let (c, extent, speed) = match t {
                 Term::Ski { a, b, extent, .. } => ((guess[*a].x + guess[*b].x) * 0.5, *extent, guess[*a].v.norm().max(guess[*b].v.norm())),
@@ -610,7 +612,14 @@ impl ForceSystem for ObstacleContact {
             // The ground acts on skis only: a body has no contact with
             // the snow over it (0027), so it would meet the ground
             // through the snow.
-            self.near_ground[i] = matches!(t, Term::Ski { .. }) && ground.as_ref().is_some_and(|g| g.distance(c).0 <= reach);
+            // The snow over the ground is the class at the element's centre.
+            self.near_ground[i] = match (t, cover) {
+                (Term::Ski { .. }, Some(cv)) => {
+                    let k = ctx.snow.class_at(c.x, c.y);
+                    (Ground::new(ctx.snow, cv, k).distance(c).0 <= reach).then_some(k)
+                }
+                _ => None,
+            };
             let cand = &mut self.cand[i];
             if obs.is_empty() {
                 cand.clear();
@@ -622,7 +631,7 @@ impl ForceSystem for ObstacleContact {
     fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
         for i in 0..self.terms.len() {
             let mut rep = ObstacleReport { term: i as u32, ..Default::default() };
-            if !self.cand[i].is_empty() || self.near_ground[i] {
+            if !self.cand[i].is_empty() || self.near_ground[i].is_some() {
                 let s = self.states_of(i, states);
                 let mut out = vec![Wrench::zero(); s.len()];
                 let mut acc = Acc::default();

@@ -53,6 +53,8 @@
 //! contact; OBSTTRACE=1 prints it every 5 steps to stderr. COVER=mm and
 //! BAND=depth,at,len[,width,dy] give the snow a depth over rock (0028;
 //! `obstacles`), and the ground's force reads with the obstacles'.
+//! SNOWMAP=name,at[,len,width,dy] puts another snow ahead (0028 stage 2;
+//! `snow_map`), on a grid of its own cell; the step takes the shorter.
 //!
 //! SET=free runs the free-running scenarios instead (`free_scenarios`:
 //! gravity and the edge hold alone, each for its own time), SET=all both.
@@ -406,6 +408,30 @@ fn obstacles(c: &mut Corner) -> Option<SystemId> {
     Some(c.world.add_system(Box::new(oc)))
 }
 
+/// SNOWMAP=name,at[,len,width,dy] (0028 stage 2): another snow (a preset
+/// name) from `at` m ahead of the skis' middle, `len` m along the run (to
+/// the end), `width` m across (all of it), `dy` mm to the left (0), on a
+/// class grid 0.5 m apart (nearest node: the edge falls half way between
+/// nodes). The world's own snow everywhere else.
+fn snow_map(c: &mut Corner) {
+    let Ok(spec) = std::env::var("SNOWMAP") else { return };
+    let mut it = spec.split(',');
+    let name = it.next().expect("SNOWMAP: a snow");
+    let v: Vec<f64> = it.map(|x| x.parse().expect("SNOWMAP: numbers after the snow")).collect();
+    let (at, len) = (v.first().copied().unwrap_or(3.0), v.get(1).copied().unwrap_or(1.0e4));
+    let (wid, dy) = (v.get(2).copied().unwrap_or(1.0e4), v.get(3).copied().unwrap_or(0.0) * 1e-3);
+    let nodes: Vec<usize> = skis(c).iter().flat_map(|(m, _)| m.bodies.iter().copied()).collect();
+    let p = nodes.iter().fold(Vec3::ZERO, |a, &b| a + c.world.bodies[b].x) * (1.0 / nodes.len() as f64);
+    let (sp, x0, y0, nx, ny) = (0.5, p.x - 10.0, p.y - 25.0, 321, 101);
+    let class = (0..nx * ny).map(|k| {
+        let (x, y) = (x0 + (k % nx) as f64 * sp, y0 + (k / nx) as f64 * sp);
+        u8::from(x >= p.x + at && x < p.x + at + len && (y - p.y - dy).abs() < 0.5 * wid)
+    });
+    let slope = c.world.snow.terrain.max_slope();
+    c.world.snow.set_map(edge_core::snow::cover::SnowMap::new([x0, y0], sp, nx, ny, class.collect(), vec![snowpack(name)]), slope);
+    println!("  snow map: {name} on a {} mm grid (the world's {} mm)", c.world.snow.grids[0].cell() * 1e3, c.world.snow.columns.cell() * 1e3);
+}
+
 /// A skier's body against rigid obstacles, per collider sphere: stiffness
 /// (N/m) and Hunt–Crossley damping (s/m). Estimates (0027).
 const BODY_K: f64 = 5.0e4;
@@ -608,7 +634,12 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     // And split a step wherever the solve strays more than STRAY (κ; 4,
     // 0: never) contact widths from its guess (`World::max_stray`).
     let stray = Some(env("STRAY").unwrap_or(STRAY_WIDTHS)).filter(|&k| k > 0.0).map(|k| k * pack.contact_width(ski.edge.radius, sc.edge.to_radians()));
-    let h = env("H").map_or(h_speed.min(pack.step_limit(ski.edge.radius, sc.edge.to_radians())), |x| x * 1e-3);
+    let mut h_snow = pack.step_limit(ski.edge.radius, sc.edge.to_radians());
+    // SNOWMAP: the step its other snow needs too (0028).
+    if let Some(name) = std::env::var("SNOWMAP").ok().and_then(|v| v.split(',').next().map(String::from)) {
+        h_snow = h_snow.min(snowpack(&name).step_limit(ski.edge.radius, sc.edge.to_radians()));
+    }
+    let h = env("H").map_or(h_speed.min(h_snow), |x| x * 1e-3);
     let spec = CornerSpec {
         ski,
         pack,
@@ -686,6 +717,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         let cell = c.world.snow.pack.plan_cell(c.world.snow.terrain.max_slope());
         c.world.snow.columns = Columns::new(cell);
     }
+    snow_map(&mut c);
     // An old track across the path (the coarse blocks' memory test, 0024):
     // a band 70 mm wide of memory TRACK mm deep, at 30° to the launch
     // heading (+x), crossing the line TRACK_AT m (1.2) ahead of the body,

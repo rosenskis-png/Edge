@@ -82,6 +82,19 @@ pub struct Shift {
     pub tiles: (i64, i64),
 }
 
+impl Shift {
+    /// The same move for a column grid of cell `cell` (another snow's grid,
+    /// decision 0028): its columns and tiles. The move is whole tiles of
+    /// the world's coarsest grid, whose cells are the world grid's times
+    /// powers of two.
+    pub fn at_cell(&self, cell: f64) -> Shift {
+        let n = crate::snow::columns::Columns::tile_columns();
+        let cols = ((self.d.x / cell).round() as i64, (self.d.y / cell).round() as i64);
+        assert!(cols.0 % n == 0 && cols.1 % n == 0, "a recentring moves every grid by whole tiles");
+        Shift { d: self.d, cols, tiles: (cols.0 / n, cols.1 / n) }
+    }
+}
+
 pub trait ForceSystem: Any + Send + Sync {
     fn name(&self) -> &str;
     fn term_count(&self) -> usize;

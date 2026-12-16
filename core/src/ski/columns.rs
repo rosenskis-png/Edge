@@ -596,6 +596,10 @@ struct Sweep {
     /// guess; `None` on level snow. Every pass of the step and its commit
     /// take this one.
     frame: Option<Frame>,
+    /// The element's snow for the step (0028): its class at the element's
+    /// centre at the guess ([`Snow::class_at`]); every pass of the step and
+    /// its commit take this one.
+    snow: u8,
     /// In a frame: the guess's vertices (in it), each with its anchor's
     /// plan point and its depth along the axis, for the step's first pass
     /// (taken where the vertex matches bit for bit, as `vz`).
@@ -919,11 +923,14 @@ pub struct ColumnContact {
     t: f64,
     /// Reload stiffness by column age for this step's evaluations (set in
     /// `begin_step`, decision 0019).
-    reload: crate::snow::columns::Reload,
+    /// One per snowpack of the world ([`Snow::pack_of`], 0028).
+    reload: Vec<crate::snow::columns::Reload>,
     /// The step's length (s) and the Kelvin strains' decay by stamp, for
     /// the series element (decision 0022; set in `begin_step`).
     step_h: f64,
-    decay: Decay,
+    decay: Vec<Decay>,
+    /// Each snow's grid cell at the last `begin_step` (0028).
+    cells: Vec<f64>,
     /// Columns in contact at the last commit.
     pub last_columns: usize,
     /// At the last commit: the snow force's inertial part (0021) and the
@@ -1059,9 +1066,10 @@ impl ColumnContact {
             passes: (0..ne).map(|_| Mutex::new(Pass::default())).collect(),
             begun: false,
             t: 0.0,
-            reload: Default::default(),
+            reload: vec![Default::default()],
             step_h: 0.0,
-            decay: Default::default(),
+            decay: vec![Default::default()],
+            cells: vec![0.0],
             last_columns: 0,
             last_inertia: Vec3::ZERO,
             last_front_mass: 0.0,
@@ -1094,8 +1102,9 @@ impl ColumnContact {
     /// its buffer.
     fn begin_task(&self, e: usize, ctx: &EvalCtx, guess: &[BodyState<f64>]) {
         let (a, b) = self.elem_states(e, guess);
-        let (h, decay) = Self::kelvin_clock(ctx);
-        self.scan_into(e, ctx.snow, &a, &b, (h, &decay), &mut self.sweep_buf[e].lock().expect("sweep"));
+        let k = Self::class_of(ctx.snow, &a, &b);
+        let (h, decay) = Self::kelvin_clock(ctx, k);
+        self.scan_into(e, ctx.snow, &a, &b, k, (h, &decay), &mut self.sweep_buf[e].lock().expect("sweep"));
     }
 
     /// Commit stage, element `e`: its evaluation (each element
@@ -1146,10 +1155,10 @@ impl ColumnContact {
             let flat: Vec<Vec3> = verts.iter().flatten().map(|&q| fr.as_ref().map_or(q, |f| f.point(q))).collect();
             let guard = self.passes[e].lock().expect("pass");
             if let Some(fr) = guard.frozen.as_ref() {
-                let law = ctx.snow.pack.column_eval_at(self.settings.round, self.step_h);
+                let law = ctx.snow.pack_of(self.sweeps[e].snow).column_eval_at(self.settings.round, self.step_h);
                 let mem = |x: f64, y: f64, z: f64| law.swept_memory(ctx.snow.surface(x, y) - z);
                 let (pressed, memory) = (|x: f64, y: f64| ctx.snow.relief.pressed(x, y), |b: f64| law.swept_memory(b));
-                let mut reader = ctx.snow.columns.reader_base(&mem, old_tracks(ctx.snow, &pressed, &memory));
+                let mut reader = ctx.snow.columns_of(self.sweeps[e].snow).reader_base(&mem, old_tracks(ctx.snow, &pressed, &memory));
                 for ft in &fr.tris {
                     let pl = lower_plane(&flat, ft.t3);
                     for w in &fr.cols[ft.cols.0..ft.cols.1] {
@@ -1307,30 +1316,41 @@ impl ColumnContact {
     /// and where on the sweep that was, and the plan boxes of the sweeps.
     fn scan(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>) -> Sweep {
         let mut sw = Sweep::default();
-        self.scan_into(e, snow, a, b, (self.step_h, &self.decay), &mut sw);
+        let k = Self::class_of(snow, a, b);
+        let decay = self.decay.get(k as usize).cloned().unwrap_or_default();
+        // (The tables are this step's, from begin_step.)
+        self.scan_into(e, snow, a, b, k, (self.step_h, &decay), &mut sw);
         sw
     }
     /// The step's length and, under the series element (decision 0022),
     /// the Kelvin strains' decay by stamp for forces at the step's end.
-    fn kelvin_clock(ctx: &EvalCtx) -> (f64, Decay) {
-        let decay = if ctx.snow.pack.series { ctx.snow.columns.decay_table(ctx.t, &ctx.snow.pack) } else { Decay::default() };
+    fn kelvin_clock(ctx: &EvalCtx, k: u8) -> (f64, Decay) {
+        let pack = ctx.snow.pack_of(k);
+        let decay = if pack.series { ctx.snow.columns_of(k).decay_table(ctx.t, pack) } else { Decay::default() };
         (ctx.h, decay)
+    }
+    /// The snow class of an element with node poses `a`, `b` (0028): the
+    /// class at its centre.
+    #[inline]
+    fn class_of(snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>) -> u8 {
+        if snow.map.is_none() { 0 } else { snow.class_at(0.5 * (a.x.x + b.x.x), 0.5 * (a.x.y + b.x.y)) }
     }
     /// A column's memory δ_p and, under the series element, its Kelvin
     /// strain decayed to the step's end, E·x₀ (else its reload stiffness).
     #[inline]
-    fn column_state(&self, reader: &mut crate::snow::columns::Reader, law: &ColumnEval, decay: &Decay, ii: i64, jj: i64) -> (f64, f64) {
+    fn column_state(reader: &mut crate::snow::columns::Reader, law: &ColumnEval, reload: &crate::snow::columns::Reload, decay: &Decay, ii: i64, jj: i64) -> (f64, f64) {
         if law.is_series() {
             let (m, _, ks, x) = reader.get_kx(ii, jj);
             (m, if x > 0.0 { x as f64 * decay.of(ks) } else { 0.0 })
         } else {
             let (m, st) = reader.get_st(ii, jj);
-            (m, if m > 0.0 { law.ke * self.reload.of(st) } else { law.ke })
+            (m, if m > 0.0 { law.ke * reload.of(st) } else { law.ke })
         }
     }
     /// [`ColumnContact::scan`] into `sw`, reusing its allocations, with the
     /// step's [`Self::kelvin_clock`].
-    fn scan_into(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>, clock: (f64, &Decay), sw: &mut Sweep) {
+    #[allow(clippy::too_many_arguments)]
+    fn scan_into(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>, k: u8, clock: (f64, &Decay), sw: &mut Sweep) {
         let el = &self.elems[e];
         let mut cands = std::mem::take(&mut sw.map);
         cands.clear();
@@ -1343,6 +1363,7 @@ impl ColumnContact {
         sw.vz.clear();
         sw.vpd.clear();
         sw.frame = self.frame_at(snow, a, b);
+        sw.snow = k;
         if !self.settings.step_sweep || !el.rings.clone().all(|ri| self.start[ri].is_some()) {
             sw.map = cands;
             return;
@@ -1355,8 +1376,17 @@ impl ColumnContact {
         // a column's place on a quad is found in the frame's plane, at its
         // anchor.
         let fr = sw.frame;
-        let pack = &snow.pack;
-        let cols = &snow.columns;
+        let pack = snow.pack_of(k);
+        // The reload by age as last set (begin_step follows the scan).
+        let reload_owned;
+        let reload = match self.reload.get(k as usize) {
+            Some(r) => r,
+            None => {
+                reload_owned = crate::snow::columns::Reload::default();
+                &reload_owned
+            }
+        };
+        let cols = snow.columns_of(k);
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         let slack = snow.terrain.curvature_bound();
         let lift = relief_lift(snow);
@@ -1576,7 +1606,7 @@ impl ColumnContact {
                 if bd <= 0.0 {
                     return None;
                 }
-                let (m, xe) = self.column_state(&mut reader, &law, clock.1, ii, jj);
+                let (m, xe) = Self::column_state(&mut reader, &law, reload, clock.1, ii, jj);
                 law.kel_sweeps(bd, m, xe)?;
                 xe
             } else {
@@ -1755,10 +1785,11 @@ impl ColumnContact {
         out.max_sink = 0.0;
         let el = &self.elems[e];
         let first_ring = el.rings.start;
-        let pack = &snow.pack;
+        let pack = snow.pack_of(sw.snow);
+        let (reload, decay) = (&self.reload[sw.snow as usize], &self.decay[sw.snow as usize]);
         let law = pack.column_eval_at(self.settings.round, self.step_h);
         let series = law.is_series();
-        let cols = &snow.columns;
+        let cols = snow.columns_of(sw.snow);
         let c = cols.cell();
         let nr = el.rings.len();
         let nv = self.sections[first_ring].len();
@@ -1834,7 +1865,7 @@ impl ColumnContact {
         };
         let coarse_ok = decide && kmax > 1 && half == 0.0 && !all_dual && dmax_el > 0.0;
         let tol = dmax_el / self.settings.coarse_res;
-        let moved = snow.columns.moved();
+        let moved = cols.moved();
         // The blocks' memory test (below); `COL_SPREAD=0` skips it, to
         // compare.
         static SPREAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2089,7 +2120,7 @@ impl ColumnContact {
                                     // its anchor in the frame, at the surface.
                                     let (x, y, zg) = col_pos(fr.as_ref(), x, y, snow);
                                     let (xr, yr) = (x - o_x, y - o_y);
-                                    let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ii, jj);
+                                    let (m, kr) = Self::column_state(&mut reader, &law, reload, decay, ii, jj);
                                     // Contact onset: the memory, or under the series
                                     // element the memory and its Kelvin strain (the
                                     // age rule's aged onset lies above δ_p as well).
@@ -2334,7 +2365,7 @@ impl ColumnContact {
                                 if spread_ok {
                                     let (mut alo, mut ahi) = (f64::INFINITY, f64::NEG_INFINITY);
                                     blk.each(oi, oj, |i, j| {
-                                        let (m, kr) = self.column_state(&mut reader, &law, &self.decay, i, j);
+                                        let (m, kr) = Self::column_state(&mut reader, &law, reload, decay, i, j);
                                         let a = if series { m + kr } else { m };
                                         alo = alo.min(a);
                                         ahi = ahi.max(a);
@@ -2344,7 +2375,7 @@ impl ColumnContact {
                                         continue;
                                     }
                                 }
-                                let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ri, rj);
+                                let (m, kr) = Self::column_state(&mut reader, &law, reload, decay, ri, rj);
                                 let a0 = if series { m + kr } else { m };
                                 let mut cached = None;
                                 let mut zs = al + be * xr + ga * yr;
@@ -2465,10 +2496,11 @@ impl ColumnContact {
         let el = &self.elems[e];
         let first_ring = el.rings.start;
         let nv = self.sections[first_ring].len();
-        let law = snow.pack.column_eval_at(self.settings.round, self.step_h);
+        let pack = snow.pack_of(self.sweeps[e].snow);
+        let law = pack.column_eval_at(self.settings.round, self.step_h);
         let series = law.is_series();
-        let half = 0.5 * self.settings.crease_filter * snow.columns.cell();
-        let inert_pack = self.settings.inertia && snow.pack.front_density() > 0.0;
+        let half = 0.5 * self.settings.crease_filter * snow.columns_of(self.sweeps[e].snow).cell();
+        let inert_pack = self.settings.inertia && pack.front_density() > 0.0;
         static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
         let last = |r: usize| self.ring_last[first_ring + r].map(|q| frm.as_ref().map_or(q, |f| f.point(q)));
@@ -2488,7 +2520,7 @@ impl ColumnContact {
             let (mut mo, mut mc, mut mi) = (Moments::default(), Moments::default(), Moments::default());
             let inert = inert_pack
                 && match (last(ft.j), last(ft.j + 1)) {
-                    (Some(a), Some(b)) => front_k(((pv[ft.j] - a) + (pv[ft.j + 1] - b)) * 0.5, nval * (1.0 / nval.norm()), law.eps, snow.pack.front_density(), h) > 0.0,
+                    (Some(a), Some(b)) => front_k(((pv[ft.j] - a) + (pv[ft.j + 1] - b)) * 0.5, nval * (1.0 / nval.norm()), law.eps, pack.front_density(), h) > 0.0,
                     _ => false,
                 };
             let cross = if law.is_linear() { &[][..] } else { &fr.cross[ft.cols.0..ft.cols.1] };
@@ -2548,7 +2580,7 @@ impl ColumnContact {
                             out.max_sink = out.max_sink.max(dv);
                             continue;
                         }
-                    } else if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(&snow.pack, bt) >= w.m + law.eps) {
+                    } else if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(pack, bt) >= w.m + law.eps) {
                         out.raises.push((w.ii, w.jj, bt, w.m));
                         out.ncols += 1;
                         out.max_sink = out.max_sink.max(dv);
@@ -2570,11 +2602,12 @@ impl ColumnContact {
     #[allow(clippy::too_many_arguments)]
     fn eval<T: Real>(&self, e: usize, snow: &Snow, a: &BodyState<T>, b: &BodyState<T>, h: f64, sw: &Sweep, cache: Option<&Mutex<Pass>>, mut collect: Option<&mut Collect>) -> ElemEval<T> {
         let el = &self.elems[e];
-        let pack = &snow.pack;
+        let pack = snow.pack_of(sw.snow);
+        let (reload, decay) = (&self.reload[sw.snow as usize], &self.decay[sw.snow as usize]);
         let law = pack.column_eval_at(self.settings.round, self.step_h);
         let series = law.is_series();
         let aged = !series && law.kfresh != law.ke;
-        let c = snow.columns.cell();
+        let c = snow.columns_of(sw.snow).cell();
         // On a slope the contact computes in the snow's frame (0024): ring
         // poses and vertices in it, forces back to the world. A column's
         // cross-section is its anchor's share of the surface, c²/n_z.
@@ -2819,13 +2852,13 @@ impl ColumnContact {
             if !pbraises.is_empty() {
                 let mem = |x: f64, y: f64, z: f64| law.swept_memory(snow.surface(x, y) - z);
                 let (pressed, memory) = (|x: f64, y: f64| snow.relief.pressed(x, y), |b: f64| law.swept_memory(b));
-                let mut reader = snow.columns.reader_base(&mem, old_tracks(snow, &pressed, &memory));
-                let c = snow.columns.cell();
+                let mut reader = snow.columns_of(sw.snow).reader_base(&mem, old_tracks(snow, &pressed, &memory));
+                let c = snow.columns_of(sw.snow).cell();
                 for &BRaise { ii, jj, b, x, y, zf, be, ga } in pbraises.iter() {
                     b.each(ii, jj, |i, j| {
                         let (xi, yi, zg) = col_pos(fr.as_ref(), (i as f64 + 0.5) * c, (j as f64 + 0.5) * c, snow);
                         let dv = zg - (zf + be * (xi - x) + ga * (yi - y));
-                        let (m, kr) = self.column_state(&mut reader, &law, &self.decay, i, j);
+                        let (m, kr) = Self::column_state(&mut reader, &law, reload, decay, i, j);
                         let a0 = if series { m + kr } else { m };
                         if dv <= a0 - law.eps {
                             return;
@@ -3336,8 +3369,13 @@ impl ForceSystem for ColumnContact {
                 p.spare = Some(f);
             }
         }
-        self.reload = ctx.snow.columns.reload_table(ctx.t, &ctx.snow.pack);
-        (self.step_h, self.decay) = Self::kelvin_clock(ctx);
+        let snow = ctx.snow;
+        assert!(snow.map.as_ref().is_none_or(|m| m.palette.iter().all(|p| p.series == snow.pack.series)), "the columns keep one kind of state: every snow of a world shares `series`");
+        assert_eq!(snow.grids.len() + 1, snow.classes(), "a snow map is set with Snow::set_map, which gives each snow its grid");
+        self.reload = (0..snow.classes() as u8).map(|k| snow.columns_of(k).reload_table(ctx.t, snow.pack_of(k))).collect();
+        self.decay = (0..snow.classes() as u8).map(|k| Self::kelvin_clock(ctx, k).1).collect();
+        self.cells = (0..snow.classes() as u8).map(|k| snow.columns_of(k).cell()).collect();
+        self.step_h = ctx.h;
         self.begun = true;
     }
     fn shift_origin(&mut self, s: &crate::system::Shift) {
@@ -3352,7 +3390,16 @@ impl ForceSystem for ColumnContact {
         for p in self.outline.iter_mut().chain(self.ahead.iter_mut().flatten()) {
             *p = [p[0] - d.x, p[1] - d.y];
         }
-        for (raises, tiles, xs) in self.pending.iter_mut().map(|m| m.get_mut().expect("raises")) {
+        // Each element's lists are in its snow's grid (0028).
+        for (e, (raises, tiles, xs)) in self.pending.iter_mut().map(|m| m.get_mut().expect("raises")).enumerate() {
+            let k = self.sweeps[e].snow as usize;
+            let own;
+            let s = if k == 0 {
+                s
+            } else {
+                own = s.at_cell(self.cells[k]);
+                &own
+            };
             for r in raises.iter_mut() {
                 (r.0, r.1) = (r.0 - s.cols.0, r.1 - s.cols.1);
             }
@@ -3386,7 +3433,6 @@ impl ForceSystem for ColumnContact {
             });
         }
         self.begun = false;
-        let pack = ctx.snow.pack.clone();
         let evs: Vec<CommitOut> = self.commit_out.iter_mut().map(|m| m.get_mut().expect("commit").take().expect("commit task")).collect();
         let max_sinkage = evs.iter().fold(0.0f64, |m, (_, c, ..)| m.max(c.max_sinkage));
         let mut columns = 0;
@@ -3398,6 +3444,7 @@ impl ForceSystem for ColumnContact {
             columns += col.columns;
             self.last_inertia += ev.inertia;
             self.last_front_mass += ev.front_mass;
+            let pack = ctx.snow.pack_of(self.sweeps[e].snow);
             let br = &mut self.bristles[e];
             if ev.load <= 0.0 {
                 *br = Bristle::default();
@@ -3437,21 +3484,27 @@ impl ForceSystem for ColumnContact {
     }
     /// Raises, swept patches, the outline and the regions ahead; the world
     /// then forgets and settles once for every ski ([`Snow::finish_step`]).
+    /// With snow by location (0028), each element's into its snow's grid;
+    /// every grid keeps the columns near the skis.
     fn imprint(&self, _states: &[BodyState<f64>], snow: &mut Snow) {
-        let columns = &mut snow.columns;
         use crate::stats::{self, phase};
-        let t0 = crate::stats::mark();
-        columns.set_time(self.t);
-        let lists: Vec<_> = self.pending.iter().map(|m| m.lock().expect("raises")).collect();
-        columns.raise_lists(&lists.iter().map(|l| &**l).collect::<Vec<_>>());
-        phase(stats::RAISE, t0);
-        for sw in &self.sweeps {
-            for &p in &sw.patches {
-                columns.sweep(p);
+        let classes = snow.classes() as u8;
+        for k in 0..classes {
+            let columns = snow.columns_of_mut(k);
+            let mine = |e: usize| classes == 1 || self.sweeps[e].snow == k;
+            let t0 = crate::stats::mark();
+            columns.set_time(self.t);
+            let lists: Vec<_> = self.pending.iter().enumerate().filter(|&(e, _)| mine(e)).map(|(_, m)| m.lock().expect("raises")).collect();
+            columns.raise_lists(&lists.iter().map(|l| &**l).collect::<Vec<_>>());
+            phase(stats::RAISE, t0);
+            for (_, sw) in self.sweeps.iter().enumerate().filter(|&(e, _)| mine(e)) {
+                for &p in &sw.patches {
+                    columns.sweep(p);
+                }
             }
+            columns.keep(self.t, &self.outline, self.reach);
+            columns.ahead(&self.ahead, SWEEP_MARGIN);
         }
-        columns.keep(self.t, &self.outline, self.reach);
-        columns.ahead(&self.ahead, SWEEP_MARGIN);
     }
     crate::forward_terms!();
 }

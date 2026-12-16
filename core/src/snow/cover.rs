@@ -78,6 +78,43 @@ impl Cover {
     }
 }
 
+/// Which snow lies where (decision 0028, stage 2): a class per node of a
+/// plan grid, read at the nearest node (the edge's class beyond the grid).
+/// Class 0 is the world's own snowpack ([`super::Snow::pack`]); class
+/// k ≥ 1 is `palette[k − 1]`. A ski element takes one class per step, from
+/// its centre at the step's guess, so a boundary is sharp to within an
+/// element's length.
+#[derive(Clone, Debug)]
+pub struct SnowMap {
+    /// World plan position of node (0, 0).
+    pub origin: [f64; 2],
+    pub spacing: f64,
+    pub nx: usize,
+    pub ny: usize,
+    /// Row-major classes, x fastest.
+    pub class: Arc<Vec<u8>>,
+    pub palette: Vec<super::Snowpack>,
+}
+
+impl SnowMap {
+    pub fn new(origin: [f64; 2], spacing: f64, nx: usize, ny: usize, class: Vec<u8>, palette: Vec<super::Snowpack>) -> Self {
+        assert!(spacing > 0.0 && nx > 0 && ny > 0 && class.len() == nx * ny, "a class per node");
+        assert!(palette.len() < 255 && class.iter().all(|&k| (k as usize) <= palette.len()), "every class names the world's snow (0) or a palette entry");
+        Self { origin, spacing, nx, ny, class: Arc::new(class), palette }
+    }
+    /// The class at plan point (x, y): the nearest node's.
+    #[inline]
+    pub fn class_at(&self, x: f64, y: f64) -> u8 {
+        let i = ((x - self.origin[0]) / self.spacing + 0.5).floor().clamp(0.0, (self.nx - 1) as f64) as usize;
+        let j = ((y - self.origin[1]) / self.spacing + 0.5).floor().clamp(0.0, (self.ny - 1) as f64) as usize;
+        self.class[j * self.nx + i]
+    }
+    /// The world's origin moved to d: every position becomes x − d.
+    pub fn shift(&mut self, d: Vec3) {
+        self.origin = [self.origin[0] - d.x, self.origin[1] - d.y];
+    }
+}
+
 /// The densities that set where a ski meets the ground, from a snowpack:
 /// its ρ₀ and crushed ρ₁, or the piste's (450 → 700 kg/m³, 0021) for a
 /// snowpack whose inertia is off (ρ₀ = 0).
@@ -98,5 +135,16 @@ mod tests {
         f.shift(Vec3::new(5.0, -3.0, 0.0));
         assert!((f.depth(7.5, 25.5) - d0).abs() < 1e-12, "the field moves with the world");
         assert!(Cover::stop(0.1, 450.0, 700.0) > 0.035 && Cover::stop(0.1, 450.0, 700.0) < 0.036);
+    }
+
+    #[test]
+    fn map_reads_nearest_and_shifts() {
+        let pal = vec![super::super::Snowpack::new_snow_10()];
+        let mut m = SnowMap::new([0.0, 0.0], 5.0, 3, 2, vec![0, 1, 0, 1, 1, 0], pal);
+        assert_eq!((m.class_at(2.4, 0.0), m.class_at(2.6, 0.0), m.class_at(7.4, 1.0), m.class_at(7.6, 1.0)), (0, 1, 1, 0));
+        assert_eq!((m.class_at(-50.0, 2.6), m.class_at(50.0, 50.0)), (1, 0), "the edge's class beyond the grid");
+        m.shift(Vec3::new(5.0, 0.0, 0.0));
+        assert_eq!((m.class_at(-2.6, 0.0), m.class_at(-2.4, 0.0)), (0, 1));
+        assert_eq!(m.class_at(0.1, 0.0), 1);
     }
 }
