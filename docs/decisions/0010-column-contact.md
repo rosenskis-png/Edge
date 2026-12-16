@@ -127,6 +127,43 @@ The carve pays ≈ 0.16 ms for the wetted-band bookkeeping. In the skid the forc
   - sinkage 0.12 mm on Stuben, 0.04 mm on hard.
   
   The 5° and 175° slip runs and the e20 and e35 carves also read the same at 2 mm as at 0.5 mm: R_path 24.9 / 22.2 against 24.9 / 22.1 m. The cost is where they part. At 2 mm the flat runs are 7–9× cheaper per step (the 5° slip 34.3 → 4.6 ms, standing on Stuben about 40 → 3.7 ms), with Newton iterations up from 2.2 to 3.6. The carves are no cheaper (e35 4.6 → 3.6 ms, iterations 2.8 → 4.5, line search 0.02 → 0.37), and 1 mm drifts the steep and wavy carves by 1–4 % ("A cell per snow"). So the cell a contact needs follows its width: a whole base resolves at 2 mm, an edge's strip needs 0.5 mm. That points to cells set per contact (a coarse lattice under wide faces, the fine one at the edges) rather than per snow. Not built. The memory and the sweep are the hard parts.
+- **Built: blocks under the flat base (`ColumnSettings::coarse`, off by default; 2026-12-16).** The cells set per contact that the cell study points to, without a second grid. The memory stays on the 0.5 mm grid; only the pressure integral is sampled.
+  - A face whose depth changes little across a block takes blocks of k×k columns (k odd, at most `coarse`), aligned on the grid. The step's first full pass, at the guess, gives each lower face the largest k with |∇d|·k·c ≤ d_max/N, d_max being the element's deepest vertex and N = `coarse_res` = 8. The strides then hold for the step, so the residual stays continuous in Newton.
+  - Each row's columns inside the face are found exactly as before and counted into their blocks. A block's count is the number of the face's own columns in it, held as a bit mask (`Blk`). So every column still belongs to one face, and the faces' areas are the fine grid's.
+  - One column per block, the one nearest the centroid of the face's columns in it, gives the depth, the state and the pressure. The moments take that pressure times the count, at that column, so the Jacobian stays exact.
+  - The commit evaluates each of a block's columns as a plain column: its own depth under the block's face, its own memory and Kelvin strain, and the fine grid's update (`BRaise`). So the snow's state evolves exactly as on the fine grid at the same poses. That costs about 0.7 ms per step on the glide (5 %).
+  - Blocks that hold a column swept this step go one by one, as do faces under the crease filter or the dual check.
+  - Off, the output is bit-identical (golden plain and threads, the free catalogue set).
+- **What it gives** (k = 5, one thread, Stuben, against the 0.5 mm grid):
+
+  | Run | ms per step | Newton iterations |
+  |---|---|---|
+  | straight glide | 27.4 → 12.5 (2.2×) | 2.18 → 3.59 |
+  | 5° slip | 30.4 → 15.3 (2.0×) | |
+  | uphill stall | 21.1 → 12.2 (1.7×) | |
+  | glide-out | 19.9 → 12.1 (1.65×) | |
+  | 150 m roller | 37.8 → 21.5 (1.76×) | |
+  | 1000 m dip | 33.8 → 22.7 (1.5×) | |
+  | standing, soft | 27.6 → 13.0 | |
+  | standing, Stuben | 28.6 → 11.5 | |
+  | standing, hard | 16.6 → 9.9 | |
+
+  - Carves, skids and hockey stops keep their strides at 1 and cost the same within noise (e20 4.67 → 4.74 ms, e35 4.74 → 4.33).
+  - The behaviour lines are identical, or move in the last printed digit: the roller's air 0.60 → 0.59 s; the 45° skid's run 24.2 → 24.4 m and R_path 2.8 → 2.9 m; the hockey stop 16.3 → 16.2 m.
+  - The catalogue reads 13 pass / 1 fail on both, the same checks.
+- **Why it is 2×, not the cell study's 7–9×.**
+  - Under a moving flat ski Newton needs more iterations. A uniform 2.5 mm cell, with no blocks, does the same. The trace shows why: the residual at the predicted state is about 100× larger, about 1e-2 against 1e-4 at 0.5 mm. So at a 2–2.5 mm resolution the force jitters from step to step, and the first Newton step lands outside its quadratic range.
+  - A standing ski keeps its iterations, which is why the stands gain the most.
+  - The fine grid's other costs stay: the edges, the swept trail, the commit and the raise.
+- **Where the jitter comes from** (`COL_DUMP=t` writes each frozen column's state and pressure at the commit of time t).
+  - Under a gliding base on Stuben, with the series element, only about 15 % of the recorded columns carry load, and all of them sit within about 1 µm of their onset (δ_p plus the Kelvin strain).
+  - In a forebody element, the interior load rides in one full-width band about 10 mm long, the ring spacing, plus strips along the edges. The rest of the base hovers a micrometre or so above its own track.
+  - Between rings the base is a flat facet, which lies about κL²/8 ≈ 0.6 µm off the bent ski's arc. That is the same scale as the onset. But halving the ring spacing cut the residual at the prediction only to 4–8e-3, and iterations to 3.44 from 3.68. So facets are part of the cause, not all of it.
+  - Integral readings do not see this banding (μ, sinkage and the stands all converge in cell and ring spacing). But it decides where along the base a flat ski's load lies, at the 1 cm scale. Open.
+- **Tried and dropped.**
+  - Rounding each block's law over its columns' depth spread. It had no effect, because that spread is about 1 µm on a flat base.
+  - Writing a block's memory to all its columns at its own depth. It gave the same iterations, so a memory mismatch was not the cause. Per-column commits replaced it, because the contact is decided at the micrometre.
+- **Off by default.** It halves the cost of the costliest case and leaves every reading in place, but it changes the digests. Its jitter is not understood, and the skier set and the other snows are not yet compared. To turn it on: `coarse: 5` (benches: `COARSE=5`, `COARSE_N`).
 - **Tried and not kept: a longer step for a flat ski.** At h = 4 and 8 ms the flat runs keep their glide (μ 0.040), the stall (3.36 s), the glide-out (12.07–12.11 s), the dip (1.58 W) and the stands within 1–3 %. Stuben's sinkage was 0.12 / 0.10 / 0.09 mm at 2 / 4 / 8 ms. Cost per simulated second falls 5.3 → 3.6 → 1.3 ms/ms on the roller jump. But leaving a crest is not converged at long steps: the 150 m roller at 11 m/s flies 0.65 / 0.64 / 0.60 / 0.37 / 0.24 s at h = 0.5 / 1 / 2 / 4 / 8 ms. The step limit's 2 ms cap stays. (The 400 m roller jump landed 15° yawed at 2 ms and straight at 4 and 8 ms. A flat ski is nearly yaw-neutral (0019), so that landing is sensitive, and it says nothing about the step.)
 
 ## Rules and priors changed (under the user's 2026-12-08 grant)

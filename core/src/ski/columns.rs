@@ -103,6 +103,12 @@ pub struct ColumnSettings {
     /// commit, ρ* = [`Snowpack::front_density`]. On by default; a snow
     /// with no density has none.
     pub inertia: bool,
+    /// Largest stride k (odd; 1: off) of the coarse blocks under faces whose
+    /// depth varies little across a block (see [`Blk`]).
+    pub coarse: u8,
+    /// Blocks across the element's depth range a coarse face must keep: a
+    /// face's stride k needs |∇d|·k·c ≤ d_max/`coarse_res`.
+    pub coarse_res: f64,
 }
 
 /// Default [`ColumnSettings::round`] (decision 0010, 2026-12-09): 1 µm
@@ -111,7 +117,7 @@ pub const COLUMN_ROUND: f64 = 1.0e-6;
 
 impl Default for ColumnSettings {
     fn default() -> Self {
-        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false, round: COLUMN_ROUND, inertia: true }
+        Self { ring_spacing: 0.01, step_sweep: true, crease_filter: 0.0, filter_depth: false, round: COLUMN_ROUND, inertia: true, coarse: 1, coarse_res: 8.0 }
     }
 }
 
@@ -534,15 +540,65 @@ struct Pass {
     rel: Vec<usize>,
     /// Plain columns in contact, their sinkage δ and memory δ_p.
     raises: Vec<(i64, i64, f64, f64)>,
+    /// Blocks ([`Blk`]): each of their columns is committed as a plain
+    /// column under the block's face.
+    braises: Vec<BRaise>,
     /// The same under the series element (decision 0022).
     kraises: Vec<KCol>,
     ncols: usize,
     max_sink: f64,
+    /// Each lower triangle's block stride for the step ([`Blk`]; by
+    /// (j·nv + k)·2 + t, t the quad's triangle), set by the step's first
+    /// full pass (at the guess) and kept by its later ones, so that the
+    /// residual stays continuous in Newton; `strides_set` from then.
+    strides: Vec<u8>,
+    strides_set: bool,
     /// This step's column lists, recorded by the last full pass.
     frozen: Option<Frozen>,
     /// The last step's lists, cleared: their allocations, for the next
     /// recording.
     spare: Option<Frozen>,
+}
+
+/// The columns one evaluation stands for: the k×k block of the grid from
+/// its origin (ii, jj), the bits of `mask` (row-major, bit r·k + s for
+/// column (ii + s, jj + r)) those of its face's own columns; k = 1 and
+/// mask 1 for one column.
+///
+/// Under a face whose depth varies little across a block (the flat base
+/// on a wide contact, decision 0010), one column state and one depth, at
+/// the centroid of the face's columns in the block, stand for all of them:
+/// the face's moments take that column's pressure times their count, and
+/// the commit writes its memory to each of them. Every column still
+/// belongs to exactly one face (its centre's), and the block is aligned on
+/// the grid, so the faces' areas and their first moments are those of the
+/// fine grid; only the depth and the memory are sampled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Blk {
+    k: u8,
+    mask: u64,
+}
+
+impl Blk {
+    const ONE: Blk = Blk { k: 1, mask: 1 };
+    /// How many columns.
+    fn n(self) -> u32 {
+        self.mask.count_ones()
+    }
+    /// Each column, from origin (ii, jj).
+    #[inline]
+    fn each(self, ii: i64, jj: i64, mut f: impl FnMut(i64, i64)) {
+        if self.k == 1 {
+            f(ii, jj);
+            return;
+        }
+        let (k, mut m) = (self.k as u32, self.mask);
+        while m != 0 {
+            let b = m.trailing_zeros();
+            f(ii + (b % k) as i64, jj + (b / k) as i64);
+            m &= m - 1;
+        }
+    }
 }
 
 /// A column for the commit under the series element (decision 0022): its
@@ -557,6 +613,20 @@ struct KCol {
     xe: f64,
     c: Cross,
     load: bool,
+}
+
+/// A block ([`Blk`]) for the commit: its columns, and its face's plane
+/// through (x, y, zf) (its evaluated column) with slopes `be`, `ga`.
+#[derive(Clone, Copy, Debug)]
+struct BRaise {
+    ii: i64,
+    jj: i64,
+    b: Blk,
+    x: f64,
+    y: f64,
+    zf: f64,
+    be: f64,
+    ga: f64,
 }
 
 /// The columns a full f64 pass found under each lower triangle, within
@@ -620,6 +690,9 @@ struct FCol {
     /// As [`SweptCol::kr`].
     kr: f64,
     near: (u32, u32),
+    /// The columns it stands for, from (ii, jj): at (x, y) the centroid of
+    /// their centres.
+    b: Blk,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -927,6 +1000,29 @@ impl ColumnContact {
             poses.push(p);
             vs.clear();
             vs.extend(self.sections[ri].verts.iter().map(|v| p + rot.mul_vec(Vec3::new(0.0, v[0], v[1]))));
+        }
+        // Diagnostic (`COL_DUMP=t`): each frozen column's state and pressure
+        // at the commit of time t, on stderr.
+        static DUMP: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+        if let Some(tt) = *DUMP.get_or_init(|| std::env::var("COL_DUMP").ok().and_then(|v| v.parse::<f64>().ok()))
+            && (ctx.t - tt).abs() < 0.5 * ctx.h
+        {
+            let flat: Vec<Vec3> = verts.iter().flatten().copied().collect();
+            let guard = self.passes[e].lock().expect("pass");
+            if let Some(fr) = guard.frozen.as_ref() {
+                let law = ctx.snow.pack.column_eval_at(self.settings.round, self.step_h);
+                let mem = |x: f64, y: f64, z: f64| law.swept_memory(ctx.snow.terrain.height(x, y) - z);
+                let mut reader = ctx.snow.columns.reader_with(&mem);
+                for ft in &fr.tris {
+                    let pl = lower_plane(&flat, ft.t3);
+                    for w in &fr.cols[ft.cols.0..ft.cols.1] {
+                        let dv = w.zg - (pl[0] + pl[1] * w.x + pl[2] * w.y);
+                        let (p, kp, ds) = if law.is_series() { law.kel_pressure_at(dv, w.m, w.kr, &law.cross(w.m)) } else { law.pressure_k_at(dv, w.m, w.kr, &law.cross(w.m)) };
+                        let (_, st) = reader.get_st(w.ii, w.jj);
+                        eprintln!("DUMP {e} {} {} {} {} {:.6e} {:.6e} {:.6e} {:.6e} {:.4e} {:.4e} {st}", w.ii, w.jj, ft.k, w.b.n(), dv, w.m, ds, w.kr, p, kp);
+                    }
+                }
+            }
         }
         let pose = |ri: usize| -> Vec3 {
             if el.rings.contains(&ri) {
@@ -1406,6 +1502,7 @@ impl ColumnContact {
         out.rel.clear();
         out.raises.clear();
         out.kraises.clear();
+        out.braises.clear();
         out.ncols = 0;
         out.max_sink = 0.0;
         let el = &self.elems[e];
@@ -1438,6 +1535,23 @@ impl ColumnContact {
                 h - q.z
             })
             .collect();
+        // The block strides ([`Blk`]): decided by the step's first full
+        // pass, the largest odd k ≤ `coarse` at which a face's depth changes
+        // by no more than d_max/`coarse_res` across a block,
+        // |∇d|·k·c ≤ d_max/N, d_max the element's deepest vertex. Not under
+        // the crease filter or the dual check, nor with no depth below the
+        // surface.
+        let decide = !out.strides_set;
+        if decide {
+            out.strides.clear();
+            out.strides.resize((nr - 1) * nv * 2, 1);
+            out.strides_set = true;
+        }
+        // At most 7: a block's mask holds its k² columns in a u64.
+        let kmax = (self.settings.coarse | 1).min(7);
+        let dmax_el = dz.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x));
+        let coarse_ok = decide && kmax > 1 && half == 0.0 && !all_dual && dmax_el > 0.0;
+        let tol = dmax_el / self.settings.coarse_res;
         // Crushing friction: travel since the last commit.
         let travel = |r: usize| -> Option<Vec3> { self.ring_last[first_ring + r].map(|q0| pv[r] - q0) };
         // The crush front's momentum (0021): only with a travel to give
@@ -1449,6 +1563,9 @@ impl ColumnContact {
         let band = crease_band();
         let inv_c = 1.0 / c;
         let (mut nrows, mut nvisits) = (0u64, 0u64);
+        // Per block of a band of rows: columns, Σi, Σj, mask (`Blk`), and
+        // whether it holds a column swept this step.
+        let mut blocks: Vec<(i64, i64, i64, u64, bool)> = Vec::new();
         let mut strip_lower: Vec<(u32, [f64; 4])> = rec.as_deref_mut().map(|r| std::mem::take(&mut r.strip_lower)).unwrap_or_default();
         for j in 0..nr - 1 {
             let tr_v = match (travel(j), travel(j + 1)) {
@@ -1498,7 +1615,7 @@ impl ColumnContact {
                 // Outward normal of face k at ring j (for orientation).
                 let sec = &self.sections[first_ring + j];
                 let outn = rvs[j].mul_vec(Vec3::new(0.0, sec.normals[k][0], sec.normals[k][1]));
-                for tri in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
+                for (t, tri) in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]].into_iter().enumerate() {
                     let mut t3 = tri;
                     let nval = (vv[t3[1]] - vv[t3[0]]).cross(vv[t3[2]] - vv[t3[0]]);
                     let nval = if nval.dot(outn) < 0.0 {
@@ -1606,88 +1723,298 @@ impl ColumnContact {
                         (r[0] - p[0]) / (r[1] - p[1])
                     });
                     let inv_gx = 1.0 / gx;
-                    for jj in j0..=j1 {
-                        nrows += 1;
-                        // The triangle's span on this row: columns more
-                        // than a cell inside it are inside; the edge
-                        // function decides the rest.
-                        let y = (jj as f64 + 0.5) * c;
-                        let (mut xa, mut xb) = (f64::INFINITY, f64::NEG_INFINITY);
-                        for m in 0..3 {
-                            let (p, r) = (plan[m], plan[(m + 1) % 3]);
-                            let (da, db) = (p[1] - y, r[1] - y);
-                            if da * db > 0.0 {
-                                continue;
+                    // The columns of window [ilo, ihi] × [jlo, jhi] inside the
+                    // triangle, one by one.
+                    macro_rules! fine_rows {
+                        ($ilo:expr, $ihi:expr, $jlo:expr, $jhi:expr) => {
+                            for jj in $jlo..=$jhi {
+                                nrows += 1;
+                                // The triangle's span on this row: columns more
+                                // than a cell inside it are inside; the edge
+                                // function decides the rest.
+                                let y = (jj as f64 + 0.5) * c;
+                                let (mut xa, mut xb) = (f64::INFINITY, f64::NEG_INFINITY);
+                                for m in 0..3 {
+                                    let (p, r) = (plan[m], plan[(m + 1) % 3]);
+                                    let (da, db) = (p[1] - y, r[1] - y);
+                                    if da * db > 0.0 {
+                                        continue;
+                                    }
+                                    if da == db {
+                                        xa = xa.min(p[0].min(r[0]));
+                                        xb = xb.max(p[0].max(r[0]));
+                                    } else {
+                                        let xm = p[0] + (y - p[1]) * slope[m];
+                                        xa = xa.min(xm);
+                                        xb = xb.max(xm);
+                                    }
+                                }
+                                if xa > xb {
+                                    continue;
+                                }
+                                let (ia, ib) = range_inv(inv_c, xa - EDGE_TOL, xb + EDGE_TOL);
+                                let (ia, ib) = (ia.max($ilo), ib.min($ihi));
+                                if ia > ib {
+                                    continue;
+                                }
+                                let runs = if check_sweep { sw.row(jj) } else { &[] };
+                                let mut run = 0;
+                                // This row's depth d₀ + gx·(x − x₀) > floor.
+                                let d_row = d[0] + gy * (y - plan[0][1]);
+                                let (xc_lo, xc_hi) = if !clip {
+                                    (f64::NEG_INFINITY, f64::INFINITY)
+                                } else if gx > 0.0 {
+                                    (plan[0][0] + (floor - d_row) * inv_gx, f64::INFINITY)
+                                } else if gx < 0.0 {
+                                    (f64::NEG_INFINITY, plan[0][0] + (floor - d_row) * inv_gx)
+                                } else if d_row > floor {
+                                    (f64::NEG_INFINITY, f64::INFINITY)
+                                } else {
+                                    (f64::INFINITY, f64::NEG_INFINITY)
+                                };
+                                if (xc_lo > xb + EDGE_TOL || xc_hi < xa - EDGE_TOL) && runs.is_empty() {
+                                    continue;
+                                }
+                                for ii in ia..=ib {
+                                    let x = (ii as f64 + 0.5) * c;
+                                    while run < runs.len() && runs[run].1 < ii {
+                                        run += 1;
+                                    }
+                                    let cand = match runs.get(run) {
+                                        Some(&(r0, _, o)) if ii >= r0 => Some(sw.cands[o + (ii - r0) as usize]),
+                                        _ => None,
+                                    };
+                                    if cand.is_none() && (x < xc_lo || x > xc_hi) {
+                                        continue;
+                                    }
+                                    if (x - xa < EDGE_TOL || xb - x < EDGE_TOL) && !inside_cw(&plan, x, y) {
+                                        continue;
+                                    }
+                                    nvisits += 1;
+                                    let (xr, yr) = (x - o_x, y - o_y);
+                                    let zg = z0(x, y);
+                                    let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ii, jj);
+                                    // Contact onset: the memory, or under the series
+                                    // element the memory and its Kelvin strain (the
+                                    // age rule's aged onset lies above δ_p as well).
+                                    let a0 = if series { m + kr } else { m };
+                                    let near = has_rel
+                                        && out.rel[rel0..rel1].iter().any(|&ci| {
+                                            let cg = &creases[j][ci].1;
+                                            ((x - cg[0]) * cg[2] + (y - cg[1]) * cg[3]).abs() < half
+                                        });
+                                    let mut dv = zg - (al + be * xr + ga * yr);
+                                    let mut cached = None;
+                                    if let Some(r) = rec.as_deref_mut() {
+                                        if near || cand.is_some() || all_dual {
+                                            r.special.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
+                                        } else if dv > a0 - law.eps - mg {
+                                            let n0 = r.near_tris.len() as u32;
+                                            if crease_lines.iter().any(|&(a, b)| seg_dist(a, b, x, y) < band) {
+                                                for &(ti, bx) in &strip_lower {
+                                                    if x > bx[0] - band && x < bx[1] + band && y > bx[2] - band && y < bx[3] + band {
+                                                        r.near_tris.push(ti);
+                                                    }
+                                                }
+                                            }
+                                            r.cols.push(FCol { ii, jj, x, y, zg, m, kr, near: (n0, r.near_tris.len() as u32), b: Blk::ONE });
+                                            if !law.is_linear() {
+                                                let c = law.cross(m);
+                                                r.cross.push(c);
+                                                cached = Some(c);
+                                            }
+                                            // Its depth as the frozen pass will take
+                                            // it (under the highest nearby plane), so
+                                            // that the two passes agree at this pose.
+                                            if r.near_tris.len() as u32 > n0 {
+                                                let mut zs = al + be * xr + ga * yr;
+                                                for &ti in &r.near_tris[n0 as usize..] {
+                                                    let pl = lower_plane(vv, r.lower[ti as usize]);
+                                                    zs = zs.max(pl[0] + pl[1] * x + pl[2] * y);
+                                                }
+                                                dv = zg - zs;
+                                            }
+                                        }
+                                    }
+                                    if let (Some(cd), false, false, true) = (&cand, near, all_dual, half == 0.0) {
+                                        // Swept deeper than the face lies now, and
+                                        // reloading from it leaves no pressure: zero
+                                        // over T as well (the clamp), so no dual
+                                        // evaluation. Kept as a raise for the memory.
+                                        let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, x, y, zg);
+                                        if series {
+                                            if (bt > dv).then(|| law.kel_sweeps(bt, m, kr)).flatten().is_some_and(|f| f >= m + law.eps && dv <= f + kr - law.eps) {
+                                                out.kraises.push(KCol { ii, jj, dv: bt, m, xe: kr, c: law.cross(m), load: false });
+                                                out.ncols += 1;
+                                                out.max_sink = out.max_sink.max(dv);
+                                                continue;
+                                            }
+                                        } else if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(pack, bt) >= m + law.eps) {
+                                            out.raises.push((ii, jj, bt, m));
+                                            out.ncols += 1;
+                                            out.max_sink = out.max_sink.max(dv);
+                                            continue;
+                                        }
+                                    }
+                                    if near || cand.is_some() || all_dual {
+                                        out.swept.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
+                                        continue;
+                                    }
+                                    if dv <= a0 - law.eps {
+                                        continue;
+                                    }
+                                    let c = cached.unwrap_or_else(|| law.cross(m));
+                                    let (p, kp, ds) = if series { law.kel_pressure_at(dv, m, kr, &c) } else { law.pressure_k_at(dv, m, kr, &c) };
+                                    mo.add(p, kp, xr, yr);
+                                    if (crush || inert) && p > 0.0 {
+                                        let (chi, dchi) = if series { law.crush_weight_band(dv, a0, ds) } else { law.crush_weight_k(dv, m, ds, kr) };
+                                        if crush {
+                                            mc.add(chi * p, chi * kp + dchi * p, xr, yr);
+                                        }
+                                        if inert && (chi > 0.0 || dchi > 0.0) {
+                                            mi.add(chi, dchi, xr, yr);
+                                        }
+                                    }
+                                    // Only a column past δ* can raise its memory
+                                    // (a nonlinear law skips the solve for the rest);
+                                    // under the series element every one keeps its
+                                    // strain.
+                                    if series {
+                                        out.kraises.push(KCol { ii, jj, dv, m, xe: kr, c, load: true });
+                                    } else if law.is_linear() || dv > ds {
+                                        out.raises.push((ii, jj, dv, m));
+                                    }
+                                    out.ncols += 1;
+                                    out.max_sink = out.max_sink.max(dv);
+                                }
                             }
-                            if da == db {
-                                xa = xa.min(p[0].min(r[0]));
-                                xb = xb.max(p[0].max(r[0]));
-                            } else {
-                                let xm = p[0] + (y - p[1]) * slope[m];
-                                xa = xa.min(xm);
-                                xb = xb.max(xm);
-                            }
-                        }
-                        if xa > xb {
-                            continue;
-                        }
-                        let (ia, ib) = range_inv(inv_c, xa - EDGE_TOL, xb + EDGE_TOL);
-                        let (ia, ib) = (ia.max(i0), ib.min(i1));
-                        if ia > ib {
-                            continue;
-                        }
-                        let runs = if check_sweep { sw.row(jj) } else { &[] };
-                        let mut run = 0;
-                        // This row's depth d₀ + gx·(x − x₀) > floor.
-                        let d_row = d[0] + gy * (y - plan[0][1]);
-                        let (xc_lo, xc_hi) = if !clip {
-                            (f64::NEG_INFINITY, f64::INFINITY)
-                        } else if gx > 0.0 {
-                            (plan[0][0] + (floor - d_row) * inv_gx, f64::INFINITY)
-                        } else if gx < 0.0 {
-                            (f64::NEG_INFINITY, plan[0][0] + (floor - d_row) * inv_gx)
-                        } else if d_row > floor {
-                            (f64::NEG_INFINITY, f64::INFINITY)
-                        } else {
-                            (f64::INFINITY, f64::NEG_INFINITY)
                         };
-                        if (xc_lo > xb + EDGE_TOL || xc_hi < xa - EDGE_TOL) && runs.is_empty() {
-                            continue;
+                    }
+                    let slot = (j * nv + k) * 2 + t;
+                    let ks = if coarse_ok {
+                        let g = (gx * gx + gy * gy).sqrt();
+                        let mut ks = kmax;
+                        while ks > 1 && (g.is_nan() || g * ks as f64 * c > tol) {
+                            ks -= 2;
                         }
-                        for ii in ia..=ib {
-                            let x = (ii as f64 + 0.5) * c;
-                            while run < runs.len() && runs[run].1 < ii {
-                                run += 1;
+                        out.strides[slot] = ks;
+                        ks
+                    } else {
+                        out.strides[slot]
+                    };
+                    if ks > 1 {
+                        // Blocks of ks×ks columns (see `Blk`): each row's
+                        // columns inside the triangle exactly as below,
+                        // counted into their blocks a band of rows at a
+                        // time, then one evaluation per block at the
+                        // centroid of its columns.
+                        let kk = ks as i64;
+                        // How much deeper than its column a block's
+                        // deepest column can lie.
+                        let spread = (gx.abs() + gy.abs()) * kk as f64 * c;
+                        let bi0 = i0.div_euclid(kk);
+                        blocks.clear();
+                        blocks.resize((i1.div_euclid(kk) - bi0 + 1) as usize, (0, 0, 0, 0, false));
+                        for bj in j0.div_euclid(kk)..=j1.div_euclid(kk) {
+                            blocks.fill((0, 0, 0, 0, false));
+                            let oj = bj * kk;
+                            for jj in oj.max(j0)..=(oj + kk - 1).min(j1) {
+                                nrows += 1;
+                                let y = (jj as f64 + 0.5) * c;
+                                let (mut xa, mut xb) = (f64::INFINITY, f64::NEG_INFINITY);
+                                for m in 0..3 {
+                                    let (p, r) = (plan[m], plan[(m + 1) % 3]);
+                                    let (da, db) = (p[1] - y, r[1] - y);
+                                    if da * db > 0.0 {
+                                        continue;
+                                    }
+                                    if da == db {
+                                        xa = xa.min(p[0].min(r[0]));
+                                        xb = xb.max(p[0].max(r[0]));
+                                    } else {
+                                        let xm = p[0] + (y - p[1]) * slope[m];
+                                        xa = xa.min(xm);
+                                        xb = xb.max(xm);
+                                    }
+                                }
+                                if xa > xb {
+                                    continue;
+                                }
+                                let (ia, ib) = range_inv(inv_c, xa - EDGE_TOL, xb + EDGE_TOL);
+                                let (mut lo, mut hi) = (ia.max(i0), ib.min(i1));
+                                let out_ = |ii: i64| {
+                                    let x = (ii as f64 + 0.5) * c;
+                                    (x - xa < EDGE_TOL || xb - x < EDGE_TOL) && !inside_cw(&plan, x, y)
+                                };
+                                while lo <= hi && out_(lo) {
+                                    lo += 1;
+                                }
+                                while hi >= lo && out_(hi) {
+                                    hi -= 1;
+                                }
+                                if lo > hi {
+                                    continue;
+                                }
+                                // Blocks holding a column swept this step go
+                                // one by one (its swept depth is its own).
+                                for &(r0, r1, _) in sw.row(jj) {
+                                    let (u0, u1) = (r0.max(lo), r1.min(hi));
+                                    if u0 <= u1 {
+                                        for bi in u0.div_euclid(kk)..=u1.div_euclid(kk) {
+                                            blocks[(bi - bi0) as usize].4 = true;
+                                        }
+                                    }
+                                }
+                                let r = (jj - oj) * kk;
+                                for bi in lo.div_euclid(kk)..=hi.div_euclid(kk) {
+                                    let oi = bi * kk;
+                                    let (c0, c1) = (lo.max(oi), hi.min(oi + kk - 1));
+                                    let n = c1 - c0 + 1;
+                                    let acc = &mut blocks[(bi - bi0) as usize];
+                                    acc.0 += n;
+                                    acc.1 += (c0 + c1) * n / 2;
+                                    acc.2 += jj * n;
+                                    acc.3 |= ((1u64 << n) - 1) << (r + c0 - oi);
+                                }
                             }
-                            let cand = match runs.get(run) {
-                                Some(&(r0, _, o)) if ii >= r0 => Some(sw.cands[o + (ii - r0) as usize]),
-                                _ => None,
-                            };
-                            if cand.is_none() && (x < xc_lo || x > xc_hi) {
-                                continue;
-                            }
-                            if (x - xa < EDGE_TOL || xb - x < EDGE_TOL) && !inside_cw(&plan, x, y) {
-                                continue;
-                            }
-                            nvisits += 1;
-                            let (xr, yr) = (x - o_x, y - o_y);
-                            let zg = z0(x, y);
-                            let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ii, jj);
-                            // Contact onset: the memory, or under the series
-                            // element the memory and its Kelvin strain (the
-                            // age rule's aged onset lies above δ_p as well).
-                            let a0 = if series { m + kr } else { m };
-                            let near = has_rel
-                                && out.rel[rel0..rel1].iter().any(|&ci| {
-                                    let cg = &creases[j][ci].1;
-                                    ((x - cg[0]) * cg[2] + (y - cg[1]) * cg[3]).abs() < half
-                                });
-                            let mut dv = zg - (al + be * xr + ga * yr);
-                            let mut cached = None;
-                            if let Some(r) = rec.as_deref_mut() {
-                                if near || cand.is_some() || all_dual {
-                                    r.special.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
-                                } else if dv > a0 - law.eps - mg {
+                            for bo in 0..blocks.len() {
+                                let (n, si, sj, mask, swept) = blocks[bo];
+                                if n == 0 {
+                                    continue;
+                                }
+                                let (oi, nf) = ((bi0 + bo as i64) * kk, n as f64);
+                                if swept {
+                                    fine_rows!(oi.max(i0), (oi + kk - 1).min(i1), oj.max(j0), (oj + kk - 1).min(j1));
+                                    continue;
+                                }
+                                nvisits += 1;
+                                // Its column: the one nearest the centroid
+                                // among its own. Its depth, state and
+                                // pressure stand for the block's (weight n);
+                                // the commit takes each column's own.
+                                let (fi, fj) = (si as f64 / nf, sj as f64 / nf);
+                                let (mut ri, mut rj) = (fi.round() as i64, fj.round() as i64);
+                                if !(oi..oi + kk).contains(&ri) || !(oj..oj + kk).contains(&rj) || mask >> ((rj - oj) * kk + ri - oi) & 1 == 0 {
+                                    let b = mask.trailing_zeros() as i64;
+                                    (ri, rj) = (oi + b % kk, oj + b / kk);
+                                }
+                                let (x, y) = ((ri as f64 + 0.5) * c, (rj as f64 + 0.5) * c);
+                                let (xr, yr) = (x - o_x, y - o_y);
+                                let zg = z0(x, y);
+                                let mut dv = zg - (al + be * xr + ga * yr);
+                                // The memory is never negative, and no column
+                                // of the block lies deeper than `spread`.
+                                if dv + spread + mg <= -law.eps {
+                                    continue;
+                                }
+                                let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ri, rj);
+                                let a0 = if series { m + kr } else { m };
+                                let blk = Blk { k: ks, mask };
+                                let mut cached = None;
+                                let mut zs = al + be * xr + ga * yr;
+                                if let Some(r) = rec.as_deref_mut()
+                                    && dv + spread > a0 - law.eps - mg
+                                {
                                     let n0 = r.near_tris.len() as u32;
                                     if crease_lines.iter().any(|&(a, b)| seg_dist(a, b, x, y) < band) {
                                         for &(ti, bx) in &strip_lower {
@@ -1696,17 +2023,13 @@ impl ColumnContact {
                                             }
                                         }
                                     }
-                                    r.cols.push(FCol { ii, jj, x, y, zg, m, kr, near: (n0, r.near_tris.len() as u32) });
+                                    r.cols.push(FCol { ii: oi, jj: oj, x, y, zg, m, kr, near: (n0, r.near_tris.len() as u32), b: blk });
                                     if !law.is_linear() {
                                         let c = law.cross(m);
                                         r.cross.push(c);
                                         cached = Some(c);
                                     }
-                                    // Its depth as the frozen pass will take
-                                    // it (under the highest nearby plane), so
-                                    // that the two passes agree at this pose.
                                     if r.near_tris.len() as u32 > n0 {
-                                        let mut zs = al + be * xr + ga * yr;
                                         for &ti in &r.near_tris[n0 as usize..] {
                                             let pl = lower_plane(vv, r.lower[ti as usize]);
                                             zs = zs.max(pl[0] + pl[1] * x + pl[2] * y);
@@ -1714,58 +2037,28 @@ impl ColumnContact {
                                         dv = zg - zs;
                                     }
                                 }
-                            }
-                            if let (Some(cd), false, false, true) = (&cand, near, all_dual, half == 0.0) {
-                                // Swept deeper than the face lies now, and
-                                // reloading from it leaves no pressure: zero
-                                // over T as well (the clamp), so no dual
-                                // evaluation. Kept as a raise for the memory.
-                                let bt = swept_depth(&self.start[first_ring..], nv, vv, cd, x, y, zg);
-                                if series {
-                                    if (bt > dv).then(|| law.kel_sweeps(bt, m, kr)).flatten().is_some_and(|f| f >= m + law.eps && dv <= f + kr - law.eps) {
-                                        out.kraises.push(KCol { ii, jj, dv: bt, m, xe: kr, c: law.cross(m), load: false });
-                                        out.ncols += 1;
-                                        out.max_sink = out.max_sink.max(dv);
-                                        continue;
-                                    }
-                                } else if bt > dv && law.reload_zero_k(dv, bt, law.kfresh) && (law.kfresh == law.ke || plastic(pack, bt) >= m + law.eps) {
-                                    out.raises.push((ii, jj, bt, m));
-                                    out.ncols += 1;
-                                    out.max_sink = out.max_sink.max(dv);
+                                out.braises.push(BRaise { ii: oi, jj: oj, b: blk, x, y, zf: zs, be, ga });
+                                out.ncols += n as usize;
+                                if dv <= a0 - law.eps {
                                     continue;
                                 }
-                            }
-                            if near || cand.is_some() || all_dual {
-                                out.swept.push(SweptCol { ii, jj, x, y, zg, m, kr, cand, near });
-                                continue;
-                            }
-                            if dv <= a0 - law.eps {
-                                continue;
-                            }
-                            let c = cached.unwrap_or_else(|| law.cross(m));
-                            let (p, kp, ds) = if series { law.kel_pressure_at(dv, m, kr, &c) } else { law.pressure_k_at(dv, m, kr, &c) };
-                            mo.add(p, kp, xr, yr);
-                            if (crush || inert) && p > 0.0 {
-                                let (chi, dchi) = if series { law.crush_weight_band(dv, a0, ds) } else { law.crush_weight_k(dv, m, ds, kr) };
-                                if crush {
-                                    mc.add(chi * p, chi * kp + dchi * p, xr, yr);
+                                let c = cached.unwrap_or_else(|| law.cross(m));
+                                let (p, kp, ds) = if series { law.kel_pressure_at(dv, m, kr, &c) } else { law.pressure_k_at(dv, m, kr, &c) };
+                                mo.add(p * nf, kp * nf, xr, yr);
+                                if (crush || inert) && p > 0.0 {
+                                    let (chi, dchi) = if series { law.crush_weight_band(dv, a0, ds) } else { law.crush_weight_k(dv, m, ds, kr) };
+                                    if crush {
+                                        mc.add(chi * p * nf, (chi * kp + dchi * p) * nf, xr, yr);
+                                    }
+                                    if inert && (chi > 0.0 || dchi > 0.0) {
+                                        mi.add(chi * nf, dchi * nf, xr, yr);
+                                    }
                                 }
-                                if inert && (chi > 0.0 || dchi > 0.0) {
-                                    mi.add(chi, dchi, xr, yr);
-                                }
+                                out.max_sink = out.max_sink.max(dv);
                             }
-                            // Only a column past δ* can raise its memory
-                            // (a nonlinear law skips the solve for the rest);
-                            // under the series element every one keeps its
-                            // strain.
-                            if series {
-                                out.kraises.push(KCol { ii, jj, dv, m, xe: kr, c, load: true });
-                            } else if law.is_linear() || dv > ds {
-                                out.raises.push((ii, jj, dv, m));
-                            }
-                            out.ncols += 1;
-                            out.max_sink = out.max_sink.max(dv);
                         }
+                    } else {
+                        fine_rows!(i0, i1, j0, j1);
                     }
                     let sw1 = out.swept.len();
                     if let Some(r) = rec.as_deref_mut() {
@@ -1828,6 +2121,7 @@ impl ColumnContact {
         out.rel.clear();
         out.raises.clear();
         out.kraises.clear();
+        out.braises.clear();
         out.ncols = 0;
         out.max_sink = 0.0;
         let el = &self.elems[e];
@@ -1859,7 +2153,7 @@ impl ColumnContact {
                     _ => false,
                 };
             let cross = if law.is_linear() { &[][..] } else { &fr.cross[ft.cols.0..ft.cols.1] };
-            for (ci, &FCol { ii, jj, x, y, zg, m, kr, near }) in fr.cols[ft.cols.0..ft.cols.1].iter().enumerate() {
+            for (ci, &FCol { ii, jj, x, y, zg, m, kr, near, b }) in fr.cols[ft.cols.0..ft.cols.1].iter().enumerate() {
                 let (xr, yr) = (x - o_x, y - o_y);
                 let mut zs = al + be * xr + ga * yr;
                 for &ti in &fr.near_tris[near.0 as usize..near.1 as usize] {
@@ -1868,27 +2162,38 @@ impl ColumnContact {
                 }
                 let dv = zg - zs;
                 let a0 = if series { m + kr } else { m };
+                if b.k > 1 {
+                    out.braises.push(BRaise { ii, jj, b, x, y, zf: zs, be, ga });
+                    out.ncols += b.n() as usize;
+                }
                 if dv <= a0 - law.eps {
                     continue;
                 }
                 let c = cross.get(ci).copied().unwrap_or_else(|| law.cross(m));
                 let (p, kp, ds) = if series { law.kel_pressure_at(dv, m, kr, &c) } else { law.pressure_k_at(dv, m, kr, &c) };
-                mo.add(p, kp, xr, yr);
+                // A block's columns by count (1 for one column: exact).
+                let w = b.n() as f64;
+                mo.add(p * w, kp * w, xr, yr);
                 if (ft.crush || inert) && p > 0.0 {
                     let (chi, dchi) = if series { law.crush_weight_band(dv, a0, ds) } else { law.crush_weight_k(dv, m, ds, kr) };
                     if ft.crush {
-                        mc.add(chi * p, chi * kp + dchi * p, xr, yr);
+                        mc.add(chi * p * w, (chi * kp + dchi * p) * w, xr, yr);
                     }
                     if inert && (chi > 0.0 || dchi > 0.0) {
-                        mi.add(chi, dchi, xr, yr);
+                        mi.add(chi * w, dchi * w, xr, yr);
                     }
                 }
-                if series {
+                if b.k > 1 {
+                    // Its columns' raises: `braises`, above.
+                } else if series {
                     out.kraises.push(KCol { ii, jj, dv, m, xe: kr, c, load: true });
-                } else if law.is_linear() || dv > ds {
-                    out.raises.push((ii, jj, dv, m));
+                    out.ncols += 1;
+                } else {
+                    if law.is_linear() || dv > ds {
+                        out.raises.push((ii, jj, dv, m));
+                    }
+                    out.ncols += 1;
                 }
-                out.ncols += 1;
                 out.max_sink = out.max_sink.max(dv);
             }
             let sw0 = out.swept.len();
@@ -2064,7 +2369,7 @@ impl ColumnContact {
             pass.jac.resize(nr, None);
             pass.seeds = None;
         }
-        let Pass { tris, swept: sweptv, rel: relv, raises: praises, kraises: pkraises, ncols: pncols, max_sink: pmax, jac, seeds, .. } = pass;
+        let Pass { tris, swept: sweptv, rel: relv, raises: praises, kraises: pkraises, braises: pbraises, ncols: pncols, max_sink: pmax, jac, seeds, .. } = pass;
         // A ring's pose Jacobian, computed once per pose.
         macro_rules! jac_of {
             ($r:expr) => {{
@@ -2154,6 +2459,39 @@ impl ColumnContact {
                 }
                 if load && dv > m + xe {
                     col.xs.push((ii, jj, x as f32));
+                }
+            }
+            // A block's columns, each as a plain column: its own state and
+            // its own depth under the block's face, so the memory stays
+            // that of the grid; only the pressure was sampled.
+            if !pbraises.is_empty() {
+                let mem = |x: f64, y: f64, z: f64| law.swept_memory(z0(x, y) - z);
+                let mut reader = snow.columns.reader_with(&mem);
+                let c = snow.columns.cell();
+                for &BRaise { ii, jj, b, x, y, zf, be, ga } in pbraises.iter() {
+                    b.each(ii, jj, |i, j| {
+                        let (xi, yi) = ((i as f64 + 0.5) * c, (j as f64 + 0.5) * c);
+                        let dv = z0(xi, yi) - (zf + be * (xi - x) + ga * (yi - y));
+                        let (m, kr) = self.column_state(&mut reader, &law, &self.decay, i, j);
+                        let a0 = if series { m + kr } else { m };
+                        if dv <= a0 - law.eps {
+                            return;
+                        }
+                        if series {
+                            let (v, xk) = law.kel_commit(dv, m, kr, &law.cross(m));
+                            if v > m {
+                                col.raises.push((i, j, v));
+                            }
+                            if dv > m + kr {
+                                col.xs.push((i, j, xk as f32));
+                            }
+                        } else {
+                            let v = plastic(pack, dv);
+                            if v > m {
+                                col.raises.push((i, j, v));
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -2634,6 +2972,7 @@ impl ForceSystem for ColumnContact {
         for p in self.passes.iter_mut() {
             let p = p.get_mut().expect("pass cache");
             p.key = None;
+            p.strides_set = false;
             if let Some(f) = p.frozen.take() {
                 p.spare = Some(f);
             }
