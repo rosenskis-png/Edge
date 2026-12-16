@@ -17,7 +17,8 @@
 //! Usage: sledge_turn gs|ca
 //! Env: H (ms, default 1), HV (N/mm³, overrides Table 1), MU_K (bristle
 //! μ_k), MU_CRUSH, STANCE, COM_H (m), COM_LAT (fraction), PITCH_KR
-//! (binding pitch stiffness, N·m/rad), CAMBER (m), T_MAX (s), TRACE (path CSV to this
+//! (binding pitch stiffness, N·m/rad), CAMBER (m), KI (the instant reload
+//! ratio, 30; 1: the age-free k_e), SERIES=0 (the age rule), T_MAX (s), TRACE (path CSV to this
 //! file), PROFILE (station loads), STEPLOG, RETRY_LOG, NTRACE (Newton
 //! iterates of every NTRACE-th step), TILTED (tilt the terrain under
 //! vertical gravity instead of gravity over flat snow; the columns follow
@@ -157,6 +158,15 @@ fn main() {
     }
     if let Some(m) = env("MU_CRUSH") {
         pack.mu_crush = m;
+    }
+    // KI: a freshly crushed column's reload stiffness over k_e (30, Theile
+    // 2009; 1: the age-free k_e = 10·H, about Mössner's 10–12·H). SERIES=0:
+    // the age rule (0019) in place of the series element (0022).
+    if let Some(k) = env("KI") {
+        pack.reload_instant = k;
+    }
+    if let Ok(v) = std::env::var("SERIES") {
+        pack.series = v != "0";
     }
     let h = env("H").unwrap_or(1.0) * 1e-3;
     let spec = SledgeSpec {

@@ -6,7 +6,8 @@
 //!
 //! Usage: cornering gs|ca
 //! Env: F (side force toward the inside, N; default 0), V (m/s, 3), LOAD
-//! (kg, 43), HV (N/mm³, Table 1), EDGE (deg, 35), T (s after launch, 2),
+//! (kg, 43), HV (N/mm³, Table 1), EDGE (deg, 35), CAMBER (m, the ski's own),
+//! T (s after launch, 2),
 //! EVERY (s between report rows, 0.1),
 //! H (ms, 2), PITCH_KR (N·m/rad, 0), CELL (column cell, mm; 0.25), MU_K,
 //! MU_CRUSH, SWEEP, LOCK (1: yaw locked to rotate at v/R_e, a forced pure
@@ -76,6 +77,9 @@ fn main() {
     let (f_side, speed, load, edge) = (env("F").unwrap_or(0.0), env("V").unwrap_or(3.0), env("LOAD").unwrap_or(43.0), env("EDGE").unwrap_or(35.0));
     let h = env("H").unwrap_or(2.0) * 1e-3;
     let mut ski = mossner_ski(&which);
+    if let Some(c) = std::env::var("CAMBER").ok().and_then(|v| v.parse::<f64>().ok()) {
+        ski.camber = c;
+    }
     if let Some(r) = env("EDGE_R") {
         ski.edge.radius = r * 1e-3;
     }

@@ -210,6 +210,8 @@
 - **Standing (2026-12-13):** [0020](0020-kelvin-damping-and-step.md) tried the parallel dashpot c = τ·k_e·(1 − 1/r) instead and took it out. It double-counts the element that the aged reload already is, and it spun the catalogue's 35° carve out. The per-column state stays the next step.
 
 ## Open 7: the sledge gate on columns (2026-12-12)
+**Standing (2026-12-16, [0026](0026-validation-sprint.md)):** the early GS tightness is the skis' camber, an estimate: 0 / 2 / 4 / 7 mm give 37 / 31.5 / 26 / 23 m, and nothing in the snow moves it. Refitted, the measured GS track is 27.0–27.8 m over its first 19–29 m, not 26 m.
+
 The gate of 0007, re-run on the column contact with the aged reload: Table 1 mean H, nothing fitted unless stated, h 1 ms.
 
 **The bench change.** `sledge_turn` now tilts gravity over flat snow, which is exact for a planar slope, as on the other benches. `TILTED=1` keeps the old construction, a tilted terrain under vertical gravity. There the columns stay vertical (Open 4), so the pair measures that error on a whole run.

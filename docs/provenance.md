@@ -22,6 +22,7 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 | Laminate moduli `e_flex`, `g_torsion`, core, density | estimate | Chosen so EI, torsion frequency and mass land in published ranges; a sourced distribution is wanted |
 | Structural damping, stiffness-proportional per family (β = η/ω₁) | assumption | Real laminate damping is closer to hysteretic; over-damps high modes. Loss factor η is an estimate |
 | Camber shape c·sin²(πξ) | assumption | Shape barely matters; smoothness does |
+| Camber height | assumption (unsourced, 3–9 mm) | First order for carving (0026): it keeps the afterbody biting below the forebody's groove, and sets the carve's radius below R_sc·cos θ. No camber: a steady carve skids out. The sledge gate's early radius measures it |
 
 ## Solver (core/src/world.rs, solver/)
 | Mechanism | Status | Basis / note |

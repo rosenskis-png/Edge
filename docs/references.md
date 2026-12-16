@@ -97,6 +97,9 @@ This is the single list of sources. The detail lives where each source is used: 
 ## Numerical methods
 | Source | Access | What we take | Where |
 |---|---|---|---|
+| Federolf P., Lüthi A., Fauve M., Rhyner H., Ammann W., Dual J. (2004). Determination of turning parameters in carved skiing and application to a numerical ski-binding model. ISBS 2004, Ottawa, 301–304 (ISBS archive, ojs.ub.uni-konstanz.de/cpa) | F | **data + ctx.** Neuss ski hall, a racer on Stöckli skis with Kistler toe and heel plates: outer-ski edge angle 60–74°, inner about 15° lower; outer-ski normal force to about 2500 N (Fig. 2). Snow law there: loading A·d + B, A = 6.5 kPa/mm (< 40° edge), 0.5 kPa/mm (> 40°), B = 65 kPa; unloading C = 15 MPa/mm (page image checked). FE radius agrees with the outer ski's trace (figure only). | 0026; constants (`KE_SURFACE`) |
+| Scott N., Yoneyama T., Kagawa H., Osada K. (2007). Measurement of ski snow-pressure profiles. *Sports Eng.* 10:145–156 | C (abstract via a search index) | **data (wanted).** Sensors near the running edge of a carving ski: mean about 50 kPa, spikes to 300 kPa; the outer ski's contact wider toward the rear. No snow state in the abstract. | 0026 Open 3 |
+| Salomon, "What are camber and rocker in a ski" (manufacturer explainer, salomon.com) | F (unvetted) | **ctx.** Typical camber underfoot 3–5 mm. Not a measurement. | 0026, constants (camber) |
 | Waldron S. (1998). The error in linear interpolation at the vertices of a simplex. *SIAM J. Numer. Anal.* 35(3):1191–1200 | C | **form.** Linear interpolation error ≤ κR²/2 for second derivatives bounded by κ, R the smallest enclosing ball's radius. The one-sided form used is proved in provenance (Taylor at the point, weights summing the gradient term away). | wetted region on curved terrain (0014) |
 
 ## Real-time terramechanics and positioning (for a paper)
@@ -104,7 +107,7 @@ This is the single list of sources. The detail lives where each source is used: 
 |---|---|---|---|
 | Barthelmes 2018, TerRA | R | **ctx.** Real-time terramechanics with plastic-sinkage hysteresis but no spatial memory. Our memory raster does what it says it cannot. | provenance |
 | Kern et al. 2026, arXiv 2601.04547 | R | **ctx.** Regression-based real-time lunar terramechanics. | provenance |
-| Reid R.C., Haugen P., Gilgien M., Kipp R.W., Smith G.A. (2020). Alpine ski motion characteristics in slalom. *Front. Sports Act. Living* 2:25, doi 10.3389/fspor.2020.00025 | F (abstract and introduction verbatim; results via a summary, not yet checked against the tables) | **gate (band shape).** Field slalom on hard snow, six national-team skiers, 14 m sidecut skis. Measured radius against Howe's R_sc·cos θ: close above ~45° edge angle (RMSE 2.5–6.4 m), far above Howe below 45° (RMSE 42–72 m). The introduction cites Federolf (FE) agreeing below 40° and underestimating above, and Yoneyama et al. at ~2× the edge-defined radius. | 0008 (Howe gate) |
+| Reid R.C., Haugen P., Gilgien M., Kipp R.W., Smith G.A. (2020). Alpine ski motion characteristics in slalom. *Front. Sports Act. Living* 2:25, doi 10.3389/fspor.2020.00025 | F (Methods to Conclusions read 2026-12-16; Figure 6 via the text; Equation 1 not in the fetched text) | **gate (band shape).** Six Norwegian national-team skiers, hard compact snow, 19° slope, gates 10 / 13 m, 12 turns each; 50 Hz DLT cameras; a 15-segment model of a 14 m sidecut ski; carving where the attack angle is < 5°. Measured radius against Howe's: RMSE 2.5 / 6.4 m above 45° edge angle, 42.0 / 71.5 m below, 27.2 / 44.5 m overall. Max edge angle 65.7 ± 1.7° / 70.2 ± 1.3° (abstract: 71.0 ± 1.9°), min radius 3.96 ± 0.23 / 4.94 ± 0.59 m, max attack angle 15.1 / 12.1°. The introduction cites Federolf (FE) agreeing below 40° and underestimating above, and Yoneyama et al. at ~2× the edge-defined radius. | 0008 (Howe gate), 0026 |
 | Muscolo & Binosi 2026. *Front. Sports Act. Living* 8:1887357 | R | **ctx.** Skier-safety review naming Mössner's hypoplastic contact and Federolf's groove as the state of the art. | provenance |
 | Shoop S. (1993). Methods survey (CRREL) | R | **ctx.** | provenance |
 
@@ -139,6 +142,7 @@ The repository is **public**, so no paper is committed here. What each paper gav
 | Barthelmes 2018, TerRA | uploaded: `barthelmes2018terra.pdf` |
 | Kern et al. 2026, arXiv 2601.04547 | uploaded: `2601.04547.pdf` (open on arXiv) |
 | Reid et al. 2020, *Front. Sports Act. Living* 2:25 | fetched (open access) |
+| Federolf et al. 2004, ISBS Ottawa | fetched (open access, ISBS archive) |
 | *J. Glaciol.* 10(60), 1971, "The relationship between density and strength in snow" | fetched |
 | Tada & Hirano 2002, Mössner et al. 2014 | read in session (marked R above); not among the saved files |
 
