@@ -1,6 +1,6 @@
 # 0024: Columns on steep terrain
 
-**Status:** stage 0 (the problem, measured) done 2026-12-15. The design below was chosen. Stages 1–2 (uniform slopes: the passes, then the sweep and patches) built 2026-12-16; `ColumnSettings::slope_frame` is on by default. Stage 3 (curved terrain, a frame per element) built 2026-12-16 under the same setting. The fall-line cell (stage 4) remains.
+**Status:** stage 0 (the problem, measured) done 2026-12-15. The design below was chosen. Stages 1–2 (uniform slopes: the passes, then the sweep and patches) built 2026-12-16; `ColumnSettings::slope_frame` is on by default. Stage 3 (curved terrain, a frame per element) built 2026-12-16 under the same setting. Stage 4 (the plan cell along the fall line, `Snowpack::plan_cell`) built 2026-12-16.
 
 ## Context
 - **The user's direction (2026-12-15).** The mountain will have chutes of 40–60°. Ideally the snow should behave correctly at any angle snow can hold.
@@ -199,7 +199,7 @@ The lattice is matched at the plan cell c·cos α: the terrain frame's columns a
 - **Cost** (one pass each, the machine otherwise idle): holds take 1.2–2.0 ms a step in the terrain frame, against the reference's 1.1–1.4. Skids take 1.8–2.6 ms, against 2.0–3.1.
 
 **What is left.** Stage 3: curved terrain, with a frame per element and patches that carry their frame. Stage 4: the fall-line cell, which the hard holds above show matters at 45° and more.
-- **Standing (2026-12-16):** stage 3 (below) is built. Stage 4 remains.
+- **Standing (2026-12-16):** stage 3 (below) is built. Stage 4 is built too (below, "Stage 4").
 
 ## Stage 3: curved terrain, a frame per element (2026-12-16)
 **What was built.** Columns along the normal on any terrain, the game's height fields included, under the same `slope_frame` setting.
@@ -414,6 +414,74 @@ The largest change in the snow force in one step, on hard snow, is 63 N with nor
   - the worst frame reads 117–383 times real time without blocks and 200–433 with them.
   - Across the suite the retries move both ways: the free roller400 16 → 10, wave15 11 → 3, wave5 at 30 m/s 6 → 21.
   - So blocks may add some retries to a legless carriage's tumbling landings, within a wide scatter. The skier on legs shows none: its roller400 worst frame went 58.9 → 32.9.
+
+## Stage 4: the plan cell along the fall line (2026-12-16)
+**The problem.** The column grid is laid out in plan. On a slope α its columns lie c/cos α apart in the snow along the fall line (1.41c at 45°, 2c at 60°, 2.9c at 70°). On a traverse that is the direction across the held edge, the one the edge's strip needs resolved (0010: about 0.5 mm on firm snow).
+
+**What was built.**
+- `Snowpack::plan_cell(α)` = `column_cell()`·cos α: the plan cell that keeps the snow's own cell along the fall line, and is finer by cos α across it.
+- `Terrain::max_slope()`: a bound on the steepest slope anywhere, the atan of a bound on |∇z₀|.
+  - For a plane with waves it is the plane's grade plus each wave's amplitude times its wavenumber.
+  - For a height field (`HeightField::grade_bound`) it is the largest control-point differences along x and y over the spacing. The B-spline's gradient components are convex combinations of those.
+- **One grid serves a world,** so the world's steepest snow sets the cell. That is `max_slope`, or the steepest slope the world holds snow on, where its terrain is steeper (a cliff band would drive the cell toward zero). The world builder chooses; the physics gives the rule.
+- **The benches use it.**
+  - `steep` lays the terrain frame out at c·cos α by default; `TCELL` sets the plan cell itself.
+  - `perfsuite` takes `plan_cell` at the terrain's steepest by default. Its curved terrain is gentle: the roller400 and the dip reach about 13°, the roller150 6° and the waves 1–2°, so their cells refine by 0.5–2.5 %. `CELL` still sets the plan cell.
+- **The steep bench gained 70° cases** (holds at e75, a sideslip and a skid at e50) and a 60° fall-line run.
+
+**Check: the whole steep bench at the matched cell** (`steep`, threads auto; reference against terrain frame; drift in mm, μ, or a skid's final speed in m/s):
+
+| Scenario | grav | terrain | Δz mm |
+|---|---|---|---|
+| hold 15° e30, Stuben / hard | 1.530 / 1.631 | 1.533 / 1.670 | −0.006 / −0.006 |
+| hold 30° e35, Stuben / hard | 3.939 / 4.003 | 3.918 / 3.985 | −0.001 / −0.103 |
+| hold 30° e45, Stuben / hard | 2.474 / 2.533 | 2.467 / 2.411 | 0.001 / 0.049 |
+| hold 45° e50, Stuben / hard | 2.504 / 26.85 | 2.466 / 102.2 | −0.002 / 0.165 |
+| hold 45° e60, Stuben / hard | 0.277 / 2.380 | 0.283 / 3.289 | 0.007 / −0.016 |
+| hold 60° e65, Stuben / hard (slides) | 3.701 / 511.0 | 3.648 / 730.2 | −0.012 / −0.187 |
+| hold 70° e75, Stuben / hard (slides) | 20.84 / 2466 | 21.07 / 2574 | −0.015 / 0.169 |
+| run 15° / 30° / 45° / 60°, Stuben | μ 0.040 each | μ 0.040 each | ≤ 0.001 |
+| sideslip 30° e20, Stuben / hard | 428.5 / 593.8 | 431.2 / 592.5 | −0.008 / −0.053 |
+| skid 30° e20, Stuben / hard | 11.66 / 11.61 | 11.61 / 11.69 | −0.054 / −0.076 |
+| sideslip 45° e30, Stuben / hard | 1556 / 2369 | 1544 / 2381 | 0.038 / −0.459 |
+| skid 45° e30, Stuben / hard | 13.30 / 13.13 | 13.53 / 13.36 | 0.090 / 0.118 |
+| sideslip 60° e40, Stuben / hard | 3039 / 3994 | 3008 / 4027 | 0.048 / 0.046 |
+| skid 60° e40, Stuben / hard | 15.05 / 14.67 | 15.37 / 15.77 | 0.032 / 0.353 |
+| sideslip 70° e50, Stuben / hard | 3932 / 5152 | 3925 / 5163 | 0.052 / 0.167 |
+| skid 70° e50, Stuben / hard | 16.03 / 15.87 | 16.22 / 15.98 | −0.042 / 0.022 |
+
+- **The rollover** (30° into 50°) at the plan cell for 50°: no extra solves on either snow. The largest one-step change in the snow force is 8.7 N on Stuben and 56.6 N on hard snow, against a mean of 263 N.
+- **On Stuben every reading agrees** with the reference at every angle up to 70°: holds within 0.06 mm of drift (1 % at 70°), slides within 1 %, skids within 2 %, μ exact, depth within 0.1 mm.
+- **On hard snow, three cases disagree:** the 45° e50 hold (27 against 102 mm), the 60° e65 slide (511 against 730 mm) and the 60° skid (14.67 against 15.77 m/s). All three are near the grip limit.
+
+**Check: those three at finer cells** (one thread; the snow's cell, which the terrain frame lays out at c·cos α):
+
+| Scenario | grav 0.5 / 0.35 / 0.25 / 0.2 mm | terrain 0.5 / 0.25 mm |
+|---|---|---|
+| skid 60° e40, hard (m/s) | 14.67 / 15.11 / 15.40 / 15.64 | 15.77 / 15.70 |
+| hold 45° e50, hard (drift mm) | 26.9 / – / 66.8 / 55.4 | 102.2 / 64.1 |
+| hold 60° e65, hard (drift mm) | 511 / – / 720 / – | 730 / 586 |
+
+- **The reference is not converged at 0.5 mm in these cases.** The skid rises 7 % from 0.5 to 0.2 mm, and the hold's drift moves by 2×. At a common finer cell the frames meet: the skid 15.64 against 15.70, the hold 66.8 against 64.1.
+- **The terrain frame at the matched cell is finer than the reference across the fall line,** and it already reads the skid near its converged value.
+- **The 60° slide** stays within both frames' scatter: 511–741 mm in the reference over 0.25–0.55 mm (with check 3's), 586–730 in the terrain frame.
+- So the differences are hard snow's cell dependence near the grip limit, which both frames share (0010's cell study found ice unconverged even at 0.5 mm). They are not the frame.
+- **Not done:** pinning that limit (a cell study of hard snow near the grip limit). It is 0010's open question, not this decision's.
+
+**Cost.** On the slope itself, at c·cos α the terrain frame costs 1.1–2.3× the reference (threads auto). A flat ski running down a 60° fall line costs 9.6 against 4.7 ms a step: the ski's plan footprint shrinks by cos α, so the columns under it grow by 1/cos α, not 1/cos² α.
+
+The price is on the world's gentle parts: one grid serves the world, so its groomers run at the chutes' cell. Flat terrain at the plan cells for α = 0 / 45 / 60 / 70° (0.5 / 0.354 / 0.25 / 0.171 mm, Stuben, one thread), in ms per step:
+
+| Scenario | 0° | 45° | 60° | 70° |
+|---|---|---|---|---|
+| carve v15 e35 | 5.26 | 6.66 | 11.43 | 22.55 |
+| skid v10 slip45 e35 | 17.47 | 25.95 | 44.61 | 104.4 |
+| flat glide v10 down 15° (tilted gravity) | 18.52 | 33.67 | 71.29 | 130.4 |
+| flat stand | 20.09 | 38.25 | 62.80 | 130.3 |
+
+- The readings do not move (R_path 22.2 m, drag 0.588): Stuben is converged at 0.5 mm, and the finer cell buys nothing there.
+- The cost grows close to 1/cos² α. The coarse blocks do not absorb it under a flat base, because the recording pass and the commit still visit every column.
+- **For the game:** a world with 45° chutes costs 1.3–1.9× on its gentle parts, one with 60° chutes 2–4×. If that is too much, the remedy is a grid with its cell set per region (tiles at the cell their terrain needs). That is not built: a ski crossing between tiles of different cells would need rasterizing at both.
 
 ## Not changed by this
 - The terrain is a height field, so it holds any slope below vertical but no overhanging terrain (cornices, spines that curl over).

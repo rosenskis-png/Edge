@@ -330,6 +330,18 @@ impl Snowpack {
         self.depth_at_1mpa().map_or(CELL_MAX, |d| (d / 16.0).clamp(CELL_MIN, CELL_MAX))
     }
 
+    /// The plan cell (m) for terrain up to `slope` (rad) steep:
+    /// [`Self::column_cell`]·cos α (decision 0024, stage 4). The grid is
+    /// laid out in plan, so on a slope α its columns lie c/cos α apart in
+    /// the snow along the fall line, which is across the edge on a
+    /// traverse; at c·cos α they lie the snow's cell apart there and
+    /// finer across it. One grid serves a world, so the world's steepest
+    /// snow sets it: [`super::Terrain::max_slope`], or the steepest slope
+    /// the world holds snow on where its terrain is steeper (rock).
+    pub fn plan_cell(&self, slope: f64) -> f64 {
+        self.column_cell() * det::cos(slope)
+    }
+
     /// The largest step (s) that resolves an edge of corner radius
     /// `edge_radius` (m) at `edge_angle` (rad) in this snow's contact near
     /// the grip limit: `STEP_AT_100UM`·√(L/0.1 mm), held to at most

@@ -21,6 +21,8 @@ pub struct HeightField {
     /// (i·spacing, j·spacing) from the field's origin.
     pub z: Vec<f64>,
     curvature: f64,
+    /// Bound on |∇z| ([`HeightField::grade_bound`]).
+    grade: f64,
     /// 1/spacing, kept for the lookups.
     inv: f64,
 }
@@ -70,7 +72,21 @@ impl HeightField {
             }
         }
         let curvature = (a + b) / (spacing * spacing);
-        Self { nx, ny, spacing, z, curvature, inv: 1.0 / spacing }
+        // z_x and z_y are each a convex combination of the control
+        // points' differences along x (y) over the spacing.
+        let (mut gx, mut gy) = (0.0_f64, 0.0_f64);
+        for j in 0..ny {
+            for i in 0..nx {
+                if i + 1 < nx {
+                    gx = gx.max((at(i + 1, j) - at(i, j)).abs());
+                }
+                if j + 1 < ny {
+                    gy = gy.max((at(i, j + 1) - at(i, j)).abs());
+                }
+            }
+        }
+        let grade = (gx * gx + gy * gy).sqrt() / spacing;
+        Self { nx, ny, spacing, z, curvature, grade, inv: 1.0 / spacing }
     }
     /// The span (m) the surface covers along x and y from the field's
     /// origin: the B-spline is defined one spacing in from each edge.
@@ -148,6 +164,10 @@ impl HeightField {
     /// Bound on |∂²z/∂u²| along any horizontal direction (1/m).
     pub fn curvature_bound(&self) -> f64 {
         self.curvature
+    }
+    /// Bound on the gradient |∇z| anywhere on the surface.
+    pub fn grade_bound(&self) -> f64 {
+        self.grade
     }
 }
 
@@ -274,6 +294,17 @@ impl Terrain {
             Terrain::Field { field, .. } => field.curvature_bound(),
         }
     }
+    /// Bound on the steepest slope anywhere (rad): atan of a bound on
+    /// |∇z₀| (decision 0024, stage 4: the plan cell a world needs,
+    /// [`crate::snow::Snowpack::plan_cell`]).
+    pub fn max_slope(&self) -> f64 {
+        let g = match self {
+            Terrain::None => 0.0,
+            Terrain::Slope { grade, waves, .. } => grade.abs() + waves.iter().map(|w| w.amplitude.abs() * (w.kx * w.kx + w.ky * w.ky).sqrt()).sum::<f64>(),
+            Terrain::Field { field, .. } => field.grade_bound(),
+        };
+        det::atan(g)
+    }
     /// Upward unit normal at (x, y).
     pub fn normal(&self, x: f64, y: f64) -> Vec3 {
         match self {
@@ -361,6 +392,24 @@ mod tests {
                 let (hx, hy): (f64, f64) = t.gradient(x, y);
                 assert_eq!((z.to_bits(), gx.to_bits(), gy.to_bits()), (t.height(x, y).to_bits(), hx.to_bits(), hy.to_bits()));
             }
+        }
+    }
+
+    #[test]
+    fn max_slope_bounds_the_gradient_everywhere() {
+        let plane = Terrain::slope(Vec3::ZERO, 0.6, vec![]);
+        assert!((plane.max_slope() - 0.6).abs() < 1e-12);
+        let field = Terrain::field(Vec3::new(-1.0, 2.0, 0.5), std::sync::Arc::new(bumpy()));
+        let waves = Terrain::slope(Vec3::new(0.3, 0.0, 1.0), 0.4, vec![Wave { amplitude: 0.2, kx: 1.1, ky: 0.6, phase: 0.3 }, Wave { amplitude: 0.05, kx: -2.0, ky: 3.0, phase: 0.0 }]);
+        for t in [&field, &waves] {
+            let bound = det::tan(t.max_slope());
+            let mut seen = 0.0_f64;
+            for k in 0..4000 {
+                let (x, y) = (-2.0 + 0.0047 * k as f64, 1.0 + 0.0031 * (k * k % 997) as f64);
+                let (gx, gy): (f64, f64) = t.gradient(x, y);
+                seen = seen.max((gx * gx + gy * gy).sqrt());
+            }
+            assert!(seen <= bound + 1e-12 && seen > 0.5 * bound, "seen {seen}, bound {bound}");
         }
     }
 }

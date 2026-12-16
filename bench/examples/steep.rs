@@ -10,7 +10,9 @@
 //! snow's frame. Any difference is the contact's dependence on which way is
 //! down: vertical columns until 0024, now columns along the snow's normal.
 //! What remains is the lattice: the plan grid spaces the columns c/cos α
-//! apart along the fall line.
+//! apart along the fall line, so the terrain frame lays it out at the
+//! plan cell c·cos α (`Snowpack::plan_cell`, 0024 stage 4), α the
+//! terrain's steepest.
 //!
 //! Usage: steep [filter…]. Each scenario runs in both frames ("grav", the
 //! reference, and "terrain") and prints the drift (a hold), the glide μ (a
@@ -20,8 +22,8 @@
 //! force's largest change in one step and the solves retried.
 //! Env: EDGE_THREADS, T (s after a 0.3 s settle), CELL (mm), FRAME (grav or
 //! terrain: only that one), SWEEP=0 (no step sweep), TCELL (mm: the
-//! terrain frame's cell alone; c·cos α matches the reference's spacing
-//! across a held edge),
+//! terrain frame's plan cell itself; by default c·cos α, which matches
+//! the reference's spacing across a held edge),
 //! NORMAL=0 (vertical columns on the slope, as before 0024).
 
 use edge_bench::corner::{Corner, CornerSpec};
@@ -61,21 +63,21 @@ fn env(k: &str) -> Option<f64> {
 
 fn scenarios() -> Vec<Sc> {
     let mut v = Vec::new();
-    for (slope, edges) in [(15.0, vec![30.0]), (30.0, vec![35.0, 45.0]), (45.0, vec![50.0, 60.0]), (60.0, vec![65.0])] {
+    for (slope, edges) in [(15.0, vec![30.0]), (30.0, vec![35.0, 45.0]), (45.0, vec![50.0, 60.0]), (60.0, vec![65.0]), (70.0, vec![75.0])] {
         for &e in &edges {
             for snow in ["stuben", "hard"] {
                 v.push(Sc { name: format!("hold slope{slope} e{e} {snow}"), snow, slope, edge: e, kind: Kind::Hold });
             }
         }
     }
-    for slope in [15.0, 30.0, 45.0] {
+    for slope in [15.0, 30.0, 45.0, 60.0] {
         v.push(Sc { name: format!("run slope{slope} e0 stuben"), snow: "stuben", slope, edge: 0.0, kind: Kind::Run });
     }
     for snow in ["stuben", "hard"] {
         v.push(Sc { name: format!("rollover 30to50 e0 {snow}"), snow, slope: 30.0, edge: 0.0, kind: Kind::Rollover });
     }
     // Sideslips (edged below the hold) and skids: the sweep at work.
-    for (slope, e) in [(30.0, 20.0), (45.0, 30.0), (60.0, 40.0)] {
+    for (slope, e) in [(30.0, 20.0), (45.0, 30.0), (60.0, 40.0), (70.0, 50.0)] {
         for snow in ["stuben", "hard"] {
             v.push(Sc { name: format!("slip slope{slope} e{e} {snow}"), snow, slope, edge: e, kind: Kind::Hold });
             v.push(Sc { name: format!("skid slope{slope} s45 e{e} {snow}"), snow, slope, edge: e, kind: Kind::Skid(45.0) });
@@ -137,7 +139,12 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
     let h = 2e-3_f64.min(pack.step_limit(ski.edge.radius, e));
     let spec = CornerSpec { ski, pack, load: 43.0, edge_angle: -e, pitch_kr: 0.0, h, disc: Discretization::default(), columns: ColumnSettings { coarse: env("COARSE").map_or(ColumnSettings::default().coarse, |k| k as u8), coarse_res: env("COARSE_N").unwrap_or(ColumnSettings::default().coarse_res), step_sweep: env("SWEEP").is_none_or(|v| v != 0.0), slope_frame: env("NORMAL").is_none_or(|v| v != 0.0), ..ColumnSettings::default() } };
     let mut c = Corner::build(&spec);
-    let cell = env("CELL").map_or(c.world.snow.pack.column_cell(), |x| x * 1e-3);
+    // The snow's cell (CELL, or the snow's own), laid out in plan at
+    // c·cos α for the steepest terrain (0024 stage 4): the same spacing
+    // in the snow along the fall line as the reference's. TCELL sets the
+    // terrain frame's plan cell itself.
+    let steepest = if !tilt_terrain { 0.0 } else if sc.kind == Kind::Rollover { rollover().max_slope() } else { sc.slope.to_radians() };
+    let cell = env("CELL").map_or(c.world.snow.pack.plan_cell(steepest), |x| x * 1e-3 * det::cos(steepest));
     let cell = if tilt_terrain { env("TCELL").map_or(cell, |x| x * 1e-3) } else { cell };
     c.world.snow.columns = Columns::new(cell);
     // Downhill: −y in the reference frame for a hold (the carriage heads

@@ -21,7 +21,7 @@
 //! `=name` matches the whole name).
 //! Env: EDGE_THREADS, T (s run after launch; 1), H (ms; default 2 up to
 //! 20 m/s, 1 above, and at most `Snowpack::step_limit`), STRAY (contact widths a
-//! step may stray from its guess before it is split; 4, 0: never), CELL (mm; default `Snowpack::column_cell`), RING (mm), ROUND (µm), TOL, CHORD (0/1),
+//! step may stray from its guess before it is split; 4, 0: never), CELL (mm, the plan cell; default `Snowpack::plan_cell` at the terrain's steepest, 0024 stage 4), RING (mm), ROUND (µm), TOL, CHORD (0/1),
 //! FILTER (crease filter, cells), FDEPTH, INERTIA=0 (no crush-front momentum, 0021), NORMAL=0 (vertical columns on real slopes and curved terrain, as before 0024), KI (the reload's instantaneous ratio, 0019), SERIES=0 (the age rule, 0019, in place of Theile's series element per column, 0022), MUC and MUK (crushing and kinetic friction), V (m/s, overrides the speed; `bal` sets the speed
 //! whose centripetal demand the snow carries alone, v² = DEMAND·g·tan θ·R_e, after the settle),
 //! DEMAND (a carve's lateral demand as a share of g·tan θ; 0.5), EDGE (deg), LOAD (kg per ski), ERAD (µm, edge radius), FREE (no lateral drive force: the snow alone turns the ski), CN (N·s/m, a vertical damper
@@ -586,7 +586,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     if let Some(cell) = env("CELL") {
         c.world.snow.columns = Columns::new(cell * 1e-3);
     } else {
-        let cell = c.world.snow.pack.column_cell();
+        let cell = c.world.snow.pack.plan_cell(c.world.snow.terrain.max_slope());
         c.world.snow.columns = Columns::new(cell);
     }
     // An old track across the path (the coarse blocks' memory test, 0024):
