@@ -15,7 +15,9 @@
 //! Usage: steep [filter…]. Each scenario runs in both frames ("grav", the
 //! reference, and "terrain") and prints the drift (a hold), the glide μ (a
 //! run), the settle depth along the snow normal (relative to the
-//! reference's) and the cost.
+//! reference's) and the cost. The rollover (30° into 50°, curved terrain)
+//! has no reference and runs in the terrain frame only: it prints the snow
+//! force's largest change in one step and the solves retried.
 //! Env: EDGE_THREADS, T (s after a 0.3 s settle), CELL (mm), FRAME (grav or
 //! terrain: only that one), SWEEP=0 (no step sweep), TCELL (mm: the
 //! terrain frame's cell alone; c·cos α matches the reference's spacing
@@ -26,7 +28,8 @@ use edge_bench::corner::{Corner, CornerSpec};
 use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Mat3, Quat, Vec3, det};
 use edge_core::ski::{ColumnSettings, Discretization};
-use edge_core::snow::{Columns, Snowpack, Terrain};
+use edge_core::snow::{Columns, HeightField, Snowpack, Terrain};
+use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -38,6 +41,10 @@ enum Kind {
     /// Heading down the fall line, launched at 10 m/s at this slip angle
     /// (deg) toward the downhill-facing base: a skid, the heading held.
     Skid(f64),
+    /// Flat down the fall line from 30° over a rollover into 50° (curved
+    /// terrain, 0024 stage 3), launched at 6 m/s. No exact reference: the
+    /// terrain frame alone, read for smoothness.
+    Rollover,
 }
 
 struct Sc {
@@ -64,6 +71,9 @@ fn scenarios() -> Vec<Sc> {
     for slope in [15.0, 30.0, 45.0] {
         v.push(Sc { name: format!("run slope{slope} e0 stuben"), snow: "stuben", slope, edge: 0.0, kind: Kind::Run });
     }
+    for snow in ["stuben", "hard"] {
+        v.push(Sc { name: format!("rollover 30to50 e0 {snow}"), snow, slope: 30.0, edge: 0.0, kind: Kind::Rollover });
+    }
     // Sideslips (edged below the hold) and skids: the sweep at work.
     for (slope, e) in [(30.0, 20.0), (45.0, 30.0), (60.0, 40.0)] {
         for snow in ["stuben", "hard"] {
@@ -82,6 +92,32 @@ struct Out {
     z_settle: f64,
     ms_step: f64,
     failed: Option<String>,
+}
+
+/// The rollover: 30° down to u₀ = 3 m along the fall line (u = −x), then
+/// the pitch eases to 50° over 6 m (smoothstep in u), then 50°. A cubic
+/// B-spline field at 0.1 m (it reproduces the plane exactly), z = 0 at the
+/// start as `Terrain::slope` has it. The crest's radius is about 22 m.
+fn rollover() -> Terrain {
+    let (u0, l) = (3.0, 6.0);
+    let theta = |u: f64| {
+        let s = ((u - u0) / l).clamp(0.0, 1.0);
+        (30.0 + 20.0 * s * s * (3.0 - 2.0 * s)).to_radians()
+    };
+    let (sp, x0, x1, y0, y1) = (0.1, -45.0, 3.0, -3.0, 3.0);
+    let (nx, ny) = (((x1 - x0) / sp) as usize + 1, ((y1 - y0) / sp) as usize + 1);
+    // h(u) = −∫₀ᵘ tan θ, by the midpoint rule at 1 mm.
+    let h = |u: f64| {
+        if u <= 0.0 {
+            return -u * det::tan(theta(0.0));
+        }
+        let n = (u / 1e-3).ceil() as usize;
+        let du = u / n as f64;
+        -(0..n).map(|k| det::tan(theta((k as f64 + 0.5) * du)) * du).sum::<f64>()
+    };
+    let row: Vec<f64> = (0..nx).map(|i| h(-(x0 + i as f64 * sp))).collect();
+    let z: Vec<f64> = (0..ny).flat_map(|_| row.iter().copied()).collect();
+    Terrain::field(Vec3::new(x0, y0, 0.0), Arc::new(HeightField::new(nx, ny, sp, z)))
 }
 
 /// The rotation taking the reference frame (flat snow, downhill along +x)
@@ -124,7 +160,7 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
             b.w = r.mul_vec(b.w);
             b.reset_history();
         }
-        c.world.snow.terrain = Terrain::slope(Vec3::ZERO, sc.slope.to_radians(), vec![]);
+        c.world.snow.terrain = if sc.kind == Kind::Rollover { rollover() } else { Terrain::slope(Vec3::ZERO, sc.slope.to_radians(), vec![]) };
         c.world.gravity = r.mul_vec(g_ref);
         let d = c.drive_mut();
         d.n = r.mul_vec(d.n);
@@ -154,7 +190,8 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
         // Launch along the fall line in the reference frame, or at the
         // slip angle from it toward −y (the uphill edge, +y, trailing).
         let s = skid.unwrap_or(0.0);
-        let v0 = r.mul_vec(Vec3::new(10.0 * det::cos(s), -10.0 * det::sin(s), 0.0));
+        let v = if sc.kind == Kind::Rollover { 6.0 } else { 10.0 };
+        let v0 = r.mul_vec(Vec3::new(v * det::cos(s), -v * det::sin(s), 0.0));
         for b in c.world.bodies.iter_mut() {
             b.v = v0;
             b.w = Vec3::ZERO;
@@ -166,11 +203,29 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
     let n = (t_end / h).round() as usize;
     let x0 = back(c.world.bodies[c.carriage].x);
     let mut speeds = Vec::new();
+    // The rollover: the snow force's largest change in a step after the
+    // launch's first 0.1 s, and where; its mean; the solves past one a step.
+    let (mut f_prev, mut df_max, mut u_max, mut f_sum, mut retries) = (None::<Vec3>, 0.0f64, 0.0, 0.0, 0usize);
     let wall = Instant::now();
     for i in 0..n {
-        if let Err(e) = c.world.step_retry(RETRY_DEPTH) {
-            out.failed = Some(format!("step {i} (t {:.3}): {e:?}", c.world.t));
-            return out;
+        match c.world.step_retry(RETRY_DEPTH) {
+            Err(e) => {
+                out.failed = Some(format!("step {i} (t {:.3}): {e:?}", c.world.t));
+                return out;
+            }
+            Ok((_, solves)) => retries += solves.saturating_sub(1),
+        }
+        if sc.kind == Kind::Rollover {
+            let f = c.contact().reports().iter().fold(Vec3::ZERO, |a, r| a + r.force);
+            if let Some(p) = f_prev
+                && c.world.t > 0.1
+                && (f - p).norm() > df_max
+            {
+                df_max = (f - p).norm();
+                u_max = -c.world.bodies[c.carriage].x.x;
+            }
+            f_sum += f.norm();
+            f_prev = Some(f);
         }
         if sc.kind == Kind::Run && i % 10 == 0 {
             speeds.push((c.world.t, back(c.world.bodies[c.carriage].v).x));
@@ -181,6 +236,10 @@ fn run(sc: &Sc, tilt_terrain: bool) -> Out {
     out.val = match sc.kind {
         Kind::Hold => ((x1.x - x0.x) * (x1.x - x0.x) + (x1.y - x0.y) * (x1.y - x0.y)).sqrt() * 1e3,
         Kind::Skid(_) => back(c.world.bodies[c.carriage].v).norm(),
+        Kind::Rollover => {
+            println!("  {}: snow force mean {:.1} N, largest change in a step {:.2} N (at u = {:.2} m), {} extra solves, carriage at u = {:.1} m", sc.name, f_sum / n as f64, df_max, u_max, retries, -c.world.bodies[c.carriage].x.x);
+            c.world.bodies[c.carriage].v.norm()
+        }
         Kind::Run => {
             // a = g(sin α − μ cos α), fitted over the second half.
             let pts: Vec<&(f64, f64)> = speeds.iter().filter(|p| p.0 >= 0.5 * t_end).collect();
@@ -203,9 +262,11 @@ fn main() {
         let what = match sc.kind {
             Kind::Hold => "drift mm",
             Kind::Run => "μ",
-            Kind::Skid(_) => "v m/s",
+            Kind::Skid(_) | Kind::Rollover => "v m/s",
         };
-        let g = (only.as_deref() != Some("terrain")).then(|| run(&sc, false));
+        // Curved terrain has no tilted-gravity reference: the rollover runs
+        // in the terrain frame only.
+        let g = (only.as_deref() != Some("terrain") && sc.kind != Kind::Rollover).then(|| run(&sc, false));
         let t = (only.as_deref() != Some("grav")).then(|| run(&sc, true));
         let show = |o: &Option<Out>, z0: f64| match o {
             None => format!("{:>8} {:>10} {:>10}", "-", "-", "-"),

@@ -110,10 +110,12 @@ pub struct ColumnSettings {
     /// Blocks across the element's depth range a coarse face must keep: a
     /// face's stride k needs |∇d|·k·c ≤ d_max/`coarse_res`.
     pub coarse_res: f64,
-    /// On a uniform slope, columns along the snow's normal, computed in its
-    /// frame with the sweep and its patches ([`Frame`], decision 0024
-    /// stages 1–2). On by default; off, a slope's columns are vertical (the
-    /// old contact, for comparison).
+    /// Columns along the snow's normal, computed in its frame with the
+    /// sweep and its patches ([`Frame`], decision 0024): a uniform slope's
+    /// own frame (stages 1–2), on curved terrain a frame per element from
+    /// the normal under its centre (stage 3). On by default; off, the
+    /// columns are vertical (the old contact, for comparison). Level snow
+    /// is the same either way.
     pub slope_frame: bool,
 }
 
@@ -334,30 +336,72 @@ fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: 
     }
 }
 
-/// [`wet_points`] in the snow's frame on a slope (decision 0024): `vv` in
-/// the frame, whose surface is z = 0; each point given as the plan point of
-/// its anchor.
-fn wet_points_frame(vv: &[Vec3], nv: usize, f: &Frame) -> Vec<[f64; 2]> {
-    let mut out = Vec::new();
-    wet_points_frame_into(vv, nv, f, &mut out);
-    out
-}
-
-/// [`wet_points_frame`] into `out` (cleared first).
-fn wet_points_frame_into(vv: &[Vec3], nv: usize, f: &Frame, out: &mut Vec<[f64; 2]>) {
+/// [`wet_points`] in the snow's frame (decision 0024): `vv` in the frame;
+/// each point given as the plan point of its anchor. On a uniform slope
+/// the surface is z' = 0; on curved terrain each vertex's depth along the
+/// axis is solved for, plus the curvature slack of [`wet_points`].
+/// Into `out` (cleared first), with the vertices' anchors and depths
+/// ([`Frame::plan_depth`]) if already solved.
+fn wet_points_frame_into(vv: &[Vec3], nv: usize, f: &Frame, terrain: &crate::snow::Terrain, solved: Option<&[([f64; 2], f64)]>, out: &mut Vec<[f64; 2]>) {
     out.clear();
+    if f.affine {
+        for r in 0..vv.len() / nv {
+            for k in 0..nv {
+                let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
+                let da = -vv[a].z;
+                if da >= 0.0 {
+                    out.push(f.plan(vv[a]));
+                }
+                let next = (r + 1) * nv + k;
+                for b in [b, next] {
+                    if b < vv.len() && (da >= 0.0) != (-vv[b].z >= 0.0) {
+                        let t = da / (da + vv[b].z);
+                        out.push(f.plan(vv[a] + (vv[b] - vv[a]) * t));
+                    }
+                }
+            }
+        }
+        return;
+    }
+    // Longest edge of any face, as `wet_points_into` takes it (in the
+    // frame's plane, where the depth is interpolated).
+    let e2 = |a: usize, b: usize| {
+        let (dx, dy) = (vv[b].x - vv[a].x, vv[b].y - vv[a].y);
+        dx * dx + dy * dy
+    };
+    let mut l2 = 0.0f64;
     for r in 0..vv.len() / nv {
         for k in 0..nv {
             let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
-            let da = -vv[a].z;
+            l2 = l2.max(e2(a, b));
+            if (r + 1) * nv < vv.len() {
+                let (c, d) = ((r + 1) * nv + k, (r + 1) * nv + (k + 1) % nv);
+                l2 = l2.max(e2(a, c)).max(e2(a, d)).max(e2(b, c));
+            }
+        }
+    }
+    let slack = terrain.curvature_bound() * l2 / 6.0;
+    let own: Vec<([f64; 2], f64)>;
+    let pd = match solved {
+        Some(p) => p,
+        None => {
+            own = vv.iter().map(|&q| f.plan_depth(q, terrain)).collect();
+            &own
+        }
+    };
+    for r in 0..vv.len() / nv {
+        for k in 0..nv {
+            let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
+            let da = pd[a].1 + slack;
             if da >= 0.0 {
-                out.push(f.plan(vv[a]));
+                out.push(pd[a].0);
             }
             let next = (r + 1) * nv + k;
             for b in [b, next] {
-                if b < vv.len() && (da >= 0.0) != (-vv[b].z >= 0.0) {
-                    let t = da / (da + vv[b].z);
-                    out.push(f.plan(vv[a] + (vv[b] - vv[a]) * t));
+                if b < vv.len() && (da >= 0.0) != (pd[b].1 + slack >= 0.0) {
+                    let t = da / (da - pd[b].1 - slack);
+                    let (pa, pb) = (pd[a].0, pd[b].0);
+                    out.push([pa[0] + t * (pb[0] - pa[0]), pa[1] + t * (pb[1] - pa[1])]);
                 }
             }
         }
@@ -508,6 +552,15 @@ struct Sweep {
     /// for the step's first pass, which is at the guess (the f64 pass
     /// takes a height only where x and y match bit for bit).
     vz: Vec<[f64; 3]>,
+    /// The element's snow frame for the step (0024): a uniform slope's, or
+    /// on curved terrain the normal's under the element's centre at the
+    /// guess; `None` on level snow. Every pass of the step and its commit
+    /// take this one.
+    frame: Option<Frame>,
+    /// In a frame: the guess's vertices (in it), each with its anchor's
+    /// plan point and its depth along the axis, for the step's first pass
+    /// (taken where the vertex matches bit for bit, as `vz`).
+    vpd: Vec<(Vec3, [f64; 2], f64)>,
 }
 
 impl Sweep {
@@ -1050,7 +1103,7 @@ impl ColumnContact {
         if let Some(tt) = *DUMP.get_or_init(|| std::env::var("COL_DUMP").ok().and_then(|v| v.parse::<f64>().ok()))
             && (ctx.t - tt).abs() < 0.5 * ctx.h
         {
-            let fr = self.frame(ctx.snow);
+            let fr = self.sweeps[e].frame;
             let flat: Vec<Vec3> = verts.iter().flatten().map(|&q| fr.as_ref().map_or(q, |f| f.point(q))).collect();
             let guard = self.passes[e].lock().expect("pass");
             if let Some(fr) = guard.frozen.as_ref() {
@@ -1078,7 +1131,7 @@ impl ColumnContact {
             let (a, b) = self.elem_states(f, states);
             self.rings[ri].pose_rel(&a, &b, Station::rel_log(&a, &b)).0
         };
-        let fr = self.frame(ctx.snow);
+        let fr = self.sweeps[e].frame;
         let mut outline = Vec::with_capacity(2 * el.rings.len());
         for (ri, vs) in el.rings.clone().zip(&verts) {
             // Across the ski in plan: perpendicular to the ring-to-ring chord.
@@ -1100,8 +1153,8 @@ impl ColumnContact {
             match &fr {
                 // The anchors under the widest points (0024).
                 Some(f) => {
-                    outline.push(f.plan(f.point(lo)));
-                    outline.push(f.plan(f.point(hi)));
+                    outline.push(f.plan_depth(f.point(lo), &ctx.snow.terrain).0);
+                    outline.push(f.plan_depth(f.point(hi), &ctx.snow.terrain).0);
                 }
                 None => {
                     outline.push([lo.x, lo.y]);
@@ -1120,8 +1173,20 @@ impl ColumnContact {
         let ahead = (vv.len() == el.rings.len() * nv).then(|| {
             hull(match &fr {
                 Some(f) => {
+                    // From the guess's depths (a step or two apart).
                     let vf: Vec<Vec3> = vv.iter().map(|&q| f.point(q)).collect();
-                    wet_points_frame(&vf, nv, f)
+                    let gpd = &self.sweeps[e].vpd;
+                    let pd: Vec<([f64; 2], f64)> = vf
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &q)| match gpd.get(k) {
+                            Some(&(g, _, d)) => f.plan_depth_from(q, &ctx.snow.terrain, d - (q.z - g.z)),
+                            None => f.plan_depth(q, &ctx.snow.terrain),
+                        })
+                        .collect();
+                    let mut out = Vec::new();
+                    wet_points_frame_into(&vf, nv, f, &ctx.snow.terrain, Some(&pd), &mut out);
+                    out
                 }
                 None => wet_points(&vv, nv, &ctx.snow.terrain),
             })
@@ -1129,10 +1194,21 @@ impl ColumnContact {
         (ev, col, poses, verts, outline, ahead)
     }
 
-    /// The snow's frame on a uniform slope, where columns follow its normal
-    /// (`slope_frame`); `None` elsewhere.
-    fn frame(&self, snow: &Snow) -> Option<Frame> {
-        if self.settings.slope_frame { Frame::of(&snow.terrain) } else { None }
+    /// The snow's frame for an element at poses `a`, `b` (`slope_frame`,
+    /// 0024): a uniform slope's own; on curved terrain the frame of the
+    /// normal under the element's centre; `None` on level snow.
+    fn frame_at(&self, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>) -> Option<Frame> {
+        if !self.settings.slope_frame {
+            return None;
+        }
+        // `COL_ELEM_FRAME`: a uniform slope computed as curved terrain (a
+        // check of that path against the slope's closed forms).
+        static ELEM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if snow.terrain.is_affine() && !*ELEM.get_or_init(|| std::env::var("COL_ELEM_FRAME").is_ok()) {
+            return Frame::of(&snow.terrain);
+        }
+        let c = (a.x + b.x) * 0.5;
+        Frame::at(&snow.terrain, c.x, c.y)
     }
 
     fn elem_states(&self, e: usize, states: &[BodyState<f64>]) -> (BodyState<f64>, BodyState<f64>) {
@@ -1225,6 +1301,8 @@ impl ColumnContact {
         sw.bounds = [0; 4];
         sw.patches.clear();
         sw.vz.clear();
+        sw.vpd.clear();
+        sw.frame = self.frame_at(snow, a, b);
         if !self.settings.step_sweep || !el.rings.clone().all(|ri| self.start[ri].is_some()) {
             sw.map = cands;
             return;
@@ -1233,8 +1311,10 @@ impl ColumnContact {
         // poses and the start there, each column at its anchor (surface
         // z = 0), the edges' plan quads through the anchor map. That map
         // is affine, so a column's place on a quad, (s, t), is the same in
-        // plan as in the frame.
-        let fr = self.frame(snow);
+        // plan as in the frame. On curved terrain the map is not affine:
+        // a column's place on a quad is found in the frame's plane, at its
+        // anchor.
+        let fr = sw.frame;
         let pack = &snow.pack;
         let cols = &snow.columns;
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
@@ -1272,17 +1352,27 @@ impl ColumnContact {
         // on the wave scenarios, where the old every-vertex rule on curved
         // terrain had covered it (0014).
         let (mut wet, mut shape) = (Buf::<[f64; 2]>::take(), Buf::<[f64; 2]>::take());
+        // The start's vertices (in the frame, if any), and in a frame each
+        // vertex's anchor and depth, solved once for the scan: the swept
+        // edges' corners are these vertices, each shared by several edges.
+        let mut sv = Buf::<Vec3>::take();
+        sv.extend(el.rings.clone().flat_map(|ri| self.start[ri].as_deref().unwrap_or_default().iter().map(|&q| fr.as_ref().map_or(q, |f| f.point(q)))));
+        let (mut vpd, mut spd) = (Buf::<([f64; 2], f64)>::take(), Buf::<([f64; 2], f64)>::take());
+        if let Some(f) = &fr {
+            vpd.extend(vv.iter().map(|&q| f.plan_depth(q, &snow.terrain)));
+            // The start from the guess's depths (a step apart).
+            spd.extend(sv.iter().zip(vv.iter().zip(vpd.iter())).map(|(&q, (g, &(_, d)))| f.plan_depth_from(q, &snow.terrain, d - (q.z - g.z))));
+            sw.vpd.extend(vv.iter().zip(vpd.iter()).map(|(&q, &(p, d))| (q, p, d)));
+        }
         let vz = (!snow.terrain.is_affine()).then_some(&mut sw.vz);
         match &fr {
-            Some(f) => wet_points_frame_into(&vv, nv, f, &mut wet),
+            Some(f) => wet_points_frame_into(&vv, nv, f, &snow.terrain, Some(&vpd), &mut wet),
             None => wet_points_into(&vv, nv, &snow.terrain, &mut wet, vz),
         }
-        if el.rings.clone().all(|ri| self.start[ri].is_some()) {
-            let mut sv = Buf::<Vec3>::take();
-            sv.extend(el.rings.clone().flat_map(|ri| self.start[ri].as_deref().unwrap_or_default().iter().map(|&q| fr.as_ref().map_or(q, |f| f.point(q)))));
+        {
             let mut ws = Buf::<[f64; 2]>::take();
             match &fr {
-                Some(f) => wet_points_frame_into(&sv, nv, f, &mut ws),
+                Some(f) => wet_points_frame_into(&sv, nv, f, &snow.terrain, Some(&spd), &mut ws),
                 None => wet_points_into(&sv, nv, &snow.terrain, &mut ws, None),
             }
             wet.extend(ws.iter().copied());
@@ -1290,11 +1380,7 @@ impl ColumnContact {
         hull_into(&mut wet, &mut shape);
         let reach = SWEEP_MARGIN;
         let patches = &mut sw.patches;
-        let ri0 = el.rings.start;
-        let at0 = |r: usize, k: usize| {
-            let q = self.start[ri0 + r].as_ref().unwrap()[k];
-            fr.as_ref().map_or(q, |f| f.point(q))
-        };
+        let at0 = |r: usize, k: usize| sv[r * nv + k];
         // Outward normals of the two triangles of each quad (j, k), as the
         // f64 pass splits it ([A, B, C], [A, C, D] with A = (j, k),
         // B = (j, k+1), C = (j+1, k+1), D = (j+1, k)), at the guess and at
@@ -1371,21 +1457,26 @@ impl ColumnContact {
                 }
             }
             let corners = [a0, b0, a1, b1];
-            let depth = |q: &Vec3| if fr.is_some() { -q.z } else { z0(q.x, q.y) - q.z };
-            if corners.iter().all(|q| depth(q) + slack * 1e-2 <= pack.elastic_limit()) {
+            // Each corner's anchor and depth (along the axis in a frame).
+            let cpd = match &fr {
+                Some(_) => [spd[vi(ja, ka)], spd[vi(jb, kb)], vpd[vi(ja, ka)], vpd[vi(jb, kb)]],
+                None => corners.map(|q| ([q.x, q.y], z0(q.x, q.y) - q.z)),
+            };
+            if cpd.iter().all(|c| c.1 + slack * 1e-2 <= pack.elastic_limit()) {
                 continue;
             }
-            let pl = |q: Vec3| fr.as_ref().map_or([q.x, q.y], |f| f.plan(q));
-            let pts = [pl(a0), pl(b0), pl(a1), pl(b1)];
+            let pts = cpd.map(|c| c.0);
             let within = shape.len() >= 3 && pts.iter().all(|&q| (0..shape.len()).all(|m| inside_edge(shape[m], shape[(m + 1) % shape.len()], q) + reach >= 0.0));
             if !within {
-                // A patch is read in plan as z₀ − z (`swept_memory`). On a
-                // slope each corner goes at its anchor, at the surface
-                // there plus its height z' over it: z₀ is affine, so the
-                // patch's depth at any column is its depth along the
-                // normal, exactly.
+                // A patch is read in plan as z₀ − z (`swept_memory`). In a
+                // frame each corner goes at its anchor, its depth along the
+                // axis below the surface there: on a uniform slope z₀ is
+                // affine, so the patch's depth at any column is its depth
+                // along the normal, exactly; on curved terrain to within
+                // the surface's departure from its chord over the patch
+                // (κL²/8: 7 µm over 20 mm on the 6.9 m crest).
                 patches.push(match &fr {
-                    Some(_) => std::array::from_fn(|m| [pts[m][0], pts[m][1], z0(pts[m][0], pts[m][1]) + corners[m].z]),
+                    Some(_) => std::array::from_fn(|m| [pts[m][0], pts[m][1], z0(pts[m][0], pts[m][1]) - cpd[m].1]),
                     None => corners.map(|q| [q.x, q.y, q.z]),
                 });
             }
@@ -1400,7 +1491,10 @@ impl ColumnContact {
             };
             // The plan map once per edge (`invert_bilinear`'s operations),
             // and the edge's columns as spans, in `hull_cells`' order.
-            let inv = Bilinear::new(pts[0], pts[1], pts[2], pts[3]);
+            let inv = match &fr {
+                Some(f) if !f.affine => Bilinear::new([a0.x, a0.y], [b0.x, b0.y], [a1.x, a1.y], [b1.x, b1.y]),
+                _ => Bilinear::new(pts[0], pts[1], pts[2], pts[3]),
+            };
             let s0 = spans.len();
             hull_spans(under, cols.cell(), None, 0.0, |o, line, a, b| {
                 spans.push((o == 0, line, a, b));
@@ -1415,10 +1509,24 @@ impl ColumnContact {
         // its memory; each keeps its deepest sweep (the first on a tie).
         let mut visit = |sc: &EdgeScan, ii: i64, jj: i64| -> Option<Cand> {
             let (x, y) = cols.centre(ii, jj);
-            let (s, t) = sc.inv.invert(x, y)?;
+            let (s, t, zg) = match &fr {
+                None => {
+                    let (s, t) = sc.inv.invert(x, y)?;
+                    (s, t, z0(x, y))
+                }
+                Some(f) if f.affine => {
+                    let (s, t) = sc.inv.invert(x, y)?;
+                    (s, t, 0.0)
+                }
+                Some(f) => {
+                    let q = f.anchor3(x, y, z0(x, y));
+                    let (s, t) = sc.inv.invert(q.x, q.y)?;
+                    (s, t, q.z)
+                }
+            };
             let [za0, zb0, za1, zb1] = sc.z;
             let z = (1.0 - s) * (1.0 - t) * za0 + s * (1.0 - t) * zb0 + (1.0 - s) * t * za1 + s * t * zb1;
-            let bd = if fr.is_some() { 0.0 } else { z0(x, y) } - z;
+            let bd = zg - z;
             // A memory is never negative: no read where nothing is left.
             let xe = if law.is_series() {
                 if bd <= 0.0 {
@@ -1614,9 +1722,25 @@ impl ColumnContact {
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         let affine = snow.terrain.is_affine();
         let slack = snow.terrain.curvature_bound();
-        // On a slope the vertices are in the snow's frame (0024): the
-        // surface is z = 0, a column's anchor (x', y') = A·(x − o).
-        let fr = self.frame(snow);
+        // In a frame the vertices are in the snow's frame (0024): on a
+        // uniform slope the surface is z' = 0 and a column's anchor
+        // (x', y') = A·(x − o); on curved terrain an anchor is R·(s − o),
+        // and a vertex's depth and anchor are solved for along the axis.
+        let fr = sw.frame;
+        let pd: Vec<([f64; 2], f64)> = match &fr {
+            Some(f) => vv
+                .iter()
+                .enumerate()
+                .map(|(k, &q)| match sw.vpd.get(k) {
+                    Some(&(g, p, d)) if g.x.to_bits() == q.x.to_bits() && g.y.to_bits() == q.y.to_bits() && g.z.to_bits() == q.z.to_bits() => (p, d),
+                    // From the guess's depth, less the vertex's rise along
+                    // the axis since.
+                    Some(&(g, _, d)) => f.plan_depth_from(q, &snow.terrain, d - (q.z - g.z)),
+                    None => f.plan_depth(q, &snow.terrain),
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         let half = 0.5 * self.settings.crease_filter * c;
         let mem = |x: f64, y: f64, z: f64| law.swept_memory(z0(x, y) - z);
         let mut reader = cols.reader_with(&mem);
@@ -1628,7 +1752,7 @@ impl ColumnContact {
             .enumerate()
             .map(|(k, q)| {
                 if fr.is_some() {
-                    return -q.z;
+                    return pd[k].1;
                 }
                 let h = match sw.vz.get(k) {
                     Some(&[x, y, h]) if x.to_bits() == q.x.to_bits() && y.to_bits() == q.y.to_bits() => h,
@@ -1740,7 +1864,7 @@ impl ColumnContact {
                     // The plan triangle: of the anchors under it on a slope
                     // (an affine map of the frame's, so inside stays inside).
                     let plan = match &fr {
-                        Some(f) => q.map(|p| f.plan(p)),
+                        Some(_) => t3.map(|i| pd[i].0),
                         None => [[q[0].x, q[0].y], [q[1].x, q[1].y], [q[2].x, q[2].y]],
                     };
                     // Plan bounds of the part below the undisturbed surface.
@@ -1900,8 +2024,17 @@ impl ColumnContact {
                                     nvisits += 1;
                                     // On a slope, from here on the column is at
                                     // its anchor in the frame, at the surface.
-                                    let zg = if fr.is_some() { 0.0 } else { z0(x, y) };
-                                    let (x, y) = fr.as_ref().map_or((x, y), |f| f.anchor(x, y));
+                                    let (x, y, zg) = match &fr {
+                                        None => (x, y, z0(x, y)),
+                                        Some(f) if f.affine => {
+                                            let (ax, ay) = f.anchor(x, y);
+                                            (ax, ay, 0.0)
+                                        }
+                                        Some(f) => {
+                                            let q = f.anchor3(x, y, z0(x, y));
+                                            (q.x, q.y, q.z)
+                                        }
+                                    };
                                     let (xr, yr) = (x - o_x, y - o_y);
                                     let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ii, jj);
                                     // Contact onset: the memory, or under the series
@@ -2203,9 +2336,10 @@ impl ColumnContact {
     /// depths), or a Newton iteration sees a jump where the evaluations
     /// switch between them. Prints any mismatch.
     #[allow(clippy::too_many_arguments)]
-    fn check_frozen(&self, e: usize, snow: &Snow, h: f64, pv: &[Vec3], vv: &[Vec3], fr: &Frozen, full: &Pass) {
+    #[allow(clippy::too_many_arguments)]
+    fn check_frozen(&self, e: usize, snow: &Snow, h: f64, pv: &[Vec3], vv: &[Vec3], fr: &Frozen, full: &Pass, frame: Option<Frame>) {
         let mut tmp = Pass::default();
-        self.frozen_pass(e, snow, h, pv, vv, fr, &mut tmp);
+        self.frozen_pass(e, snow, h, pv, vv, fr, &mut tmp, frame);
         let key = |p: &Pass| p.tris.iter().map(|t| (t.j, t.k, t.t3, t.mo.s[0])).collect::<Vec<_>>();
         let (a, b) = (key(full), key(&tmp));
         let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * x.abs().max(1.0);
@@ -2225,7 +2359,7 @@ impl ColumnContact {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn frozen_pass(&self, e: usize, snow: &Snow, h: f64, pv: &[Vec3], vv: &[Vec3], fr: &Frozen, out: &mut Pass) {
+    fn frozen_pass(&self, e: usize, snow: &Snow, h: f64, pv: &[Vec3], vv: &[Vec3], fr: &Frozen, out: &mut Pass, frm: Option<Frame>) {
         out.tris.clear();
         out.swept.clear();
         out.rel.clear();
@@ -2243,7 +2377,6 @@ impl ColumnContact {
         let inert_pack = self.settings.inertia && snow.pack.front_density() > 0.0;
         static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
-        let frm = self.frame(snow);
         let last = |r: usize| self.ring_last[first_ring + r].map(|q| frm.as_ref().map_or(q, |f| f.point(q)));
         // Planes z = a + b·x + c·y of the lower triangles, for the columns
         // near a crease (a face turned up bounds nothing: −∞).
@@ -2350,7 +2483,7 @@ impl ColumnContact {
         // On a slope the contact computes in the snow's frame (0024): ring
         // poses and vertices in it, forces back to the world. A column's
         // cross-section is its anchor's share of the surface, c²/n_z.
-        let fr = self.frame(snow);
+        let fr = sw.frame;
         let c2 = fr.as_ref().map_or(c * c, |f| c * c / f.nz);
         let (av, bv) = (a.val(), b.val());
         let nr = el.rings.len();
@@ -2462,7 +2595,7 @@ impl ColumnContact {
         if !same || stale {
             match pass.frozen.take() {
                 Some(fr) if !stale => {
-                    self.frozen_pass(e, snow, h, &pv, &vv, &fr, pass);
+                    self.frozen_pass(e, snow, h, &pv, &vv, &fr, pass, sw.frame);
                     crate::stats::count(crate::stats::N_FROZEN, 1);
                     crate::stats::count(crate::stats::N_FROZEN_COLS, (fr.cols.len() + fr.special.len()) as u64);
                     pass.frozen = Some(fr);
@@ -2476,7 +2609,7 @@ impl ColumnContact {
                     crate::stats::count(crate::stats::N_RECORD_COLS, pass.ncols as u64);
                     fr.vv.clone_from(&vv);
                     if *CHECK_FROZEN.get_or_init(|| std::env::var("COL_CHECK_FROZEN").is_ok()) {
-                        self.check_frozen(e, snow, h, &pv, &vv, &fr, pass);
+                        self.check_frozen(e, snow, h, &pv, &vv, &fr, pass, sw.frame);
                     }
                     pass.frozen = Some(fr);
                 }

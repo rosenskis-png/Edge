@@ -125,6 +125,26 @@ impl HeightField {
         }
         (if in_x { gx * inv } else { T::zero() }, if in_y { gy * inv } else { T::zero() })
     }
+    /// Height and gradient at (x, y) in the field's own coordinates, from
+    /// one cell lookup: the values of [`Self::height`] and
+    /// [`Self::gradient`], bit for bit.
+    pub fn height_gradient(&self, x: f64, y: f64) -> (f64, f64, f64) {
+        let inv = self.inv;
+        let (i, tx, in_x) = Self::cell(x * inv, self.nx);
+        let (j, ty, in_y) = Self::cell(y * inv, self.ny);
+        let (bx, by, dx, dy) = (basis(tx), basis(ty), basis_d(tx), basis_d(ty));
+        let (mut z, mut gx, mut gy) = (0.0, 0.0, 0.0);
+        for b in 0..4 {
+            let row = (j - 1 + b) * self.nx + i - 1;
+            let p = &self.z[row..row + 4];
+            let r = bx[0] * p[0] + bx[1] * p[1] + bx[2] * p[2] + bx[3] * p[3];
+            let rd = dx[0] * p[0] + dx[1] * p[1] + dx[2] * p[2] + dx[3] * p[3];
+            z += r * by[b];
+            gx += rd * by[b];
+            gy += r * dy[b];
+        }
+        (z, if in_x { gx * inv } else { 0.0 }, if in_y { gy * inv } else { 0.0 })
+    }
     /// Bound on |∂²z/∂u²| along any horizontal direction (1/m).
     pub fn curvature_bound(&self) -> f64 {
         self.curvature
@@ -202,6 +222,29 @@ impl Terrain {
                 z
             }
             Terrain::Field { origin, field } => field.height(x - origin.x, y - origin.y) + origin.z,
+        }
+    }
+    /// Height and gradient at (x, y) together: [`Self::height`] and
+    /// [`Self::gradient`]'s values, bit for bit, for one evaluation's cost.
+    pub fn height_gradient(&self, x: f64, y: f64) -> (f64, f64, f64) {
+        match self {
+            Terrain::None => (f64::NEG_INFINITY, 0.0, 0.0),
+            Terrain::Slope { origin, grade, waves, .. } => {
+                let mut z = origin.z + (x - origin.x) * *grade;
+                let (mut gx, mut gy) = (*grade, 0.0);
+                for w in waves {
+                    let (sa, ca) = det::sincos(x * w.kx + y * w.ky + w.phase);
+                    z += sa * w.amplitude;
+                    let c = ca * w.amplitude;
+                    gx += c * w.kx;
+                    gy += c * w.ky;
+                }
+                (z, gx, gy)
+            }
+            Terrain::Field { origin, field } => {
+                let (z, gx, gy) = field.height_gradient(x - origin.x, y - origin.y);
+                (z + origin.z, gx, gy)
+            }
         }
     }
     /// Surface gradient (∂z₀/∂x, ∂z₀/∂y) at (x, y).
@@ -304,5 +347,20 @@ mod tests {
         let y = 5.0;
         assert!((t.height(xs[1] + 3.0, y) - t.height(xs[1], y)).abs() < 1e-12);
         assert_eq!(t.gradient(xs[1] + 3.0, y).0, 0.0);
+    }
+
+    #[test]
+    fn height_gradient_is_both() {
+        let field = Terrain::field(Vec3::new(-1.0, 2.0, 0.5), std::sync::Arc::new(bumpy()));
+        let waves = Terrain::slope(Vec3::new(0.3, 0.0, 1.0), 0.4, vec![Wave { amplitude: 0.2, kx: 1.1, ky: 0.6, phase: 0.3 }, Wave { amplitude: 0.05, kx: -2.0, ky: 3.0, phase: 0.0 }]);
+        for t in [&field, &waves] {
+            // A spread of points, the waves' phases from tiny to large.
+            let pts = (0..400).map(|k| (-60.0 + 0.37 * k as f64, -0.3 + 0.0011 * (k * k % 97) as f64)).chain([(2.3, 5.1), (0.0, 3.0), (7.7, 9.9), (-4.0, 1.0), (-0.3 / 1.1, 0.0)]);
+            for (x, y) in pts {
+                let (z, gx, gy) = t.height_gradient(x, y);
+                let (hx, hy): (f64, f64) = t.gradient(x, y);
+                assert_eq!((z.to_bits(), gx.to_bits(), gy.to_bits()), (t.height(x, y).to_bits(), hx.to_bits(), hy.to_bits()));
+            }
+        }
     }
 }

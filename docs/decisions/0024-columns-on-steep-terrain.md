@@ -1,6 +1,6 @@
 # 0024: Columns on steep terrain
 
-**Status:** stage 0 (the problem, measured) done 2026-12-15. The design below was chosen. Stages 1–2 (uniform slopes: the passes, then the sweep and patches) built 2026-12-16; `ColumnSettings::slope_frame` is on by default. Curved terrain (stage 3) and the fall-line cell (stage 4) remain.
+**Status:** stage 0 (the problem, measured) done 2026-12-15. The design below was chosen. Stages 1–2 (uniform slopes: the passes, then the sweep and patches) built 2026-12-16; `ColumnSettings::slope_frame` is on by default. Stage 3 (curved terrain, a frame per element) built 2026-12-16 under the same setting. The fall-line cell (stage 4) remains.
 
 ## Context
 - **The user's direction (2026-12-15).** The mountain will have chutes of 40–60°. Ideally the snow should behave correctly at any angle snow can hold.
@@ -199,6 +199,78 @@ The lattice is matched at the plan cell c·cos α: the terrain frame's columns a
 - **Cost** (one pass each, the machine otherwise idle): holds take 1.2–2.0 ms a step in the terrain frame, against the reference's 1.1–1.4. Skids take 1.8–2.6 ms, against 2.0–3.1.
 
 **What is left.** Stage 3: curved terrain, with a frame per element and patches that carry their frame. Stage 4: the fall-line cell, which the hard holds above show matters at 45° and more.
+- **Standing (2026-12-16):** stage 3 (below) is built. Stage 4 remains.
+
+## Stage 3: curved terrain, a frame per element (2026-12-16)
+**What was built.** Columns along the normal on any terrain, the game's height fields included, under the same `slope_frame` setting.
+- **The element's frame.** `Frame::at` takes the terrain's normal under the element's centre (the midpoint of its two nodes) at the guess. The frame is fixed for the step and kept with the element's sweep (`Sweep.frame`), so the scan, the passes and the commit all use the same one.
+  - On an affine slope every element's frame would be the slope's own, so the code keeps the world frame `Frame::of` and its closed forms. Uniform slopes and flat snow are bit-identical to stage 2. `COL_ELEM_FRAME=1` forces per-element frames on a plane, as a check.
+- **A vertex's depth along n_e and its anchor.** These come from a Newton solve for where the line through the vertex along n_e meets the surface (`Frame::plan_depth_from`). This is exact on any height field. Each solve starts from the guess's own solution, shifted by the vertex's height change, and stops at 1 nm.
+- **The columns.** A column's frame position is R_e·(s − o), with the anchor's own height (z′ is no longer 0). Its depth against the face's plane is therefore exact. A face is still rasterized on the plan grid through its vertices' anchors. On curved terrain that map is not affine. The mapped triangle's edges are chords, off by about κL²/8 (nanometres for a face of centimetres on the suite's sharpest curvature), so the columns along an edge can fall to the neighbouring face.
+- **The sweep.** A swept quad's corners are at their anchors and depths along n_e. A candidate column is inverted in the frame's plane at the column's own anchor (bilinear over the frame corners), not in plan.
+- **The patches.** A patch is written at its anchors with plan height z₀(p) − d, where d is the depth along n_e. A later settle reads z₀ − z at a column's plan centre, which gives the depth along the normal it was swept with, to κL²/8 across a patch of millimetres (below a micrometre). That meets the design's "a patch carries its frame": the settle reads only that depth.
+- **The wet points.** Crossings are found in the frame and interpolated in plan. The slack for the surface's curvature between two vertices is κl²/6.
+- **Also built.** `Terrain::height_gradient` (one B-spline lookup, or one sincos per wave, bit-identical to the separate calls) and `det::sincos`.
+- **Not in the frame:** the coarse blocks, as before.
+
+**Check 1: per-element frames on a plane equal stage 2.** On the steep bench, terrain frame, `COL_ELEM_FRAME=1` exercises every curved path (Newton depths, anchor heights, the frame-plane inversion) on a plane where the answer is known. All 27 rows are identical to the slope frame's closed forms, to the printed digit, except one: the 45° Stuben skid ends at 13.360 m/s against 13.355. This covers 12 holds, 3 runs, 6 sideslips and 6 skids at 15–60°, on Stuben and hard snow, drift and depth included. The one difference is the 1 nm Newton stop against the closed form, grown through a skid. The cost is about the same.
+
+**Check 2: the curved scenarios.** The perfsuite's roller, dip and wave scenarios (14 scenarios, `SET=all`), with vertical columns (`NORMAL=0`) and with normal columns.
+
+| Scenario | vertical columns | normal columns |
+|---|---|---|
+| carriage, roller 0.15 m, 6 m/s | stays on (catalogue 10.05 pass), peak 1.3 W | same |
+| carriage, roller 0.15 m, 11 m/s | air 0.60 s (pass), peak 3.1 W, 9.8 m/s | air 0.61 s (pass), same |
+| carriage, dip, 7 m/s | peak 1.58 W (catalogue 10.06 pass) | 1.58 W (pass) |
+| carriage, roller 0.4 m, 20 m/s | air 2.08 s, heading +15°, 15 solves retried, peak 8.4 W | air 1.67 s, heading +12°, 16 retried, peak 8.2 W |
+| skier, roller 0.15 m, 6 / 11 m/s | air 0.00 / 0.16 s (pass) | same |
+| skier, dip, 7 m/s | peak 1.62 W (pass) | same |
+| skier, roller 0.4 m, 20 m/s, absorbing / stiff | air 0.69 / 0.70 s (set 11.13 pass), the stiff one falls at 1.25 s | same |
+| carve on 5 mm waves, 15 m/s | R 22.3 m, slip +0.07° | same |
+| carve on 5 mm waves, 30 m/s | R 38.9 m, slip +3.06°, 0 retried | R 39.1 m, slip +3.48°, 1 retried |
+| carve on 15 mm waves, 15 m/s | R 23.2 m, slip 0.00° | spins out, slip −57.9° |
+| carves over the rollers | flagged (airborne: no steady carve to read) | same |
+| catalogue checks | 7 pass, 0 fail | 7 pass, 0 fail |
+
+**Check 3: which differences are chaos.** Two rows moved. Each was re-run with the whole rig moved sideways by 0–0.6 mm against the column grid (`DY`), in both column types.
+- **The carve on 15 mm waves:**
+
+  | edge | vertical columns hold | normal columns hold |
+  |---|---|---|
+  | 35° (offsets 0–0.6 mm) | 6 of 12 | 2 of 12 |
+  | 40° (0–0.5 mm) | 3 of 6 | 2 of 6 |
+  | 45° (0–0.5 mm) | 5 of 6 | 5 of 6 |
+
+  Every run that fails spins out to a slip of 52–78°, in both. So the scenario is at the grip limit in both, and sub-millimetre offsets decide it. Vertical columns' clean result at offset 0 was one draw. The 6/12 against 2/12 at 35° is weak evidence of a bias (p ≈ 0.1), and it vanishes at 45°. The waves' slope is at most 2°, which changes an edged column's work by up to 2.5 % (0014 Open 1). That is the size of change that tips a case at the limit.
+- **The rigid carriage over the 0.4 m roller:** under the offsets, vertical columns give an air of 1.78–2.08 s and a heading change of 0–19°, and normal columns 1.67–2.03 s and 4–14°. A rigid ski landing from 2 s of air at 20 m/s bounces, and the bounce is chaotic. The change is inside that scatter.
+
+**Check 4: a rollover from 30° into 50°.** `steep rollover`: a carriage runs flat down the fall line at 6 m/s, from 30° over a rollover into 50°. The terrain is a B-spline field at 0.1 m, with the angle blended by a smoothstep over 6 m. It runs over 2 s, to 16.7 m down. Normal and vertical columns give:
+- the end speed: 18.381 m/s on Stuben and 18.383 m/s on hard snow, in both;
+- the mean snow force on hard snow: 257.5 N in both;
+- no retried solves in either.
+
+The largest change in the snow force in one step, on hard snow, is 63 N with normal columns and 64 N with vertical ones. It comes at u ≈ 7.8 m, at a touchdown. Past the crest v²/R exceeds g·cos θ, so the ski leaves the snow briefly, which is physical. A flat run is a weak test of the column type: on uniform slopes, vertical columns changed a flat run's glide by nothing and its depth by at most 0.1 mm (stage 1). What the rollover shows is that the per-element frames run smoothly through a 20° turn of the normal, with no jumps and no retries.
+
+**Cost.** One thread, best of 3, ms a step:
+
+| scenario | vertical | normal |
+|---|---|---|
+| carve on 5 mm waves, 15 m/s | 6.65 | 7.62 (+15 %) |
+| carve over the 0.4 m roller | 4.43 | 4.82 (+9 %) |
+| carriage through the dip | 34.1 | 39.1 (+15 %) |
+
+- In instructions (callgrind, the 5 mm carve, 0.1 s): 20.59 G vertical, 23.26 G normal (+13 %). The first working version took 26.10 G (+27 %).
+- **The cuts:**
+  - the scan's vertex solves are kept with the sweep, and the first pass reuses them when its guess vertex is bit-identical;
+  - each Newton solve starts from the guess's solution and stops at 1 nm;
+  - height and gradient come from one lookup, and sin and cos from one call.
+- The Newton solves are now 11.6 % of the instructions, about 4.6 million of them over the 0.1 s (about 580 instructions each).
+
+**Readings:**
+- On a plane the curved code gives the stage-2 answer, so its pieces are right where the answer is known.
+- On the suite's curved terrain the catalogue's crest, dip and absorption checks pass with the same readings. Two rows move, and both move within their own chaos, measured.
+- The game's height-field terrain gets normal columns once it merges `main`. That costs about 10–15 % in the contact.
+- **Not measured: an exact reference on curved terrain.** There is none: tilted gravity is exact only on a plane. Check 1 tests the code paths, and checks 2–4 test the behaviour.
 
 ## Not changed by this
 - The terrain is a height field, so it holds any slope below vertical but no overhanging terrain (cornices, spines that curl over).

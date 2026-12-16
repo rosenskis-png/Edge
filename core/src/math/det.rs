@@ -15,6 +15,12 @@ pub fn sin(x: f64) -> f64 {
 pub fn cos(x: f64) -> f64 {
     libm::cos(x)
 }
+/// sin and cos of one argument, from one argument reduction: [`sin`] and
+/// [`cos`]'s values bit for bit (the same kernels).
+#[inline]
+pub fn sincos(x: f64) -> (f64, f64) {
+    libm::sincos(x)
+}
 #[inline]
 pub fn tan(x: f64) -> f64 {
     libm::tan(x)

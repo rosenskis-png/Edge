@@ -22,7 +22,7 @@
 //! Env: EDGE_THREADS, T (s run after launch; 1), H (ms; default 2 up to
 //! 20 m/s, 1 above, and at most `Snowpack::step_limit`), STRAY (contact widths a
 //! step may stray from its guess before it is split; 4, 0: never), CELL (mm; default `Snowpack::column_cell`), RING (mm), ROUND (µm), TOL, CHORD (0/1),
-//! FILTER (crease filter, cells), FDEPTH, INERTIA=0 (no crush-front momentum, 0021), KI (the reload's instantaneous ratio, 0019), SERIES=0 (the age rule, 0019, in place of Theile's series element per column, 0022), MUC and MUK (crushing and kinetic friction), V (m/s, overrides the speed; `bal` sets the speed
+//! FILTER (crease filter, cells), FDEPTH, INERTIA=0 (no crush-front momentum, 0021), NORMAL=0 (vertical columns on real slopes and curved terrain, as before 0024), KI (the reload's instantaneous ratio, 0019), SERIES=0 (the age rule, 0019, in place of Theile's series element per column, 0022), MUC and MUK (crushing and kinetic friction), V (m/s, overrides the speed; `bal` sets the speed
 //! whose centripetal demand the snow carries alone, v² = DEMAND·g·tan θ·R_e, after the settle),
 //! DEMAND (a carve's lateral demand as a share of g·tan θ; 0.5), EDGE (deg), LOAD (kg per ski), ERAD (µm, edge radius), FREE (no lateral drive force: the snow alone turns the ski), CN (N·s/m, a vertical damper
 //! on the carriage), DY (µm lateral offset of the
@@ -517,7 +517,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         pitch_kr: 0.0,
         h,
         disc: Discretization::default(),
-        columns: ColumnSettings { ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), inertia: std::env::var("INERTIA").as_deref() != Ok("0"), coarse: env("COARSE").map_or(1, |k| k as u8), coarse_res: env("COARSE_N").unwrap_or(8.0), ..ColumnSettings::default() },
+        columns: ColumnSettings { ring_spacing: env("RING").map_or(0.01, |r| r * 1e-3), round: env("ROUND").map_or(edge_core::ski::COLUMN_ROUND, |r| r * 1e-6), crease_filter: env("FILTER").unwrap_or(0.0), filter_depth: std::env::var("FDEPTH").is_ok(), inertia: std::env::var("INERTIA").as_deref() != Ok("0"), coarse: env("COARSE").map_or(1, |k| k as u8), coarse_res: env("COARSE_N").unwrap_or(8.0), slope_frame: env("NORMAL").is_none_or(|v| v != 0.0), ..ColumnSettings::default() },
     };
     // Two skis (stance m apart) on a carriage of twice the load: the side
     // force doubles with it.

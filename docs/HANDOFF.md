@@ -117,15 +117,22 @@ docs/      this file, decisions, constants, provenance, references, validation;
    - Soft snow needs a cell of at most about 0.7× its sinkage.
    - Not run: a dynamic edge change.
 3. **One snow per world.** `Snow` holds one `Snowpack` and one column grid with one cell size. Snow that varies over the terrain needs a spatial snow state (0006) and grids of different cells meeting. Structural, not tuning.
-4. **Columns on steep terrain: uniform slopes done; curved terrain still vertical.** [0024](decisions/0024-columns-on-steep-terrain.md) (the user, 2026-12-15: chutes of 40–60°). **Stages 1–2 built 2026-12-16, on by default** (`ColumnSettings::slope_frame`).
-   - **What it does.** On a uniform slope the contact and the step sweep compute in the snow's frame: columns run along the normal, and faces and swept quads are rasterized through their anchors on the plan grid.
-   - **Measured** against tilted gravity (exact), on the steep bench and the 13° sledge gate:
+4. **Columns on steep terrain: done for uniform slopes and curved terrain; the fall-line cell left.** [0024](decisions/0024-columns-on-steep-terrain.md) (the user, 2026-12-15: chutes of 40–60°). **Stages 1–3 built 2026-12-16, on by default** (`ColumnSettings::slope_frame`).
+   - **What it does.** The contact and the step sweep compute in the snow's frame: columns run along the normal, and faces and swept quads are rasterized through their anchors on the plan grid.
+     - A uniform slope uses the slope's own frame.
+     - Curved terrain (waves, rollers, the game's height fields) gives each element a frame from the normal under its centre at the guess. Vertex depths along that normal come from a Newton solve.
+   - **Measured on uniform slopes** against tilted gravity (exact), on the steep bench and the 13° sledge gate:
      - holds, sideslips, skids and runs at 15–60° agree within the lattice's scatter;
      - the sledge track matches to 0.01 m until it tips past the fall line;
      - vertical columns had been off by up to 27× in drift and 3 mm in depth.
-   - **What moved.** Only worlds on a real uniform slope: golden's 12° rig and the identity digest. The perfsuite, the catalogue and the viewer tilt gravity, and stay as they were.
+   - **Measured on curved terrain** (no exact reference exists there):
+     - Per-element frames forced on a plane give the stage-2 answer.
+     - The catalogue's crest, dip and absorption checks pass with the same readings.
+     - Two suite rows moved, both within their own chaos, measured with sub-mm offsets of the rig: the carve on 15 mm waves is at its grip limit with either column type, and the rigid carriage's 2 s air over the 0.4 m roller ends in a chaotic bounce.
+     - A rollover from 30° into 50° runs with no jumps and no retries.
+     - Cost on curved terrain: +9–15 % a step against vertical columns.
+   - **What moved.** Worlds on a real slope (golden's 12° rig and the identity digest, stage 2) and on curved terrain (the perfsuite's roller, dip and wave scenarios and their replays, stage 3). Flat snow and the tilted-gravity benches are as they were. The game's height-field terrain gets normal columns once it merges `main`.
    - **Left:**
-     - **Stage 3:** curved terrain, the game's height fields among it, with a frame per element and patches that carry their frame. A slope with any wave on it falls back to vertical columns.
      - **Stage 4:** the fall-line cell. The plan grid spaces columns c/cos α apart along the fall line, and hard holds at 45° and more feel it.
      - The coarse blocks are off in the frame.
    - *Before:* vertical columns overweight a face's work by (1 + tan α tan θ)/cos α (×1.82 at α 30°, θ 45°), and a base that overhangs in world coordinates could not be represented (0014 Open 1, 0019).
@@ -159,7 +166,7 @@ The pushed game branch leaves `core/`, `bench/` and `wasm/` byte-identical to `a
 | `cornering gs\|ca` | the cornering carriage; carve, skid (`DRIVE=path SLIP=β`), hold (`V=0 F=…`); env in its header |
 | `golden` (`bench/golden.sh`) | the quick tier's four digests (rig, carve, skid, skier) |
 | `coljac` | each contact term's Jacobian against central differences |
-| `steep` | one ski on a real slope against the same ski on flat snow under tilted gravity (exact): holds, sideslips, skids and fall-line runs at 15–60°; drift, μ or speed, and depth along the normal (0024). NORMAL=0 gives vertical columns, TCELL the terrain frame's cell |
+| `steep` | one ski on a real slope against the same ski on flat snow under tilted gravity (exact): holds, sideslips, skids and fall-line runs at 15–60°; drift, μ or speed, and depth along the normal (0024). Also a rollover from 30° into 50° on curved terrain, in the terrain frame only (its largest one-step change in force, its retries). NORMAL=0 gives vertical columns, TCELL the terrain frame's cell, COL_ELEM_FRAME=1 per-element frames on a plane |
 | `colmachining` | sideways machining under a fixed load (Tada's test) |
 | `crustlab` | the crust plate on the bench, with and without the ski |
 | `inertialab` | the crush front's momentum on prescribed motions, off against on: plunger, edged skid, planing plate (0021) |
