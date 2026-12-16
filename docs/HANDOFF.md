@@ -123,7 +123,7 @@ docs/      this file, decisions, constants, provenance, references, validation;
    - **The limit is on the other side.** A resultant on the base normal washes out. A carve needs the resultant at least 15° inside the normal at 45°, and at least 23° inside at 60° (the grip cap, Open 5).
    - Soft snow needs a cell of at most about 0.7× its sinkage.
    - Not run: a dynamic edge change.
-3. **One snow per world.** `Snow` holds one `Snowpack` and one column grid with one cell size. Snow that varies over the terrain needs a spatial snow state (0006) and grids of different cells meeting. Structural, not tuning.
+3. **One snow per world.** `Snow` holds one `Snowpack` and one column grid with one cell size. Snow that varies over the terrain needs a spatial snow state (0006) and grids of different cells meeting. Structural, not tuning. **Started on branch `claude/snow-cover` ([0028](decisions/0028-snow-cover-and-ground.md), unvalidated, not merged):** the snow's depth over the ground (stage 1, built), then snow by location (stage 2).
 4. **Columns on steep terrain: done for uniform slopes and curved terrain, with the fall-line cell.** [0024](decisions/0024-columns-on-steep-terrain.md) (the user, 2026-12-15: chutes of 40–60°, ideally any angle snow holds). **Stages 1–4 built 2026-12-16, on by default** (`ColumnSettings::slope_frame`, `Snowpack::plan_cell`).
    - **What it does.** The contact and the step sweep compute in the snow's frame: columns run along the normal, and faces and swept quads are rasterized through their anchors on the plan grid.
      - A uniform slope uses the slope's own frame.
@@ -168,6 +168,8 @@ The pushed game branch leaves `core/`, `bench/` and `wasm/` byte-identical to `a
 - Not reviewable: `codex/pc-launch` (base `b76f938`, the Rust bridge `descent/src/bridge.rs`) is only on the Windows machine.
 
 ## Next
+**The snow cover (2026-12-16, [0028](decisions/0028-snow-cover-and-ground.md), branch `claude/snow-cover` only).** It departs from validated physics with marked judgment calls, so it stays off `main` until the user decides. Stage 1 is built: a depth field over an implied ground, which is rigid where the crush front meets it, with friction from rock to snow through the crushed layer. The hard piste never reaches the ground under 20 mm. 5 cm of new snow rides on the ground with snow friction. A bare rock band in powder hits at 2.7 kN. Next on the branch: snow by location (a palette and a class field), then mechanics from state and the snow-cover model.
+
 **Rocks and trees (2026-12-16, [0027](decisions/0027-rocks-and-trees.md)).** Built and measured with the skier on legs at 10 m/s on Stuben:
 - 2–10 cm rocks under both skis are ridden over: the shovel climbs a 10 cm face, 5–10 kN at the strike.
 - 20 cm and 50 cm rocks throw the skier.

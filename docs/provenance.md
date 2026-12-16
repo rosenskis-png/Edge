@@ -83,6 +83,15 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 | The crash is the game's decision from the reported forces | rule (game vs physics) | The physics reports forces and penetration per term, not verdicts |
 | Not modelled: binding release, ski damage (gouging, edge biting into rock), trees that bend or break | open | 0027 "What is not modelled" |
 
+## Snow cover (core/src/snow/cover.rs, ground in core/src/obstacle.rs; decision 0028, branch `claude/snow-cover`)
+| Mechanism | Status | Basis / note |
+|---|---|---|
+| The terrain is the snow's surface; the cover gives the snow's thickness D(x, y) along the normal, and the ground is implied beneath | design (0028) | Frames, cells, curvature and relief keep coming from the surface. No overhangs: an overhanging ground is an obstacle. |
+| The ground is rigid where the ski's crush front meets it: at sinkage D·(1 − ρ₀/ρ₁) | judgment call (0028) from 0021's crush front and Abele & Gow's envelope | The crushed layer left (D·ρ₀/ρ₁) would need stresses far above a ski's to compact much further. It is stiff, not rigid, in fact: the real stop is a little deeper. |
+| The ground holds the ski with 0027's rigid law (penalty, Hunt–Crossley, Coulomb), skis only | design (0028) | The body and boots have no snow contact (0017), so no ground either |
+| Friction from the rock's to the snow's through the crushed layer t: μ_snow + (μ_rock − μ_snow)·exp(−t·ln 2 / 2 mm) | judgment call (0028) | Right at both ends; the form and the 2 mm film are unmeasured |
+| Not modelled: the column's stiffening as its crushed layer nears the ground; a law whose own depth differs from the cover's; ground other than rock | open | 0028 "Stage 1 leaves out" |
+
 ## Skier (core/src/skier.rs, decision 0017)
 | Mechanism | Status | Basis / note |
 |---|---|---|

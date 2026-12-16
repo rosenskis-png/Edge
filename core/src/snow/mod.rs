@@ -22,6 +22,7 @@
 
 pub mod column;
 pub mod columns;
+pub mod cover;
 pub mod crust;
 pub mod flow;
 pub mod kelvin;
@@ -1035,17 +1036,20 @@ pub struct Snow {
     pub columns: Columns,
     /// Rocks and trees, rigid, in and on the snow (decision 0027).
     pub obstacles: crate::obstacle::Obstacles,
+    /// How deep the snow is over the ground (decision 0028); none: deep
+    /// everywhere, as before.
+    pub cover: Option<cover::Cover>,
 }
 
 impl Snow {
     /// No snow: contact is disabled.
     pub fn none() -> Self {
-        Self { terrain: Terrain::None, relief: Relief::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL), obstacles: Default::default() }
+        Self { terrain: Terrain::None, relief: Relief::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None }
     }
     /// Columns at the reference cell [`COLUMN_CELL`] (0.25 mm). At play,
     /// set the cell from the snow: `columns = Columns::new(pack.column_cell())`.
     pub fn new(terrain: Terrain, pack: Snowpack) -> Self {
-        Self { terrain, relief: Relief::None, pack, columns: Columns::new(COLUMN_CELL), obstacles: Default::default() }
+        Self { terrain, relief: Relief::None, pack, columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None }
     }
     /// The undisturbed surface's height at plan point (x, y), terrain and
     /// relief, for vertical columns (along the normal in the snow's frame,
@@ -1061,6 +1065,9 @@ impl Snow {
         self.relief.shift(s.d);
         self.columns.shift(s);
         self.obstacles.shift(s.d);
+        if let Some(c) = &mut self.cover {
+            c.shift(s.d);
+        }
     }
     /// After every system's imprint for the step: the columns' once-per-step
     /// work ([`Columns::finish`]), each patch written with the plastic

@@ -50,7 +50,9 @@
 //! ends a run: the drive lets go and the line reads "fell at".
 //! ROCK=height,length,width[,at,dy,yaw,round] and TREE=radius[,at,dy] add
 //! rigid obstacles (0027; `obstacles`), and the line then reads the
-//! contact; OBSTTRACE=1 prints it every 5 steps to stderr.
+//! contact; OBSTTRACE=1 prints it every 5 steps to stderr. COVER=mm and
+//! BAND=depth,at,len[,width,dy] give the snow a depth over rock (0028;
+//! `obstacles`), and the ground's force reads with the obstacles'.
 //!
 //! SET=free runs the free-running scenarios instead (`free_scenarios`:
 //! gravity and the edge hold alone, each for its own time), SET=all both.
@@ -335,6 +337,7 @@ struct ObsStat {
     friction: f64,
     depth: f64,
     impulse: f64,
+    ground: f64,
 }
 
 /// ROCK and TREE (see the header): the obstacles and their contact.
@@ -358,7 +361,34 @@ fn obstacles(c: &mut Corner) -> Option<SystemId> {
         let (x, y) = (p.x + v.get(1).copied().unwrap_or(4.0), p.y + v.get(2).copied().unwrap_or(0.0) * 1e-3);
         c.world.snow.obstacles.push(Obstacle::tree(Vec3::new(x, y, c.world.snow.surface(x, y) - 0.5), 10.0, v[0] * 1e-3));
     }
-    if c.world.snow.obstacles.is_empty() {
+    // The snow's depth over rock (0028): COVER=mm everywhere (2 m without
+    // it), BAND=depth,at,len[,width,dy] (mm; m ahead of the skis' middle,
+    // 3; m along the run, 1; m across, 20; mm to the left, 0) a strip of
+    // that depth on it, 0 for bare rock. Depth along the surface normal.
+    let deep = env("COVER").map(|d| d * 1e-3);
+    let band = envs("BAND");
+    if deep.is_some() || band.is_some() {
+        let d0 = deep.unwrap_or(2.0);
+        c.world.snow.cover = Some(match band {
+            None => edge_core::snow::cover::Cover::uniform(d0),
+            Some(v) => {
+                let (at, len) = (v.get(1).copied().unwrap_or(3.0), v.get(2).copied().unwrap_or(1.0));
+                let (wid, dy) = (v.get(3).copied().unwrap_or(20.0), v.get(4).copied().unwrap_or(0.0) * 1e-3);
+                // A field 0.1 m apart from 5 m behind to 120 m ahead and
+                // 15 m either side (flat from its edge beyond).
+                let sp = 0.1;
+                let (x0, y0) = (p.x - 5.0, p.y - 15.0);
+                let (nx, ny) = (1251, 301);
+                let z = (0..nx * ny).map(|k| {
+                    let (x, y) = (x0 + (k % nx) as f64 * sp, y0 + (k / nx) as f64 * sp);
+                    let inside = x >= p.x + at && x < p.x + at + len && (y - p.y - dy).abs() < 0.5 * wid;
+                    if inside { v[0] * 1e-3 } else { d0 }
+                });
+                edge_core::snow::cover::Cover::new([x0, y0], std::sync::Arc::new(edge_core::snow::HeightField::new(nx, ny, sp, z.collect())))
+            }
+        });
+    }
+    if c.world.snow.obstacles.is_empty() && c.world.snow.cover.is_none() {
         return None;
     }
     let mut oc = ObstacleContact::new("obstacles", ObstacleLaw::default());
@@ -1019,8 +1049,9 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         out.steps = i;
         if let Some(id) = obst {
             let oc = c.world.system::<edge_core::obstacle::ObstacleContact>(id);
-            let (mut f, mut fr, mut dep) = ([0.0; 3], 0.0, 0.0f64);
+            let (mut f, mut fr, mut dep, mut gr) = ([0.0; 3], 0.0, 0.0f64, 0.0);
             for (r, l) in oc.reports().iter().zip(oc.labels()) {
+                gr += r.ground;
                 f[match l.as_str() { "body" => 2, "boot" => 1, _ => 0 }] += r.normal;
                 fr += r.friction;
                 dep = dep.max(r.depth);
@@ -1039,10 +1070,11 @@ fn run(sc: &Sc, t_run: f64) -> Out {
                 os.friction = os.friction.max(fr);
                 os.depth = os.depth.max(dep);
                 os.impulse += tot * h;
+                os.ground = os.ground.max(gr);
             }
             if std::env::var("OBSTTRACE").is_ok() && i % 5 == 0 {
                 let b = &c.world.bodies[c.carriage];
-                eprintln!("{:.3} x {:.2} v {:.2} tilt {:.1} ski {:.0} boot {:.0} body {:.0} fric {:.0} depth {:.2} mm snow {:.0}", c.world.t, b.x.x, v, det::acos(b.rot().col(2).z.clamp(-1.0, 1.0)).to_degrees(), f[0], f[1], f[2], fr, dep * 1e3, snow_load(&c));
+                eprintln!("{:.3} x {:.2} v {:.2} tilt {:.1} ski {:.0} (ground {:.0}) boot {:.0} body {:.0} fric {:.0} depth {:.2} mm snow {:.0}", c.world.t, b.x.x, v, det::acos(b.rot().col(2).z.clamp(-1.0, 1.0)).to_degrees(), f[0], gr, f[1], f[2], fr, dep * 1e3, snow_load(&c));
             }
         }
         if rec_dir.is_some() && i % per_frame == 0 {
@@ -1237,8 +1269,8 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         out.behaviour += &match os.first {
             None => ", obstacle not touched".into(),
             Some((t0, v0)) => format!(
-                ", obstacle {t0:.3}-{:.3} s ({:.0} ms in contact), v {v0:.2} -> {:.2} m/s, peak N skis {:.0} boots {:.0} body {:.0}, friction {:.0} N, depth {:.1} mm, impulse {:.0} N·s",
-                os.last.0, os.time * 1e3, os.last.1, os.peak[0], os.peak[1], os.peak[2], os.friction, os.depth * 1e3, os.impulse
+                ", obstacle {t0:.3}-{:.3} s ({:.0} ms in contact), v {v0:.2} -> {:.2} m/s, peak N skis {:.0} boots {:.0} body {:.0} (on the ground {:.0}), friction {:.0} N, depth {:.1} mm, impulse {:.0} N·s",
+                os.last.0, os.time * 1e3, os.last.1, os.peak[0], os.peak[1], os.peak[2], os.ground, os.friction, os.depth * 1e3, os.impulse
             ),
         };
     }

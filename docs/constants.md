@@ -146,6 +146,13 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | Body damping, Hunt–Crossley α (`BODY_ALPHA`) | 0.5 s/m | estimate | Restitution ≈ 0.5 at 1 m/s, near 0 from 2 m/s. 1.0 put α·v near 6 at 6 m/s, outside the form's range (0027). |
 | Skier colliders (perfsuite `obstacles`) | body: 5 spheres r 0.15 m from the hips (−0.15 m) to the head (+0.65 m); boot: 3 spheres r 0.07 m up 0.30 m of shank, plus 1 of r 0.06 m at the toe | estimate | From the skier's dimensions (0017). The knees have none. |
 
+## Snow cover (core/src/snow/cover.rs, core/src/obstacle.rs; decision 0028, branch `claude/snow-cover`)
+| Constant | Value | Status | Source / reasoning |
+|---|---|---|---|
+| Crushed film that halves the friction step from rock to snow (`GROUND_FILM`) | 2 mm | judgment call | A few millimetres of crushed snow keep the base off the rock; no measurement found |
+| Densities that set the ground's stop for a pack with no inertia (`cover::densities`) | 450 → 700 kg/m³ | from 0021 | The piste's ρ₀ and ρ₁ (`PISTE_DENSITY`, `PISTE_CRUSHED`) |
+| Ground contact law and μ on rock | as obstacles | from 0027 | The ski's stiffness, damping and the rock pairs' μ in the table above |
+
 ## Test rig (bench/src/rig.rs)
 Fixture properties of the testing machine, not of the ski or the snow. No source: chosen stiff enough not to dominate the ski's response.
 

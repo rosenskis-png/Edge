@@ -37,6 +37,9 @@
 use crate::body::{BodyId, BodyState, Wrench};
 use crate::math::{Mat3, Real, Vec3};
 use crate::ski::model::{SkiModel, Station};
+use crate::math::det;
+use crate::snow::Snow;
+use crate::snow::cover::{Cover, densities};
 use crate::system::{EvalCtx, ForceSystem, Shift, TermBodies};
 
 /// What an obstacle is made of.
@@ -301,8 +304,61 @@ pub struct ObstacleReport {
     pub points: u32,
     /// The obstacle carrying the most normal force, if any.
     pub obstacle: Option<u32>,
+    /// Normal force (N) on the ground under thin snow or bare (0028),
+    /// included in `normal`.
+    pub ground: f64,
     /// Which part: an index into [`ObstacleContact::labels`].
     pub term: u32,
+}
+
+/// The ground under the snow (decision 0028), as a rigid surface at the
+/// depth where a ski's crush front meets it ([`Cover::stop`]).
+struct Ground<'a> {
+    snow: &'a Snow,
+    cover: &'a Cover,
+    /// 1 − ρ₀/ρ₁, and ρ₀/ρ₁.
+    crush: f64,
+    left: f64,
+    /// The snow's kinetic friction.
+    mu_snow: f64,
+}
+
+/// Crushed snow this thick (m) between ski and ground halves the
+/// difference between the rock's friction and the snow's (judgment call,
+/// 0028): a film of a few millimetres keeps the base off the rock.
+pub const GROUND_FILM: f64 = 0.002;
+
+impl<'a> Ground<'a> {
+    fn new(snow: &'a Snow, cover: &'a Cover) -> Self {
+        let (r0, r1) = densities(&snow.pack);
+        Self { snow, cover, crush: 1.0 - r0 / r1, left: r0 / r1, mu_snow: snow.pack.mu_kinetic }
+    }
+    /// Signed distance of p above the ground as the ski meets it (first
+    /// order: the gap to the surface along its normal, less the depth at
+    /// which the crush front meets the ground), the outward normal, and
+    /// the crushed snow left between them there (m).
+    fn distance<T: Real>(&self, p: Vec3<T>) -> (T, Vec3<T>, f64) {
+        let t = &self.snow.terrain;
+        if t.is_none() {
+            return (T::cst(f64::INFINITY), Vec3::new(T::zero(), T::zero(), T::cst(1.0)), 0.0);
+        }
+        let s = t.height(p.x, p.y);
+        let (gx, gy) = t.gradient(p.x, p.y);
+        let nz = T::cst(1.0) / (gx * gx + gy * gy + T::cst(1.0)).sqrt();
+        let d = self.cover.depth(p.x, p.y);
+        let (dx, dy) = self.cover.gradient(p.x, p.y);
+        let c = self.crush;
+        let dist = (p.z - s) * nz + d * c;
+        let n = Vec3::new(dx * c - gx * nz, dy * c - gy * nz, nz);
+        let l = n.norm();
+        (dist, n * (T::cst(1.0) / l), d.val() * self.left)
+    }
+    /// Friction of a ski surface on the ground through `left` (m) of
+    /// crushed snow: the rock's for none, toward the snow's as it thickens.
+    fn friction(&self, s: Surface, left: f64) -> f64 {
+        let w = det::exp(-left * std::f64::consts::LN_2 / GROUND_FILM);
+        self.mu_snow + (friction(s, Material::Rock) - self.mu_snow) * w
+    }
 }
 
 /// Rigid obstacles against skis and bodies, as one force system.
@@ -313,6 +369,8 @@ pub struct ObstacleContact {
     labels: Vec<String>,
     /// Per term, the obstacles within reach this step (from the guess).
     cand: Vec<Vec<u32>>,
+    /// Per term, whether the ground under the snow (0028) is within reach.
+    near_ground: Vec<bool>,
     reports: Vec<ObstacleReport>,
 }
 
@@ -324,11 +382,12 @@ struct Acc {
     depth: f64,
     points: u32,
     per_obstacle: Vec<(u32, f64)>,
+    ground: f64,
 }
 
 impl ObstacleContact {
     pub fn new(name: &str, law: ObstacleLaw) -> Self {
-        Self { name: name.into(), law, terms: Vec::new(), labels: Vec::new(), cand: Vec::new(), reports: Vec::new() }
+        Self { name: name.into(), law, terms: Vec::new(), labels: Vec::new(), cand: Vec::new(), near_ground: Vec::new(), reports: Vec::new() }
     }
     /// The ski's elements as terms, sampled per [`SkiSampling`].
     pub fn add_ski(&mut self, model: &SkiModel, sampling: SkiSampling) {
@@ -377,6 +436,7 @@ impl ObstacleContact {
     }
     fn sync(&mut self) {
         self.cand.resize(self.terms.len(), Vec::new());
+        self.near_ground.resize(self.terms.len(), false);
         self.reports.resize(self.terms.len(), ObstacleReport::default());
     }
     /// What each term touched in the last accepted step.
@@ -391,6 +451,13 @@ impl ObstacleContact {
     #[allow(clippy::too_many_arguments)]
     fn point<T: Real>(&self, p: Vec3<T>, v: Vec3<T>, k: f64, alpha: f64, surface: Surface, o: &Obstacle, oi: u32, acc: &mut Option<&mut Acc>) -> Option<Vec3<T>> {
         let (d, n) = o.shape.distance(p);
+        self.contact(d, n, v, k, alpha, friction(surface, o.material), Some(oi), acc)
+    }
+    /// The law at a point a signed distance `d` from a rigid surface of
+    /// outward normal `n`, moving at `v`: normal force and friction.
+    /// `tag`: the obstacle, or none for the ground.
+    #[allow(clippy::too_many_arguments)]
+    fn contact<T: Real>(&self, d: T, n: Vec3<T>, v: Vec3<T>, k: f64, alpha: f64, mu: f64, tag: Option<u32>, acc: &mut Option<&mut Acc>) -> Option<Vec3<T>> {
         if d.val() >= 0.0 {
             return None;
         }
@@ -401,7 +468,6 @@ impl ObstacleContact {
         let damp = (T::cst(1.0) + xdot * T::cst(1.5 * alpha)).max_r(T::zero());
         let fnorm = fe * damp;
         let vt = v - n * n.dot(v);
-        let mu = friction(surface, o.material);
         let reg = (vt.norm2() + T::cst(self.law.v_eps * self.law.v_eps)).sqrt();
         let ft = vt * (-(fnorm * T::cst(mu)) / reg);
         if let Some(a) = acc {
@@ -410,9 +476,12 @@ impl ObstacleContact {
             a.friction += tv;
             a.depth = a.depth.max(x.val());
             a.points += 1;
-            match a.per_obstacle.iter_mut().find(|e| e.0 == oi) {
-                Some(e) => e.1 += fv,
-                None => a.per_obstacle.push((oi, fv)),
+            match tag {
+                Some(oi) => match a.per_obstacle.iter_mut().find(|e| e.0 == oi) {
+                    Some(e) => e.1 += fv,
+                    None => a.per_obstacle.push((oi, fv)),
+                },
+                None => a.ground += fv,
             }
         }
         Some(n * fnorm + ft)
@@ -422,7 +491,8 @@ impl ObstacleContact {
             *w = Wrench::zero();
         }
         let cand = &self.cand[i];
-        if cand.is_empty() {
+        let ground = if self.near_ground[i] { ctx.snow.cover.as_ref().map(|c| Ground::new(ctx.snow, c)) } else { None };
+        if cand.is_empty() && ground.is_none() {
             return;
         }
         let obs = &ctx.snow.obstacles.list;
@@ -435,6 +505,27 @@ impl ObstacleContact {
                     let (c, r) = st.pose(a, b);
                     let cv = c.val();
                     let reach = st.half_width + st.thickness + 0.01;
+                    // The ground under thin snow (0028), where this station
+                    // can reach it.
+                    if let Some(g) = &ground
+                        && g.distance(cv).0 <= reach
+                    {
+                        for q in &samples[k0..k1] {
+                            let p = c + r.mul_vec_cst(Vec3::new(0.0, q.y, q.z));
+                            let w = T::cst(st.w);
+                            let va = a.v + a.w.cross(p - a.x);
+                            let vb = b.v + b.w.cross(p - b.x);
+                            let v = va * (T::cst(1.0) - w) + vb * w;
+                            let (d, n, left) = g.distance(p);
+                            if let Some(f) = self.contact(d, n, v, q.k, self.law.ski_alpha, g.friction(q.surface, left), None, &mut acc) {
+                                let (fa, fb) = (f * (T::cst(1.0) - w), f * w);
+                                out[0].f += fa;
+                                out[0].t += (p - a.x).cross(fa);
+                                out[1].f += fb;
+                                out[1].t += (p - b.x).cross(fb);
+                            }
+                        }
+                    }
                     for &oi in cand {
                         let o = &obs[oi as usize];
                         if o.shape.distance(cv).0 > reach {
@@ -508,24 +599,30 @@ impl ForceSystem for ObstacleContact {
     crate::forward_terms!();
     fn begin_step(&mut self, ctx: &EvalCtx, guess: &[BodyState<f64>]) {
         let obs = &ctx.snow.obstacles;
+        let ground = ctx.snow.cover.as_ref().map(|c| Ground::new(ctx.snow, c));
         for (i, t) in self.terms.iter().enumerate() {
-            let cand = &mut self.cand[i];
-            if obs.is_empty() {
-                cand.clear();
-                continue;
-            }
             let (c, extent, speed) = match t {
                 Term::Ski { a, b, extent, .. } => ((guess[*a].x + guess[*b].x) * 0.5, *extent, guess[*a].v.norm().max(guess[*b].v.norm())),
                 Term::Body { body, extent, .. } => (guess[*body].x, *extent, guess[*body].v.norm()),
             };
             // Within reach of what Newton may move it by in a step.
-            obs.near(c, extent + 0.05 + 2.0 * speed * ctx.h, cand);
+            let reach = extent + 0.05 + 2.0 * speed * ctx.h;
+            // The ground acts on skis only: a body has no contact with
+            // the snow over it (0027), so it would meet the ground
+            // through the snow.
+            self.near_ground[i] = matches!(t, Term::Ski { .. }) && ground.as_ref().is_some_and(|g| g.distance(c).0 <= reach);
+            let cand = &mut self.cand[i];
+            if obs.is_empty() {
+                cand.clear();
+                continue;
+            }
+            obs.near(c, reach, cand);
         }
     }
     fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
         for i in 0..self.terms.len() {
             let mut rep = ObstacleReport { term: i as u32, ..Default::default() };
-            if !self.cand[i].is_empty() {
+            if !self.cand[i].is_empty() || self.near_ground[i] {
                 let s = self.states_of(i, states);
                 let mut out = vec![Wrench::zero(); s.len()];
                 let mut acc = Acc::default();
@@ -535,6 +632,7 @@ impl ForceSystem for ObstacleContact {
                 rep.depth = acc.depth;
                 rep.points = acc.points;
                 rep.obstacle = acc.per_obstacle.iter().max_by(|x, y| x.1.total_cmp(&y.1)).map(|e| e.0);
+                rep.ground = acc.ground;
             }
             self.reports[i] = rep;
         }
@@ -626,6 +724,53 @@ mod tests {
                 assert!((fd - wd[i].d[k]).abs() < 1e-5 * scale / 0.01 + 1e-6 * fd.abs(), "row {i} var {k}: duals {} differences {fd}", wd[i].d[k]);
             }
         }
+    }
+
+    /// The ground under a snow cover (0028): its distance's derivative by
+    /// duals against differences, on a waved slope under a varying depth;
+    /// the stop depth at the surface; the normal along the gradient where
+    /// both are planes; the crushed layer left.
+    #[test]
+    fn ground_distance() {
+        use crate::snow::cover::Cover;
+        use crate::snow::terrain::{HeightField, Terrain, Wave};
+        use std::sync::Arc;
+        let mut snow = crate::snow::Snow::none();
+        snow.terrain = Terrain::slope(Vec3::new(0.0, 0.0, 0.0), 0.4, vec![Wave { amplitude: 0.05, kx: 2.0, ky: 1.0, phase: 0.3 }]);
+        let z: Vec<f64> = (0..64).map(|i| 0.1 + 0.02 * ((i % 8) as f64) + 0.01 * ((i / 8) as f64)).collect();
+        let cover = Cover::new([-2.0, -2.0], Arc::new(HeightField::new(8, 8, 0.5, z)));
+        let g = Ground { snow: &snow, cover: &cover, crush: 0.6, left: 0.4, mu_snow: 0.05 };
+        for &p in &[Vec3::new(0.1, 0.2, 0.0), Vec3::new(-0.4, 0.3, 0.05), Vec3::new(0.5, -0.6, -0.1)] {
+            let pd = Vec3::<Dual<3>>::new(Dual::var(p.x, 0), Dual::var(p.y, 1), Dual::var(p.z, 2));
+            let (d, _, _) = g.distance(pd);
+            let h = 1e-6;
+            let e = |k: usize| Vec3::new(if k == 0 { h } else { 0.0 }, if k == 1 { h } else { 0.0 }, if k == 2 { h } else { 0.0 });
+            for k in 0..3 {
+                let fd = (g.distance(p + e(k)).0 - g.distance(p - e(k)).0) / (2.0 * h);
+                assert!((fd - d.d[k]).abs() < 1e-7, "at {p:?} var {k}: duals {} differences {fd}", d.d[k]);
+            }
+        }
+        // At the surface the ground is the stop depth below: D·(1 − ρ₀/ρ₁).
+        let p = Vec3::new(0.2, 0.1, 0.0);
+        let p = Vec3::new(p.x, p.y, snow.terrain.height(p.x, p.y));
+        let (d, _, left) = g.distance(p);
+        let dep = cover.depth(p.x, p.y);
+        assert!((d - 0.6 * dep).abs() < 1e-12 && (left - 0.4 * dep).abs() < 1e-12);
+        // A plane under a linear depth: the normal is the distance's gradient, normalized.
+        snow.terrain = Terrain::slope(Vec3::new(0.0, 0.0, 0.0), 0.4, Vec::new());
+        let zl: Vec<f64> = (0..64).map(|i| 0.5 + 0.03 * ((i % 8) as f64) - 0.02 * ((i / 8) as f64)).collect();
+        let cover = Cover::new([-2.0, -2.0], Arc::new(HeightField::new(8, 8, 0.5, zl)));
+        let g = Ground { snow: &snow, cover: &cover, crush: 0.6, left: 0.4, mu_snow: 0.05 };
+        let p = Vec3::new(-0.1, 0.4, 0.3);
+        let pd = Vec3::<Dual<3>>::new(Dual::var(p.x, 0), Dual::var(p.y, 1), Dual::var(p.z, 2));
+        let (d, n, _) = g.distance(pd);
+        let grad = Vec3::new(d.d[0], d.d[1], d.d[2]);
+        assert!((grad * (1.0 / grad.norm()) - n.val()).norm() < 1e-9, "{grad:?} against {:?}", n.val());
+        // Friction: the rock's on bare ground, halfway at one film, the snow's deep.
+        let rock = friction(Surface::Base, Material::Rock);
+        assert!((g.friction(Surface::Base, 0.0) - rock).abs() < 1e-12);
+        assert!((g.friction(Surface::Base, GROUND_FILM) - 0.5 * (rock + 0.05)).abs() < 1e-12);
+        assert!((g.friction(Surface::Base, 1.0) - 0.05).abs() < 1e-9);
     }
 
     /// Distances of known points.
