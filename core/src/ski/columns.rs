@@ -282,15 +282,17 @@ const RIBBON_EPS: f64 = 0.05;
 /// 2026-12-10 every vertex counted on a curved terrain, so a ski in the air
 /// read the columns under its whole footprint; found by the prototype on
 /// the functional branch, decision 0013.)
-fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain) -> Vec<[f64; 2]> {
+fn wet_points(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, lift: f64) -> Vec<[f64; 2]> {
     let mut out = Vec::new();
-    wet_points_into(vv, nv, terrain, &mut out, None);
+    wet_points_into(vv, nv, terrain, lift, &mut out, None);
     out
 }
 
 /// [`wet_points`] into `out` (cleared first); each vertex's (x, y) and
-/// terrain height into `heights` if given.
-fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: &mut Vec<[f64; 2]>, mut heights: Option<&mut Vec<[f64; 3]>>) {
+/// terrain height into `heights` if given. `lift` is the relief's highest
+/// rise above the terrain (decision 0025), 0 without relief: a face lower
+/// than that above the terrain may touch.
+fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, lift: f64, out: &mut Vec<[f64; 2]>, mut heights: Option<&mut Vec<[f64; 3]>>) {
     out.clear();
     let slack = if terrain.is_affine() {
         0.0
@@ -313,7 +315,7 @@ fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: 
             }
         }
         terrain.curvature_bound() * l2 / 6.0
-    };
+    } + lift;
     let mut dz = Buf::<f64>::take();
     dz.extend(vv.iter().map(|q| {
         let h = terrain.height(q.x, q.y);
@@ -340,13 +342,24 @@ fn wet_points_into(vv: &[Vec3], nv: usize, terrain: &crate::snow::Terrain, out: 
 }
 
 /// A column's position where the contact computes: its plan centre at the
-/// surface, or in a frame its anchor ([`Frame::column`]).
+/// surface, or in a frame its anchor ([`Frame::column`]); its height is
+/// the snow's own surface there, the relief's rise along the column's
+/// axis included (decision 0025).
 #[inline]
-fn col_pos(fr: Option<&Frame>, x: f64, y: f64, terrain: &crate::snow::Terrain) -> (f64, f64, f64) {
-    match fr {
-        None => (x, y, terrain.height(x, y)),
-        Some(f) => f.column(x, y, terrain),
-    }
+fn col_pos(fr: Option<&Frame>, x: f64, y: f64, snow: &Snow) -> (f64, f64, f64) {
+    let (u, v, z) = match fr {
+        None => (x, y, snow.terrain.height(x, y)),
+        Some(f) => f.column(x, y, &snow.terrain),
+    };
+    if snow.relief.is_none() { (u, v, z) } else { (u, v, z + snow.relief.height(x, y)) }
+}
+
+/// The relief's highest rise above the terrain (0 if none or never
+/// above it): the margin by which a face above the terrain may still
+/// touch (decision 0025).
+#[inline]
+fn relief_lift(snow: &Snow) -> f64 {
+    snow.relief.bounds().1.max(0.0)
 }
 
 /// [`wet_points`] in the snow's frame (decision 0024): `vv` in the frame;
@@ -355,20 +368,24 @@ fn col_pos(fr: Option<&Frame>, x: f64, y: f64, terrain: &crate::snow::Terrain) -
 /// axis is solved for, plus the curvature slack of [`wet_points`].
 /// Into `out` (cleared first), with the vertices' anchors and depths
 /// ([`Frame::plan_depth`]) if already solved.
-fn wet_points_frame_into(vv: &[Vec3], nv: usize, f: &Frame, terrain: &crate::snow::Terrain, solved: Option<&[([f64; 2], f64)]>, out: &mut Vec<[f64; 2]>) {
+fn wet_points_frame_into(vv: &[Vec3], nv: usize, f: &Frame, terrain: &crate::snow::Terrain, lift: f64, solved: Option<&[([f64; 2], f64)]>, out: &mut Vec<[f64; 2]>) {
     out.clear();
     if f.affine {
         for r in 0..vv.len() / nv {
             for k in 0..nv {
                 let (a, b) = (r * nv + k, r * nv + (k + 1) % nv);
-                let da = -vv[a].z;
+                let da = lift - vv[a].z;
                 if da >= 0.0 {
                     out.push(f.plan(vv[a]));
                 }
                 let next = (r + 1) * nv + k;
                 for b in [b, next] {
-                    if b < vv.len() && (da >= 0.0) != (-vv[b].z >= 0.0) {
-                        let t = da / (da + vv[b].z);
+                    if b >= vv.len() {
+                        continue;
+                    }
+                    let db = lift - vv[b].z;
+                    if (da >= 0.0) != (db >= 0.0) {
+                        let t = da / (da - db);
                         out.push(f.plan(vv[a] + (vv[b] - vv[a]) * t));
                     }
                 }
@@ -393,7 +410,7 @@ fn wet_points_frame_into(vv: &[Vec3], nv: usize, f: &Frame, terrain: &crate::sno
             }
         }
     }
-    let slack = terrain.curvature_bound() * l2 / 6.0;
+    let slack = terrain.curvature_bound() * l2 / 6.0 + lift;
     let own: Vec<([f64; 2], f64)>;
     let pd = match solved {
         Some(p) => p,
@@ -1121,7 +1138,7 @@ impl ColumnContact {
             let guard = self.passes[e].lock().expect("pass");
             if let Some(fr) = guard.frozen.as_ref() {
                 let law = ctx.snow.pack.column_eval_at(self.settings.round, self.step_h);
-                let mem = |x: f64, y: f64, z: f64| law.swept_memory(ctx.snow.terrain.height(x, y) - z);
+                let mem = |x: f64, y: f64, z: f64| law.swept_memory(ctx.snow.surface(x, y) - z);
                 let mut reader = ctx.snow.columns.reader_with(&mem);
                 for ft in &fr.tris {
                     let pl = lower_plane(&flat, ft.t3);
@@ -1198,10 +1215,10 @@ impl ColumnContact {
                         })
                         .collect();
                     let mut out = Vec::new();
-                    wet_points_frame_into(&vf, nv, f, &ctx.snow.terrain, Some(&pd), &mut out);
+                    wet_points_frame_into(&vf, nv, f, &ctx.snow.terrain, relief_lift(ctx.snow), Some(&pd), &mut out);
                     out
                 }
-                None => wet_points(&vv, nv, &ctx.snow.terrain),
+                None => wet_points(&vv, nv, &ctx.snow.terrain, relief_lift(ctx.snow)),
             })
         });
         (ev, col, poses, verts, outline, ahead)
@@ -1332,8 +1349,9 @@ impl ColumnContact {
         let cols = &snow.columns;
         let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         let slack = snow.terrain.curvature_bound();
+        let lift = relief_lift(snow);
         let law = pack.column_eval_at(self.settings.round, clock.0);
-        let mem = |x: f64, y: f64, z: f64| law.swept_memory(z0(x, y) - z);
+        let mem = |x: f64, y: f64, z: f64| law.swept_memory(snow.surface(x, y) - z);
         let mut reader = cols.reader_with(&mem);
         let nr = el.rings.len();
         let nv = self.sections[el.rings.start].len();
@@ -1379,14 +1397,14 @@ impl ColumnContact {
         }
         let vz = (!snow.terrain.is_affine()).then_some(&mut sw.vz);
         match &fr {
-            Some(f) => wet_points_frame_into(&vv, nv, f, &snow.terrain, Some(&vpd), &mut wet),
-            None => wet_points_into(&vv, nv, &snow.terrain, &mut wet, vz),
+            Some(f) => wet_points_frame_into(&vv, nv, f, &snow.terrain, lift, Some(&vpd), &mut wet),
+            None => wet_points_into(&vv, nv, &snow.terrain, lift, &mut wet, vz),
         }
         {
             let mut ws = Buf::<[f64; 2]>::take();
             match &fr {
-                Some(f) => wet_points_frame_into(&sv, nv, f, &snow.terrain, Some(&spd), &mut ws),
-                None => wet_points_into(&sv, nv, &snow.terrain, &mut ws, None),
+                Some(f) => wet_points_frame_into(&sv, nv, f, &snow.terrain, lift, Some(&spd), &mut ws),
+                None => wet_points_into(&sv, nv, &snow.terrain, lift, &mut ws, None),
             }
             wet.extend(ws.iter().copied());
         }
@@ -1475,7 +1493,7 @@ impl ColumnContact {
                 Some(_) => [spd[vi(ja, ka)], spd[vi(jb, kb)], vpd[vi(ja, ka)], vpd[vi(jb, kb)]],
                 None => corners.map(|q| ([q.x, q.y], z0(q.x, q.y) - q.z)),
             };
-            if cpd.iter().all(|c| c.1 + slack * 1e-2 <= pack.elastic_limit()) {
+            if cpd.iter().all(|c| c.1 + slack * 1e-2 + lift <= pack.elastic_limit()) {
                 continue;
             }
             let pts = cpd.map(|c| c.0);
@@ -1537,6 +1555,8 @@ impl ColumnContact {
                     (s, t, q.z)
                 }
             };
+            // The relief's rise along the column's axis (0025).
+            let zg = if snow.relief.is_none() { zg } else { zg + snow.relief.height(x, y) };
             let [za0, zb0, za1, zb1] = sc.z;
             let z = (1.0 - s) * (1.0 - t) * za0 + s * (1.0 - t) * zb0 + (1.0 - s) * t * za1 + s * t * zb1;
             let bd = zg - z;
@@ -1755,7 +1775,7 @@ impl ColumnContact {
             None => Vec::new(),
         };
         let half = 0.5 * self.settings.crease_filter * c;
-        let mem = |x: f64, y: f64, z: f64| law.swept_memory(z0(x, y) - z);
+        let mem = |x: f64, y: f64, z: f64| law.swept_memory(snow.surface(x, y) - z);
         let mut reader = cols.reader_with(&mem);
         static ALL_DUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let all_dual = *ALL_DUAL.get_or_init(|| std::env::var("COL_ALL_DUAL").is_ok());
@@ -1788,7 +1808,18 @@ impl ColumnContact {
         }
         // At most 7: a block's mask holds its k² columns in a u64.
         let kmax = (self.settings.coarse | 1).min(7);
-        let dmax_el = dz.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x));
+        // With relief (0025), the depth below the snow's own surface at the
+        // vertices: the faces' contact depth scale, for the tolerance.
+        let rel = !snow.relief.is_none();
+        let lift = relief_lift(snow);
+        let dmax_el = if rel {
+            dz.iter().enumerate().fold(f64::NEG_INFINITY, |m, (k, &x)| {
+                let p = if fr.is_some() { pd[k].0 } else { [vv[k].x, vv[k].y] };
+                m.max(x + snow.relief.height(p[0], p[1]))
+            })
+        } else {
+            dz.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x))
+        };
         let coarse_ok = decide && kmax > 1 && half == 0.0 && !all_dual && dmax_el > 0.0;
         let tol = dmax_el / self.settings.coarse_res;
         let moved = snow.columns.moved();
@@ -1853,7 +1884,7 @@ impl ColumnContact {
                 // The span only matters on curved terrain (slack·sq² is 0
                 // on a plane, whatever the span).
                 let sq = if slack > 0.0 { (1..4).fold(0.0_f64, |m, i| m.max((vv[quad[i]] - vv[quad[0]]).norm())) } else { 0.0 };
-                if dq + slack * sq * sq + mg <= 0.0 {
+                if dq + slack * sq * sq + mg + lift <= 0.0 {
                     continue;
                 }
                 // Outward normal of face k at ring j (for orientation).
@@ -1873,7 +1904,9 @@ impl ColumnContact {
                         continue;
                     }
                     let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
-                    let d = t3.map(|i| dz[i] + mg);
+                    // (Raised by the relief's highest rise: the bounds and
+                    // the rows' clip below take a face that high as wet.)
+                    let d = t3.map(|i| dz[i] + mg + lift);
                     let dmax = d.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x));
                     let span = if slack > 0.0 { (q[1] - q[0]).norm().max((q[2] - q[0]).norm()) } else { 0.0 };
                     if dmax + slack * span * span <= 0.0 {
@@ -2042,7 +2075,7 @@ impl ColumnContact {
                                     nvisits += 1;
                                     // On a slope, from here on the column is at
                                     // its anchor in the frame, at the surface.
-                                    let (x, y, zg) = col_pos(fr.as_ref(), x, y, &snow.terrain);
+                                    let (x, y, zg) = col_pos(fr.as_ref(), x, y, snow);
                                     let (xr, yr) = (x - o_x, y - o_y);
                                     let (m, kr) = self.column_state(&mut reader, &law, &self.decay, ii, jj);
                                     // Contact onset: the memory, or under the series
@@ -2253,20 +2286,39 @@ impl ColumnContact {
                                     let b = mask.trailing_zeros() as i64;
                                     (ri, rj) = (oi + b % kk, oj + b / kk);
                                 }
-                                let (x, y, zg) = col_pos(fr.as_ref(), (ri as f64 + 0.5) * c, (rj as f64 + 0.5) * c, &snow.terrain);
+                                let (x, y, zg) = col_pos(fr.as_ref(), (ri as f64 + 0.5) * c, (rj as f64 + 0.5) * c, snow);
                                 let (xr, yr) = (x - o_x, y - o_y);
                                 let mut dv = zg - (al + be * xr + ga * yr);
+                                let blk = Blk { k: ks, mask };
+                                // With relief (0025): a block whose surface
+                                // varies more than the tolerance goes one by
+                                // one, and the rest may stand higher than its
+                                // column by the rise across it.
+                                let (mut rise, mut rspan) = (0.0, 0.0);
+                                if rel {
+                                    // Bounds over the block's centres' box.
+                                    let (bx0, by0) = ((oi as f64 + 0.5) * c, (oj as f64 + 0.5) * c);
+                                    let (rlo, rhi) = snow.relief.range_box(bx0, bx0 + (kk - 1) as f64 * c, by0, by0 + (kk - 1) as f64 * c);
+                                    if rhi - rlo > tol {
+                                        fine_rows!(oi.max(i0), (oi + kk - 1).min(i1), oj.max(j0), (oj + kk - 1).min(j1));
+                                        continue;
+                                    }
+                                    rise = rhi - snow.relief.height((ri as f64 + 0.5) * c, (rj as f64 + 0.5) * c);
+                                    rspan = rhi - rlo;
+                                }
                                 // The memory is never negative, and no column
                                 // of the block lies deeper than `spread`.
-                                if dv + spread + mg <= -law.eps {
+                                if dv + spread + rise + mg <= -law.eps {
                                     continue;
                                 }
                                 // A block whose columns' onsets spread wider
                                 // than the face's own tolerance (an old
                                 // track's edge, a groove) goes one by one: its
                                 // column's state would stand for columns it
-                                // does not match.
-                                let blk = Blk { k: ks, mask };
+                                // does not match. With relief, the onsets
+                                // as measured from the terrain (a − r) spread
+                                // at most by the onsets' spread plus the
+                                // relief's.
                                 if spread_ok {
                                     let (mut alo, mut ahi) = (f64::INFINITY, f64::NEG_INFINITY);
                                     blk.each(oi, oj, |i, j| {
@@ -2275,7 +2327,7 @@ impl ColumnContact {
                                         alo = alo.min(a);
                                         ahi = ahi.max(a);
                                     });
-                                    if ahi - alo > tol {
+                                    if ahi - alo + rspan > tol {
                                         fine_rows!(oi.max(i0), (oi + kk - 1).min(i1), oj.max(j0), (oj + kk - 1).min(j1));
                                         continue;
                                     }
@@ -2558,7 +2610,6 @@ impl ColumnContact {
         let mut lin_r = if has_d { Buf::take_len(nr, (Vec3::<T>::zero(), Vec3::<T>::zero())) } else { Buf::take() };
         let vi = |r: usize, k: usize| r * nv + k;
         let mut fv = if has_d { Buf::take_len(nr * nv, Vec3::<T>::zero()) } else { Buf::filled(nr * nv, Vec3::<T>::zero()) };
-        let z0 = |x: f64, y: f64| snow.terrain.height(x, y);
         // Lower creases per strip (both faces facing down), f64, and over T
         // on demand; ρ the filter width.
         let rho = self.settings.crease_filter * c;
@@ -2754,12 +2805,12 @@ impl ColumnContact {
             // its own depth under the block's face, so the memory stays
             // that of the grid; only the pressure was sampled.
             if !pbraises.is_empty() {
-                let mem = |x: f64, y: f64, z: f64| law.swept_memory(z0(x, y) - z);
+                let mem = |x: f64, y: f64, z: f64| law.swept_memory(snow.surface(x, y) - z);
                 let mut reader = snow.columns.reader_with(&mem);
                 let c = snow.columns.cell();
                 for &BRaise { ii, jj, b, x, y, zf, be, ga } in pbraises.iter() {
                     b.each(ii, jj, |i, j| {
-                        let (xi, yi, zg) = col_pos(fr.as_ref(), (i as f64 + 0.5) * c, (j as f64 + 0.5) * c, &snow.terrain);
+                        let (xi, yi, zg) = col_pos(fr.as_ref(), (i as f64 + 0.5) * c, (j as f64 + 0.5) * c, snow);
                         let dv = zg - (zf + be * (xi - x) + ga * (yi - y));
                         let (m, kr) = self.column_state(&mut reader, &law, &self.decay, i, j);
                         let a0 = if series { m + kr } else { m };

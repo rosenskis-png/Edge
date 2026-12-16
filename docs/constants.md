@@ -82,6 +82,8 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | `FREEZE_MARGIN` | 40 µm | numerical | Depth margin of a step's frozen column lists: columns this far above contact at the recording pose are kept (0010). |
 | `FREEZE_MOVE` (env `FREEZE_MOVE`, µm) | 10 µm | numerical | Largest vertex travel from the recording pose at which a Jacobian evaluation keeps the frozen lists; f64 evaluations always keep them. 50 µm breaks ice (hold spins out; its contact is ≈ 40 µm deep) (0010). |
 | Crease band of the frozen lists | 2·`FREEZE_MOVE` | numerical | A frozen column this close (plan) to a crease takes its depth under the highest nearby lower plane, the convex section's true surface, so a crease moving past it changes only its force direction (0010). The recording pass takes the same depth, so the two passes agree at the recording pose (2026-12-09 d; they did not, which made a jump in the residual). |
+| Relief profile (`snow::Relief`, decision 0025) | smoothstep s(w) = w²(3 − 2w) across a ridge or groove | chosen form | C¹ at crests and valleys, within 0.6 % of a cosine, with no transcendental function per column. A shape, not a measurement. |
+| Corduroy on the benches (`perfsuite` `CORD`) | pitch 25 mm, 5 mm from valley to crest (also 50 mm and 2 mm) | bench geometry, unsourced | No measured corduroy geometry found (2026-12-16). In the user's photo (2026-12-16) the pitch is about a quarter of a ski track's width, so about 2 cm. An unvetted wiki gives 5–10 cm. A scenario's surface, not a model constant. |
 
 ## Flowing snow (core/src/snow/flow.rs, decision 0004)
 | Constant | Value | Status | Source / reasoning |

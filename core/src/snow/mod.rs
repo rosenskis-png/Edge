@@ -25,12 +25,14 @@ pub mod columns;
 pub mod crust;
 pub mod flow;
 pub mod kelvin;
+pub mod relief;
 pub mod terrain;
 
 pub use column::{ColumnLaw, Envelope, Layer};
 pub use columns::{COLUMN_CELL, Columns};
 pub use crust::{Beam, Crust, Plate, PlateSolve};
 pub use flow::{Edge, Edges, FlowLayer, StepReport};
+pub use relief::Relief;
 pub use terrain::{HeightField, Terrain, Wave};
 
 use crate::math::{Real, det};
@@ -1025,6 +1027,9 @@ pub const MU_CRUSH: f64 = 0.15;
 #[derive(Clone, Debug)]
 pub struct Snow {
     pub terrain: Terrain,
+    /// The surface's relief over the terrain, in the pack's own snow
+    /// (decision 0025): corduroy, ruts, frozen tracks.
+    pub relief: Relief,
     pub pack: Snowpack,
     /// Short-term plastic memory as columns (decision 0010).
     pub columns: Columns,
@@ -1033,26 +1038,34 @@ pub struct Snow {
 impl Snow {
     /// No snow: contact is disabled.
     pub fn none() -> Self {
-        Self { terrain: Terrain::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL) }
+        Self { terrain: Terrain::None, relief: Relief::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL) }
     }
     /// Columns at the reference cell [`COLUMN_CELL`] (0.25 mm). At play,
     /// set the cell from the snow: `columns = Columns::new(pack.column_cell())`.
     pub fn new(terrain: Terrain, pack: Snowpack) -> Self {
-        Self { terrain, pack, columns: Columns::new(COLUMN_CELL) }
+        Self { terrain, relief: Relief::None, pack, columns: Columns::new(COLUMN_CELL) }
     }
-    /// The world's origin moved ([`crate::system::Shift`]): the terrain and
-    /// the columns move with it.
+    /// The undisturbed surface's height at plan point (x, y), terrain and
+    /// relief, for vertical columns (along the normal in the snow's frame,
+    /// the relief is added along the axis instead).
+    #[inline]
+    pub fn surface(&self, x: f64, y: f64) -> f64 {
+        if self.relief.is_none() { self.terrain.height(x, y) } else { self.terrain.height(x, y) + self.relief.height(x, y) }
+    }
+    /// The world's origin moved ([`crate::system::Shift`]): the terrain, the
+    /// relief and the columns move with it.
     pub fn shift_origin(&mut self, s: &crate::system::Shift) {
         self.terrain.shift(s.d);
+        self.relief.shift(s.d);
         self.columns.shift(s);
     }
     /// After every system's imprint for the step: the columns' once-per-step
     /// work ([`Columns::finish`]), each patch written with the plastic
     /// sinkage the snow keeps under it.
     pub fn finish_step(&mut self) {
-        let Snow { columns, terrain, pack, .. } = self;
+        let Snow { columns, terrain, relief, pack } = self;
         let law = pack.column_eval_at(0.0, columns.last_step());
-        let mem = |x: f64, y: f64, z: f64| law.swept_memory(terrain.height(x, y) - z);
+        let mem = |x: f64, y: f64, z: f64| law.swept_memory(if relief.is_none() { terrain.height(x, y) } else { terrain.height(x, y) + relief.height(x, y) } - z);
         columns.finish(&mem);
     }
 }

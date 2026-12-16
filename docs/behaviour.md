@@ -80,7 +80,7 @@ The driven suite's airs (`wave5 carve v30`, `roller150 carve v15`, `roller400 ca
 | **Displaced snow**: flotation, plowing, spray, sluff | 9.12–9.20 (M6, M7), 3.38's tail digging into soft snow, 4.14's plow, the spray of 3.36, the terrain document's chapter 8 (sluff) |
 | **Snow state beyond hardness** | friction with temperature and water (M1, S3–S4; 9.10, 9.19–9.21), suction (M16, 9.30), static friction at a crawl (4.16, 4.17), grain (S5) |
 | **Ice grip** | 9.03–9.05: see the failing check above. The grip cap falls with hardness (0.79 on groomed to 0.51 on ice at 45°, HANDOFF), but μ_c, the crushing friction, does not depend on the snow state (`constants.md`), so a skid on ice brakes at 0.81× hardpack. **The edge decides it (2026-12-15):** on ice the held stop at 30° brakes at 0.71 / 0.58 / 0.34 g with a 5 / 50 / 200 µm edge radius (stopping in 2.15 / 2.64 / 4.47 s), and is converged in the cell (2.62 s at 0.25 mm, 2.64 s at 0.5 mm). The edge's contact on ice is about as wide as its corner, so a round corner turns the force toward vertical: a dull edge skids long on ice, and a sharp one holds nearly as on hardpack. That is the racers' reason to sharpen. The check's "long and fast" fits a dull edge; how sharp the catalogue's ski is, it does not say |
-| **Surface relief and variability** | S8 to S9: sastrugi, moguls, crud and chatter (9.22–9.25, 10.14–10.17; M10, M17). The waves and height field give the geometry only |
+| **Surface relief and variability** | S8 to S9: sastrugi, moguls, crud and chatter (9.22–9.25, 10.14–10.17; M10, M17). The waves and height field give the terrain's geometry. Relief at the corduroy scale is separate from it (0025): set corduroy barely touches a long ski, and frozen corduroy crossed at speed makes the rigid carriage bounce at 37 Hz, which legs absorb. No check reads chatter yet. Crud and chunks need loose snow |
 | **Snow that varies over the terrain** | the terrain document's chapters 9–12 (processes, aspect, daily cycle, weather) need a spatial snow state (HANDOFF open 3) |
 | **Pairs beyond a fixed stance** | chapters 5–6 (wedge, V, crossing; M19) |
 | **Big-mountain terrain** | the terrain document's features F.01–F.38 at their 30–60° pitches need columns along the surface normal (HANDOFF open 4) |
@@ -93,5 +93,5 @@ The driven suite's airs (`wave5 carve v30`, `roller150 carve v15`, `roller400 ca
 | S3 water, S4 temperature, S5 grain | none: μ_k = 0.04 throughout |
 | S6 cohesion | crust only: the plate (0011) |
 | S7 supportability | emerges from S2 under the load (table above); bottomless or breakable only through the crust plate |
-| S8 roughness | geometry only: waves, height field |
+| S8 roughness | geometry: the terrain's waves and height field (metres), and relief in the pack's own snow (0025: corduroy, grooves, ridges; millimetres to centimetres). No loose snow |
 | S9 variability, S10 depth | none: one snow per world, no ground beneath |

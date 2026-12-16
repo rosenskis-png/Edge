@@ -27,7 +27,9 @@
 //! DEMAND (a carve's lateral demand as a share of g·tan θ; 0.5), EDGE (deg), LOAD (kg per ski), ERAD (µm, edge radius), FREE (no lateral drive force: the snow alone turns the ski), CN (N·s/m, a vertical damper
 //! on the carriage), DY (µm lateral offset of the
 //! rig against the grid), TRACK (mm: an old track's memory, a band 70 mm
-//! wide at 30° across the launch line, TRACK_AT m ahead; 1.2), COARSE (the
+//! wide at 30° across the launch line, TRACK_AT m ahead; 1.2), CORD and LINE
+//! (surface relief, 0025: corduroy `pitch,height[,angle]` and a groove or
+//! ridge `width,height,angle[,at]`, mm, mm, deg, m), COARSE (the
 //! coarse blocks' largest stride; 5, 1: off), COARSE_N, COL_SPREAD=0 (the
 //! blocks without their memory test, to compare), ORIGIN (m: the rig moved by this in x and y,
 //! flat terrain only), RECENTRE (m: `World::recentre`), PAIR (m: two skis
@@ -57,12 +59,17 @@ use edge_bench::sledge::{RETRY_DEPTH, mossner_ski};
 use edge_core::math::{Quat, Vec3, det};
 use edge_core::ski::{ColumnContact, ColumnSettings, Discretization, SkiModel};
 use edge_core::world::SystemId;
-use edge_core::snow::{Columns, Snowpack, Terrain, Wave};
+use edge_core::snow::{Columns, Relief, Snowpack, Terrain, Wave};
 use std::io::Write;
 use std::time::Instant;
 
 fn env(k: &str) -> Option<f64> {
     std::env::var(k).ok().and_then(|s| s.parse().ok())
+}
+
+/// A comma-separated list of numbers.
+fn envs(k: &str) -> Option<Vec<f64>> {
+    std::env::var(k).ok().map(|s| s.split(',').map(|v| v.trim().parse().expect("a number")).collect())
 }
 
 #[derive(Clone, Copy)]
@@ -613,6 +620,27 @@ fn run(sc: &Sc, t_run: f64) -> Out {
                 }
             }
         }
+    }
+    // Surface relief (0025), in the pack's own snow: CORD=pitch,height[,angle]
+    // (mm, mm valley to crest, deg of the ridges from the launch heading,
+    // 0: along it), a crest through the body's start; LINE=width,height,
+    // angle[,at] (mm, mm with < 0 a groove, deg from the launch heading, m
+    // ahead of the body; 1.2), its centre line crossing the launch line.
+    let mut parts = Vec::new();
+    if let Some(v) = envs("CORD") {
+        let p = c.world.bodies[0].x;
+        parts.push(Relief::ridges([p.x, p.y], v.get(2).copied().unwrap_or(0.0).to_radians(), v[0] * 1e-3, v[1] * 1e-3));
+    }
+    if let Some(v) = envs("LINE") {
+        let p = c.world.bodies[0].x;
+        parts.push(Relief::line([p.x + v.get(3).copied().unwrap_or(1.2), p.y], v[2].to_radians(), v[0] * 1e-3, v[1] * 1e-3));
+    }
+    if !parts.is_empty() {
+        c.world.snow.relief = if parts.len() == 1 { parts.pop().unwrap() } else { Relief::Sum(parts) };
+    }
+    // TZ (mm): the terrain raised, to check a uniform relief against it.
+    if let Some(tz) = env("TZ") {
+        c.world.snow.terrain.shift(Vec3::new(0.0, 0.0, -tz * 1e-3));
     }
     if let Some(tol) = env("TOL") {
         c.world.newton.tol_velocity = tol;
