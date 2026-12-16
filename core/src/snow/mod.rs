@@ -1033,17 +1033,19 @@ pub struct Snow {
     pub pack: Snowpack,
     /// Short-term plastic memory as columns (decision 0010).
     pub columns: Columns,
+    /// Rocks and trees, rigid, in and on the snow (decision 0027).
+    pub obstacles: crate::obstacle::Obstacles,
 }
 
 impl Snow {
     /// No snow: contact is disabled.
     pub fn none() -> Self {
-        Self { terrain: Terrain::None, relief: Relief::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL) }
+        Self { terrain: Terrain::None, relief: Relief::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL), obstacles: Default::default() }
     }
     /// Columns at the reference cell [`COLUMN_CELL`] (0.25 mm). At play,
     /// set the cell from the snow: `columns = Columns::new(pack.column_cell())`.
     pub fn new(terrain: Terrain, pack: Snowpack) -> Self {
-        Self { terrain, relief: Relief::None, pack, columns: Columns::new(COLUMN_CELL) }
+        Self { terrain, relief: Relief::None, pack, columns: Columns::new(COLUMN_CELL), obstacles: Default::default() }
     }
     /// The undisturbed surface's height at plan point (x, y), terrain and
     /// relief, for vertical columns (along the normal in the snow's frame,
@@ -1058,12 +1060,13 @@ impl Snow {
         self.terrain.shift(s.d);
         self.relief.shift(s.d);
         self.columns.shift(s);
+        self.obstacles.shift(s.d);
     }
     /// After every system's imprint for the step: the columns' once-per-step
     /// work ([`Columns::finish`]), each patch written with the plastic
     /// sinkage the snow keeps under it.
     pub fn finish_step(&mut self) {
-        let Snow { columns, terrain, relief, pack } = self;
+        let Snow { columns, terrain, relief, pack, .. } = self;
         let law = pack.column_eval_at(0.0, columns.last_step());
         let mem = |x: f64, y: f64, z: f64| law.swept_memory(if relief.is_none() { terrain.height(x, y) } else { terrain.height(x, y) + relief.height(x, y) } - z);
         columns.finish(&mem);

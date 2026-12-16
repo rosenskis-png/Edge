@@ -129,6 +129,23 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | Drag area C_dA (`AirDrag::skier`) | 0.23 m² at hip–ankle 0.50 m (the tuck's target), 0.66 m² at 0.86 m (straight); linear between, held outside | sourced range, linear form | The ends are the catalogue's field range (D.2). Linear in shoulder height per skier (Supej et al. 2013, r > 0.94); the body's shoulders stand at the legs' length plus a constant. At the absorbing stance (0.70 m) it is 0.47 m². Physics, not game feel: it is an external force (0023) |
 | Air density ρ | 1.0 kg/m³ | standard atmosphere | 1.007 kg/m³ at 2000 m; 1.05 at 2000 m and −10 °C; 1.11 at 1000 m, 0.86 at 3500 m. A game sets it from the altitude (0023) |
 
+## Obstacles (core/src/obstacle.rs, decision 0027)
+**Estimates.** No measurement of a ski on rock was found. The values set the size of the forces; the game decides what a crash is from the reported forces.
+
+| Constant | Value | Status | Source / reasoning |
+|---|---|---|---|
+| Ski stiffness against rigid rock, per area (`ObstacleLaw::ski_stiffness`) | 5·10¹⁰ Pa/m | estimate | The base (UHMWPE, E ≈ 0.7–1 GPa, 1.2–1.5 mm) is in series with the core across its grain (wood, E ≈ 0.3–1 GPa over ~10 mm), and the core dominates. The order of the stiffest snow's reload (Theile's 1.5·10¹⁰, 0022). |
+| Ski damping, Hunt–Crossley α (`ski_alpha`) | 0.3 s/m | estimate | Restitution ≈ 1 − α·v: ≈ 0.7 at 1 m/s |
+| Onset ε, friction regularization v_ε | 0.1 mm, 0.01 m/s | numerical | ε makes the force C¹ at first touch, and v_ε keeps friction smooth through zero slip |
+| μ, base (P-Tex) on rock / wood | 0.30 / 0.25 | estimate | UHMWPE on dry steel ≈ 0.10, measured (Serbiatrib 2013). Rock is far rougher and abrades the soft base. |
+| μ, steel edge on rock / wood | 0.50 / 0.35 | estimate | Between dry steel on steel, 0.4–0.6 (handbook tables: RoyMech, hypertextbook), and rock on rock: granite on granite ≈ 0.95, corundum on granite ≈ 0.7, measured (arXiv 2512.01765) |
+| μ, sidewall or topsheet on rock / wood | 0.35 / 0.30 | estimate | |
+| μ, clothed body on rock / wood | 0.50 / 0.40 | estimate | |
+| Ski sampling (`SkiSampling`) | 5 mm along, ≤ 10 mm across the base, edge strip 2 mm | numerical | A rock's rounding should be at least twice the spacing along the ski |
+| Body stiffness per collider sphere (perfsuite `BODY_K`) | 5·10⁴ N/m | estimate | Order-of-magnitude check: a 23 kg hub on a ~27 kg effective thorax at 6.7 m/s (Kroell's blunt-thorax conditions) gives ≈ 5 kN and ≈ 10 cm, the size of those tests' responses. The corridors themselves (Kroell 1971, 1974; Lebarbé and Petit 2012) were not retrieved as numbers. |
+| Body damping, Hunt–Crossley α (`BODY_ALPHA`) | 0.5 s/m | estimate | Restitution ≈ 0.5 at 1 m/s, near 0 from 2 m/s. 1.0 put α·v near 6 at 6 m/s, outside the form's range (0027). |
+| Skier colliders (perfsuite `obstacles`) | body: 5 spheres r 0.15 m from the hips (−0.15 m) to the head (+0.65 m); boot: 3 spheres r 0.07 m up 0.30 m of shank, plus 1 of r 0.06 m at the toe | estimate | From the skier's dimensions (0017). The knees have none. |
+
 ## Test rig (bench/src/rig.rs)
 Fixture properties of the testing machine, not of the ski or the snow. No source: chosen stiff enough not to dominate the ski's response.
 

@@ -121,6 +121,7 @@ Read in full, Methods to Conclusions; Figure 6 seen only as described in the tex
 
 ## Open
 1. **The skis' camber:** from Mössner et al. 2014 or the skis' makers. Until then the sledge gate's early radius cannot be judged.
+   **Standing 2026-12-16:** the user reports that Mössner et al. 2014 gives neither the skis' camber nor the sledge's geometry. No further data on the sledge is expected; the gate stays a detector at the assumed camber, and its early radius stays unjudged.
 2. **Camber heights of every preset** are estimates (`ski::design`), and the carve depends on them at first order. A sourced camber range is wanted for the game's skis too.
 3. **The pressure-profile check** (Scott 2007) needs the full text and a snow state.
 4. **Neuss snow as a preset:** Federolf 2004's law is a sourced soft indoor snow. Mapping it onto L5 needs the same reading as 0006's Federolf mapping.

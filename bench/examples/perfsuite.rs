@@ -48,6 +48,9 @@
 //! wrench, length and twist from its target, after every step, to stderr. A
 //! fall (the body's up axis past `corner::FALL_TILT` from the snow normal)
 //! ends a run: the drive lets go and the line reads "fell at".
+//! ROCK=height,length,width[,at,dy,yaw,round] and TREE=radius[,at,dy] add
+//! rigid obstacles (0027; `obstacles`), and the line then reads the
+//! contact; OBSTTRACE=1 prints it every 5 steps to stderr.
 //!
 //! SET=free runs the free-running scenarios instead (`free_scenarios`:
 //! gravity and the edge hold alone, each for its own time), SET=all both.
@@ -322,6 +325,62 @@ fn free_scenarios() -> Vec<Sc> {
 
 /// The skier on legs (0017), absorbing as an expert: free runs to read
 /// against their carriage twins, and a jump.
+/// What a run's obstacle contact did (ROCK, TREE).
+#[derive(Default)]
+struct ObsStat {
+    first: Option<(f64, f64)>,
+    last: (f64, f64),
+    time: f64,
+    peak: [f64; 3],
+    friction: f64,
+    depth: f64,
+    impulse: f64,
+}
+
+/// ROCK and TREE (see the header): the obstacles and their contact.
+fn obstacles(c: &mut Corner) -> Option<SystemId> {
+    use edge_core::math::Mat3;
+    use edge_core::obstacle::{Collider, Obstacle, ObstacleContact, ObstacleLaw, Shape, SkiSampling, chain};
+    // Placed from the skis' middle at the start (the body leans off it).
+    let nodes: Vec<usize> = skis(c).iter().flat_map(|(m, _)| m.bodies.iter().copied()).collect();
+    let p = nodes.iter().fold(Vec3::ZERO, |a, &b| a + c.world.bodies[b].x) * (1.0 / nodes.len() as f64);
+    if let Some(v) = envs("ROCK") {
+        let (at, dy) = (v.get(3).copied().unwrap_or(2.0), v.get(4).copied().unwrap_or(0.0) * 1e-3);
+        let (yaw, r) = (v.get(5).copied().unwrap_or(0.0).to_radians(), v.get(6).copied().unwrap_or(20.0) * 1e-3);
+        let (x, y) = (p.x + at, p.y + dy);
+        let top = c.world.snow.surface(x, y) + v[0] * 1e-3;
+        let half = Vec3::new(0.5 * v[1] * 1e-3 - r, 0.5 * v[2] * 1e-3 - r, 0.5 - r);
+        assert!(half.x > 0.0 && half.y > 0.0, "ROCK: length and width must exceed twice the rounding");
+        let rot = Mat3::exp_rot(Vec3::new(0.0, 0.0, yaw));
+        c.world.snow.obstacles.push(Obstacle::rock(Shape::RoundedBox { c: Vec3::new(x, y, top - 0.5), rot, half, r }));
+    }
+    if let Some(v) = envs("TREE") {
+        let (x, y) = (p.x + v.get(1).copied().unwrap_or(4.0), p.y + v.get(2).copied().unwrap_or(0.0) * 1e-3);
+        c.world.snow.obstacles.push(Obstacle::tree(Vec3::new(x, y, c.world.snow.surface(x, y) - 0.5), 10.0, v[0] * 1e-3));
+    }
+    if c.world.snow.obstacles.is_empty() {
+        return None;
+    }
+    let mut oc = ObstacleContact::new("obstacles", ObstacleLaw::default());
+    for (ski, _) in skis(c) {
+        oc.add_ski(ski, SkiSampling::default());
+    }
+    if c.legs.is_some() {
+        // The body from the hips (15 cm below its centre) to the head; each
+        // boot with its shank (the boot's mass holds boot, foot and shank).
+        oc.add_body("body", c.carriage, chain(-0.15, 0.65, 0.15, 5), BODY_K, BODY_ALPHA);
+        for &b in &c.boots.clone() {
+            oc.add_body("boot", b, chain(0.0, 0.30, 0.07, 3).into_iter().chain([Collider { centre: Vec3::new(0.08, 0.0, -0.02), r: 0.06 }]).collect(), BODY_K, BODY_ALPHA);
+        }
+    }
+    Some(c.world.add_system(Box::new(oc)))
+}
+
+/// A skier's body against rigid obstacles, per collider sphere: stiffness
+/// (N/m) and Hunt–Crossley damping (s/m). Estimates (0027).
+const BODY_K: f64 = 5.0e4;
+const BODY_ALPHA: f64 = 0.5;
+
 fn skier_scenarios() -> Vec<Sc> {
     let base = Sc { name: String::new(), snow: "stuben", v: 10.0, edge: 0.0, mode: Mode::Free(0.0, false), slope: 15.0, fall: 0.0, wave: 0.0, roller: 0.0, load: 43.0, pair: 0.25, t: 4.0, cat: "", check: Check::None, rider: Rider::Legs(LegMode::Absorb) };
     let f = |name: &str, s: Sc| Sc { name: name.into(), ..s };
@@ -655,6 +714,14 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     if let Some(tz) = env("TZ") {
         c.world.snow.terrain.shift(Vec3::new(0.0, 0.0, -tz * 1e-3));
     }
+    // Obstacles (0027): ROCK=height,length,width[,at,dy,yaw,round] (mm of
+    // rock above the snow, < 0 buried under that much cover; mm along and
+    // across the launch heading before the yaw; m ahead of the skis'
+    // middle at the start, 2; mm to its left, 0; deg; mm of rounding, 20),
+    // a rounded box 1 m deep. TREE=radius,at,dy (mm, m ahead, 4; mm left,
+    // 0): a trunk 10 m tall. Either adds the obstacle contact for the skis and, with a
+    // skier, the body and the boots.
+    let obst = obstacles(&mut c);
     if let Some(tol) = env("TOL") {
         c.world.newton.tol_velocity = tol;
         c.world.newton.tol_residual = tol;
@@ -830,6 +897,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     let kw = ((0.1 / h).round() as usize).max(1);
     let (mut win, mut win_sum) = (std::collections::VecDeque::with_capacity(kw + 1), 0.0);
     let mut free_head = c.world.bodies[c.carriage].rot().col(0);
+    let mut os = ObsStat::default();
     for i in 1..=n {
         mark(i);
         let trace = env("TRACE").is_some_and(|k| (i as f64 - k).abs() < 3.0);
@@ -949,6 +1017,34 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             }
         }
         out.steps = i;
+        if let Some(id) = obst {
+            let oc = c.world.system::<edge_core::obstacle::ObstacleContact>(id);
+            let (mut f, mut fr, mut dep) = ([0.0; 3], 0.0, 0.0f64);
+            for (r, l) in oc.reports().iter().zip(oc.labels()) {
+                f[match l.as_str() { "body" => 2, "boot" => 1, _ => 0 }] += r.normal;
+                fr += r.friction;
+                dep = dep.max(r.depth);
+            }
+            let v = c.world.bodies[c.carriage].v.norm();
+            let tot = f[0] + f[1] + f[2];
+            if tot > 0.0 {
+                if os.first.is_none() {
+                    os.first = Some((c.world.t, v));
+                }
+                os.last = (c.world.t, v);
+                os.time += h;
+                for k in 0..3 {
+                    os.peak[k] = os.peak[k].max(f[k]);
+                }
+                os.friction = os.friction.max(fr);
+                os.depth = os.depth.max(dep);
+                os.impulse += tot * h;
+            }
+            if std::env::var("OBSTTRACE").is_ok() && i % 5 == 0 {
+                let b = &c.world.bodies[c.carriage];
+                eprintln!("{:.3} x {:.2} v {:.2} tilt {:.1} ski {:.0} boot {:.0} body {:.0} fric {:.0} depth {:.2} mm snow {:.0}", c.world.t, b.x.x, v, det::acos(b.rot().col(2).z.clamp(-1.0, 1.0)).to_degrees(), f[0], f[1], f[2], fr, dep * 1e3, snow_load(&c));
+            }
+        }
         if rec_dir.is_some() && i % per_frame == 0 {
             record(&c, &mut rec);
             let p = c.world.origin + c.world.bodies[c.carriage].x;
@@ -1133,6 +1229,18 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     if let Some(t) = c.drive_mut().fallen {
         out.behaviour += &format!(", fell at {t:.2} s");
         out.flag |= !matches!(sc.mode, Mode::Free(..));
+    }
+    // Obstacles: first and last touch (s, and the body's speed), the time
+    // in contact, peak normal force on the skis, the boots and the body,
+    // peak friction, the deepest penetration and the normal impulse.
+    if obst.is_some() {
+        out.behaviour += &match os.first {
+            None => ", obstacle not touched".into(),
+            Some((t0, v0)) => format!(
+                ", obstacle {t0:.3}-{:.3} s ({:.0} ms in contact), v {v0:.2} -> {:.2} m/s, peak N skis {:.0} boots {:.0} body {:.0}, friction {:.0} N, depth {:.1} mm, impulse {:.0} N·s",
+                os.last.0, os.time * 1e3, os.last.1, os.peak[0], os.peak[1], os.peak[2], os.friction, os.depth * 1e3, os.impulse
+            ),
+        };
     }
     // The catalogue check (docs/behaviour.md).
     let g = 9.81;

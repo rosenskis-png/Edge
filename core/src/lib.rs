@@ -6,6 +6,7 @@
 //! See README.md for the principles this code is held to.
 
 pub mod math;
+pub mod obstacle;
 pub mod body;
 pub mod joint;
 pub mod ski;

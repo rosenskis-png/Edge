@@ -72,6 +72,17 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 | Basal Coulomb friction μ | measured range (Platzer 2007), chosen point 0.45 | Constant μ has no steady chute regime; rate dependence **open** |
 | Staggered scheme, exact Coulomb projection, per-cell yield | verified | Exact acceleration, exact rest, dam break converging to the exact solution, mass to rounding. Per-cell yield is an O(Δx) approximation at deposit toes |
 
+## Obstacles (core/src/obstacle.rs, decision 0027)
+| Mechanism | Status | Basis / note |
+|---|---|---|
+| Rocks and trees as rigid shapes by signed distance (sphere, capsule, rounded box), beside the snow; the columns don't see them | design (0027) | A rock above the snow holds the ski off it. Under a cover, the ski meets it once the columns have crushed the cover, which is treated as deep snow until then (a thin layer's stiffening on rock is not modelled). |
+| Penalty normal force from the moving side's compliance (per area for a ski, per sphere for a body), C¹ onset, Hunt–Crossley damping clamped at zero | standard form (Hunt and Crossley 1975, as used in multibody contact); values estimated | Continuous at first touch, never pulls. Restitution ≈ 1 − α·v at low speed. |
+| Regularized Coulomb friction by pair of surfaces (base, steel, plastic, body × rock, wood) | form standard; μ estimated from neighbouring measured pairs | Dry only; wet or icy rock is not modelled |
+| The ski sampled densely (base across, edges, sidewalls, top corners) per 5 mm station; forces to the element's nodes in the station weights | numerical | The section's vertices alone leave the flat base as one segment |
+| The skier's body and boots as spheres on rigid bodies | assumption | One rigid body: the force summed over the spheres runs high against a real body that stops in parts, by up to about 1.5× (0027) |
+| The crash is the game's decision from the reported forces | rule (game vs physics) | The physics reports forces and penetration per term, not verdicts |
+| Not modelled: binding release, ski damage (gouging, edge biting into rock), trees that bend or break | open | 0027 "What is not modelled" |
+
 ## Skier (core/src/skier.rs, decision 0017)
 | Mechanism | Status | Basis / note |
 |---|---|---|

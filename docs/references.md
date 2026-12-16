@@ -88,6 +88,18 @@ This is the single list of sources. The detail lives where each source is used: 
 | Meyer F., Le Pelley D., Borrani F. (2012). Aerodynamic drag modeling of alpine skiers performing giant slalom turns. *Med. Sci. Sports Exerc.* 44(6):1109–1115, doi:10.1249/MSS.0b013e3182443315 | C (the abstract, through a search summary) | **ctx.** 15 recreational skiers, nine skiing postures, in a wind tunnel. Generalized posture models of C_dA estimate drag within 11–14 %, individualized ones within 4.5–5.3 %. In the field, a dynamic technique lost 10 % more energy to drag than a compact one. The model keeps that: posture is what moves drag. | 0023 |
 | Hildebrandt C., Müller L., Heisse C., Raschner C. (2017). Trunk strength characteristics of elite alpine skiers. *J. Hum. Kinet.* 57:51–59, doi:10.1515/hukin-2017-0046 | R | **ctx.** Concentric trunk flexion/extension peak torque at 150°/s: male racers 2.44 / 4.53 N·m/kg, female 2.05 / 3.55 N·m/kg. | future skier model |
 
+## Obstacles (rocks, trees): decision 0027
+| Source | Access | What we take | Where |
+|---|---|---|---|
+| Serbiatrib 2013, pp. 87–91: friction of UHMWPE on steel (scidar.kg.ac.rs/bitstream/123456789/17094/1/Serbiatrib13%20087-091.pdf) | F | **data (neighbouring pair).** UHMWPE on dry steel μ ≈ 0.10. The floor under the base-on-rock estimate. | constants (Obstacles) |
+| arXiv 2512.01765: rock friction (granite on granite ≈ 0.95, corundum on granite ≈ 0.7) | F | **data (neighbouring pair).** The ceiling over the steel-on-rock estimate. | constants (Obstacles) |
+| RoyMech friction tables (roymech.org/Useful_Tables/Tribology/co_of_frict.html); hypertextbook, steel on steel (hypertextbook.com/facts/2005/steel.shtml) | F | **ctx.** Dry steel on steel 0.4–0.6 | constants (Obstacles) |
+| Kroell C.K., Schneider D.C., Nahum A.M. (1971, 1974). Impact tolerance and response of the human thorax (I: Stapp 710851; II: SAE 741187) | C (setup through the VIVA+ validation pages: 23 kg, 152 mm hub, 4.3 and 6.7 m/s) | **ctx, check.** The order-of-magnitude check on the body's stiffness per sphere. The corridors were not retrieved as numbers. | constants (Obstacles); 0027 |
+| Lebarbé M., Petit P. (2012). New biofidelity corridors for thorax frontal impacts. IRCOBI, 856–870 | W | **wanted.** The corridors in numbers, to set the body law | 0027 |
+| Lobdell T.E. et al. (1973). Impact response of the human thorax. In *Human Impact Response*, Springer, doi:10.1007/978-1-4757-1502-6_11 | W | **form, wanted.** A lumped thorax model, the form to use if the body is split into parts | 0027 |
+| Hunt K.H., Crossley F.R.E. (1975). Coefficient of restitution interpreted as damping in vibroimpact. *J. Appl. Mech.* 42(2):440–445 | C | **form.** Damping proportional to penetration times its rate, (1 + 1.5·α·ẋ): continuous at first touch, restitution ≈ 1 − α·v | provenance (Obstacles); `obstacle.rs` |
+| Patton D.A. et al. (2020). Review of ski and snowboard injury mechanisms, *MLTJ* (nih.brage.unit.no) | W | **lead.** Collision speeds and outcomes for trees | 0027 |
+
 ## Expected behaviour (specification)
 | Source | Access | What we take | Where |
 |---|---|---|---|
