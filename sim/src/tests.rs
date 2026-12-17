@@ -30,23 +30,13 @@ fn flat(speed: f64, play: bool) -> Runtime {
     .unwrap()
 }
 fn incline(deg: f64, speed: f64) -> Runtime {
-    ramp(deg, speed, false)
+    ramp(deg, speed, Config::default())
 }
-fn ramp(deg: f64, speed: f64, race: bool) -> Runtime {
+fn ramp(deg: f64, speed: f64, config: Config) -> Runtime {
     let angle = deg.to_radians();
     let mut snow = Snow::new(Terrain::slope(Vec3::ZERO, -angle, vec![]), stuben());
     snow.columns = Columns::new(snow.pack.plan_cell(angle));
-    Runtime::spawn(
-        snow,
-        vec![],
-        Config {
-            race,
-            ..Default::default()
-        },
-        start(speed),
-        0.,
-    )
-    .unwrap()
+    Runtime::spawn(snow, vec![], config, start(speed), 0.).unwrap()
 }
 fn momentum(r: &Runtime) -> f64 {
     r.w.bodies
@@ -161,6 +151,7 @@ fn yaw_stop() {
     for rotary in [1., -1.] {
         let mut r = flat(15., false);
         let l0 = momentum(&r);
+        let mut last = l0;
         let mut snow = 0.;
         let mut other = 0.;
         let mut peak = 0_f64;
@@ -171,6 +162,7 @@ fn yaw_stop() {
                 ok = false;
                 break;
             }
+            last = momentum(&r);
             for (j, u) in r.units.iter().enumerate() {
                 peak = peak.max(r.yaw(j).abs().to_degrees());
                 let m = r.w.system::<Mount>(u.mount);
@@ -196,7 +188,7 @@ fn yaw_stop() {
                 balance = balance.max((out[0].f + out[1].f).norm());
             }
         }
-        let change = momentum(&r) - l0;
+        let change = last - l0;
         eprintln!(
             "rotary {rotary} yaw peak {peak:.8} deg dL {change:.9} centroid snow impulse {snow:.9} other external impulse {other:.9} residual {:.9} Ns m internal force {balance}",
             change - snow - other
@@ -322,22 +314,42 @@ fn circle(p: [Vec3; 3]) -> f64 {
 #[test]
 fn tolerance() {
     let mut ok = true;
-    for stop in [false, true] {
+    for case in ["carve", "stop", "across"] {
         for play in [false, true] {
-            let mut r = flat(15., play);
+            let stop = case != "carve";
+            let mut r = if case == "across" {
+                match Runtime::across(
+                    stuben(),
+                    Config {
+                        play,
+                        ..Config::default()
+                    },
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("across play {play} settle failed: {e}");
+                        ok = false;
+                        continue;
+                    }
+                }
+            } else {
+                flat(15., play)
+            };
             let mut path = [Vec3::ZERO; 3];
             let mut k = 0;
             let mut dist = 0.;
             let mut speed = 15.;
             while r.time < (if stop { 10. } else { 4. }) - 1e-10 {
                 let prev = r.position();
-                let cmd = if stop {
+                let cmd = if case == "across" {
+                    input(30., 0.)
+                } else if stop {
                     input(if r.time < 0.45 { 0. } else { 35. }, 1.)
                 } else {
                     input(35., 0.)
                 };
                 if let Err(e) = r.step(cmd) {
-                    eprintln!("stop {stop} play {play} failed: {e}");
+                    eprintln!("{case} play {play} failed: {e}");
                     ok = false;
                     break;
                 }
@@ -353,7 +365,7 @@ fn tolerance() {
                 }
             }
             eprintln!(
-                "stop {stop} play {play} duration {:.5} speed {speed:.7} distance {dist:.7} radius {:.7} stopped {}",
+                "{case} play {play} duration {:.5} speed {speed:.7} distance {dist:.7} radius {:.7} stopped {}",
                 r.time,
                 if k == 3 { circle(path) } else { f64::NAN },
                 speed < 0.5
@@ -365,20 +377,52 @@ fn tolerance() {
 }
 #[test]
 fn memory_3km() {
-    memory(20., 35., false);
+    memory(20., 35., Config::default());
 }
 #[test]
 #[ignore = "additional long run on a gentler slope"]
 fn memory_12_deg() {
-    memory(12., 25., false)
+    memory(12., 25., Config::default())
 }
 #[test]
 #[ignore = "GS distance diagnostic on 12 degree slope"]
 fn memory_gs() {
-    memory(12., 25., true)
+    memory(
+        12.,
+        25.,
+        Config {
+            race: true,
+            ..Default::default()
+        },
+    )
 }
-fn memory(angle: f64, speed: f64, race: bool) {
-    let mut r = ramp(angle, speed, race);
+#[test]
+#[ignore = "long GS tolerance comparison"]
+fn memory_gs_play() {
+    memory(
+        12.,
+        25.,
+        Config {
+            race: true,
+            play: true,
+            ..Default::default()
+        },
+    )
+}
+#[test]
+#[ignore = "GS on the 15 degree glide slope"]
+fn memory_gs_15() {
+    memory(
+        15.,
+        25.,
+        Config {
+            race: true,
+            ..Default::default()
+        },
+    )
+}
+fn memory(angle: f64, speed: f64, config: Config) {
+    let mut r = ramp(angle, speed, config);
     let mut peak = 0;
     let mut next = 0.;
     while r.position().x < 3000. {

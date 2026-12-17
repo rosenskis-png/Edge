@@ -57,6 +57,16 @@ impl Runtime {
         snow.columns = Columns::new(snow.pack.plan_cell(0.));
         Self::spawn(snow, vec![], config, start, 0.)
     }
+    /// Extra test launch geometry from the free skid in
+    /// bench/examples/perfsuite.rs cf01b4e (15 m/s, slip 90, edge 30).
+    /// Uses the same Player mount, with no yaw constraint or external hold.
+    pub fn across(pack: Snowpack, config: Config) -> Result<Self, String> {
+        let mut snow = Snow::new(Terrain::flat(0.), pack);
+        snow.columns = Columns::new(snow.pack.plan_cell(0.));
+        let mut r = Self::spawn(snow, vec![], config, Start::default(), 30_f64.to_radians())?;
+        r.launch(Vec3::new(0., -15., 0.));
+        Ok(r)
+    }
     pub fn spawn(
         snow: Snow,
         ids: Vec<u64>,
@@ -106,19 +116,24 @@ impl Runtime {
         sim.w.gravity = g;
         let x = Vec3::new(det::cos(start.heading), det::sin(start.heading), 0.);
         let v = (x - n * x.dot(n)).normalized() * start.speed;
-        for b in &mut sim.w.bodies {
+        sim.launch(v);
+        Ok(sim)
+    }
+    fn launch(&mut self, v: Vec3) {
+        for b in &mut self.w.bodies {
             b.v = v;
             b.w = Vec3::ZERO;
             b.reset_history();
         }
-        for u in &mut sim.units {
-            sim.w.system_mut::<ColumnContact>(u.contact).reset_history();
+        for u in &mut self.units {
+            self.w
+                .system_mut::<ColumnContact>(u.contact)
+                .reset_history();
             u.prime(v);
         }
-        sim.time = 0.;
-        sim.iterations = 0;
-        sim.retries = 0;
-        Ok(sim)
+        self.time = 0.;
+        self.iterations = 0;
+        self.retries = 0;
     }
     pub fn position(&self) -> Vec3 {
         self.w.mass_centre() + self.w.origin

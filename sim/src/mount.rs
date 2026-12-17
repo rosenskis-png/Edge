@@ -503,6 +503,29 @@ mod tests {
             let e = 5_f64.to_radians();
             let expected = sign * (2000. * e * e + 400. * e * sign * 2.);
             let got = m.rotary(&a, &b);
+            let da = BodyState::<edge_core::math::Dual<6>>::cst(&a);
+            let mut db = BodyState::cst(&b);
+            db.w.z = edge_core::math::Dual::var(b.w.z, 0);
+            // Forward-mode derivative wrt slider spin, with both signs of yaw.
+            let slope = m.rotary(&da, &db).d[0];
+            assert!((slope - 400. * sign * e).abs() < 1e-9);
+            let mut out = [Wrench::zero(); 2];
+            let snow = edge_core::snow::Snow::new(
+                edge_core::snow::Terrain::flat(0.),
+                edge_world::palette::stuben(),
+            );
+            m.eval_f64(
+                0,
+                &EvalCtx {
+                    h: 1. / 500.,
+                    t: 0.,
+                    snow: &snow,
+                },
+                &[a, b],
+                &mut out,
+            );
+            assert_eq!(out[0].t.z, got);
+            assert_eq!(out[1].t.z, -got);
             assert!((got - expected).abs() < 1e-9);
             // Measure the signed damping power separately from the spring.
             let power = -(got - sign * 2000. * e * e) * b.w.z;

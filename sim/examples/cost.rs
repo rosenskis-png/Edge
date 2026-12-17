@@ -6,7 +6,8 @@ fn run() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args.len() != 3 {
         return Err(
-            "usage: cost stuben|new_snow_10 glide|carve35|carve55|stop|mirror|band seconds".into(),
+            "usage: cost stuben|new_snow_10 glide|carve35|carve55|stop|mirror|across|band seconds"
+                .into(),
         );
     }
     let pack = match &*args[0] {
@@ -18,25 +19,32 @@ fn run() -> Result<(), String> {
     if !duration.is_finite() || duration <= 0. {
         return Err("expected a positive duration".into());
     }
-    let mut r = Runtime::flat(
-        pack,
-        Config::default(),
-        Start {
-            speed: 15.,
-            ..Default::default()
-        },
-    )?;
+    let config = Config::default();
+    let mut r = if args[1] == "across" {
+        Runtime::across(pack, config)?
+    } else {
+        Runtime::flat(
+            pack,
+            config,
+            Start {
+                speed: 15.,
+                ..Default::default()
+            },
+        )?
+    };
     if args[1] == "band" {
         r.tree_band(false)?;
     }
     let start_stats = edge_core::stats::snapshot();
     let mut peak = 0.0f64;
+    let mut outcome = Ok(());
     let now = std::time::Instant::now();
     while r.time < duration - 1e-10 {
         let (edge, rotary) = match &*args[1] {
             "carve35" => (35. / 62., 0.),
             "carve55" => (55. / 62., 0.),
             "stop" => (if r.time < 0.45 { 0. } else { 35. / 62. }, 1.),
+            "across" => (30. / 62., 0.),
             "mirror" => (if r.time < 0.45 { 0. } else { -35. / 62. }, -1.),
             "glide" | "band" => (0., 0.),
             _ => return Err("unknown case".into()),
@@ -46,18 +54,22 @@ fn run() -> Result<(), String> {
             rotary,
             stance: 0.,
         }) {
-            return Err(format!(
+            outcome = Err(format!(
                 "{} steps {}s peak yaw {}deg {e}",
                 r.log.len(),
                 r.time,
                 peak.to_degrees()
             ));
+            break;
         }
         peak = peak.max(r.yaw(0).abs()).max(r.yaw(1).abs());
     }
+    if r.log.is_empty() {
+        return outcome;
+    }
     let secs = now.elapsed().as_secs_f64();
     println!(
-        "{},{},{},{:.6},{},{:.6},{:.6},{:.6},{},{},{:.4},{:.4},{},{:.4}",
+        "{},{},{},{:.6},{},{:.6},{:.6},{:.6},{},{},{:.4},{:.4},{},{:.4},{}",
         args[0],
         args[1],
         std::env::var("EDGE_THREADS").unwrap_or_else(|_| "auto".to_owned()),
@@ -71,7 +83,12 @@ fn run() -> Result<(), String> {
         r.plate(0).v.norm(),
         r.position().x,
         r.w.snow.columns.tile_count(),
-        peak.to_degrees()
+        peak.to_degrees(),
+        if outcome.is_ok() {
+            "complete"
+        } else {
+            "partial"
+        }
     );
     if std::env::var_os("POOLSTAT").is_some() {
         let stats = edge_core::stats::snapshot().since(&start_stats);
@@ -94,7 +111,7 @@ fn run() -> Result<(), String> {
             stats.pool_task_ns as f64 * factor
         );
     }
-    Ok(())
+    outcome
 }
 fn main() {
     if let Err(e) = run() {
