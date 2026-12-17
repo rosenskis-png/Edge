@@ -19,7 +19,7 @@ def inspect(folder):
     digest = manifest.pop("content_sha256")
     canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
     check(sha256(canonical).hexdigest() == digest, "manifest hash")
-    check(manifest["schema"] == "edge.cottonwood/1", "unsupported schema")
+    check(manifest["schema"] == "edge.cottonwood/2", "unsupported schema")
     files = manifest["files"]
     payloads = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
     check(payloads == set(files) | {"manifest.json"}, "payload inventory")
@@ -33,14 +33,21 @@ def inspect(folder):
                 h.update(block)
                 crc = zlib.crc32(block, crc)
         check(h.hexdigest() == spec["sha256"] and spec["crc32"] == f"{crc:08x}", name)
-    for name in ("surface.ctl.f64", "cover.ctl.f64"):
+    for name in ("surface.ctl.f64", "cover.ctl.f32"):
         spec = files[name]
         check(spec["origin"] == [-5122, -6274] and spec["dimensions"] == [5123, 5123], name)
-        check(spec["spacing"] == 2 and spec["bytes"] == 5123**2 * 8, name)
+        check(spec["spacing"] == 2 and spec["bytes"] == 5123**2 * (4 if name.endswith(".f32") else 8), name)
+    grading = files["exposure/grading.f32"]
+    check(grading["bytes"] == 5121**2 * 4 and grading["origin"] == [-5120, -6272]
+          and grading["spacing"] == 2 and grading["dimensions"] == [5121, 5121], "grading grid")
+    materials = files["obstacles.bin"]["materials"]
+    check(materials == dict(zip("12345", ("rock", "wood", "steel", "polyethylene", "painted wood"))),
+          "surface material schema")
+    ids, counts = set(), Counter()
     print("Package", digest, "seed", manifest["seed"])
-    print("Placeholder cover", files["cover.ctl.f64"]["placeholder"])
+    print("Placeholder cover", files["cover.ctl.f32"]["placeholder"])
     print("Class order", files["snowclass.u8"]["palette"])
-    for name, fmt in (("obstacles.bin", "<4I9d"), ("relief.bin", "<2I7d")):
+    for name, fmt in (("obstacles.bin", "<4I9dQ2I"), ("relief.bin", "<2I7d")):
         record = struct.Struct(fmt)
         kinds = Counter()
         with (folder / name).open("rb") as stream:
@@ -53,7 +60,14 @@ def inspect(folder):
                 for item in record.iter_unpack(data):
                     check(all(map(math.isfinite, item)), f"{name} tile {tile}")
                     kinds[item[0]] += 1
+                    if name == "obstacles.bin":
+                        uid, material, spare = item[-3:]
+                        check(uid and uid not in ids and spare == 0, f"obstacle {uid}")
+                        ids.add(uid)
+                        counts[materials[str(material)]] += 1
         print(name, "records by type including duplicated border references", dict(sorted(kinds.items())))
+    check(dict(counts) == manifest["stats"]["materials"], "material inventory")
+    print("Unique anchors", len(ids), "materials", dict(counts))
 
 
 if __name__ == "__main__":
