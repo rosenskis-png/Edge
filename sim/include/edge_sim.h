@@ -1,3 +1,4 @@
+// Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
 #ifndef EDGE_SIM_H
@@ -14,7 +15,7 @@ extern "C" {
 typedef uint64_t EdgeSimHandle;
 enum { EDGE_SIM_OK=0, EDGE_SIM_INVALID=1, EDGE_SIM_HANDLE=2,
        EDGE_SIM_SHORT=3, EDGE_SIM_SOLVE=4, EDGE_SIM_PANIC=5 };
-enum { EDGE_SIM_HIGH_EDGE=1, EDGE_SIM_STALLED=2, EDGE_SIM_OBSTACLE=4 };
+enum { EDGE_SIM_HIGH_EDGE=1, EDGE_SIM_STALLED=2, EDGE_SIM_OBSTACLE=4, EDGE_SIM_FALLEN=8 };
 enum { EDGE_SIM_NODES=64, EDGE_SIM_CONTACTS=128, EDGE_SIM_TILE_SIDE=16 };
 typedef struct {
     uint32_t version, play, race, reserved; /* 1, tolerance 1e-3 vs core (1/0), GS vs CA (1/0), 0 */
@@ -59,7 +60,9 @@ int32_t edge_sim_create(EdgeWorldHandle world, const EdgeSimConfig* config, Edge
 int32_t edge_sim_destroy(EdgeSimHandle h);
 int32_t edge_sim_start(EdgeSimHandle h, const EdgeSimStart* start);
 int32_t edge_sim_reset(EdgeSimHandle h); /* new replay from original start, clear display tiles */
-/* Whole steps. On EDGE_SIM_SOLVE the stalled snapshot is the last whole step. Reset before continuing. */
+/* FALLEN returns OK with the last whole snapshot and no further integration
+   until reset. Callers must check flags before requesting more time.
+   Whole steps. On EDGE_SIM_SOLVE the stalled snapshot is the last whole step. Reset before continuing. */
 int32_t edge_sim_advance(EdgeSimHandle h, double until_time, const EdgeSimInput* input, EdgeSimSnapshot* out);
 /* Insufficient capacity leaves all pending deltas queued and writes the required count. */
 int32_t edge_sim_track_tiles(EdgeSimHandle h, EdgeSimTrackTile* buf, size_t cap, size_t* count);

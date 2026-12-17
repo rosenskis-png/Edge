@@ -1,3 +1,4 @@
+// Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
 use edge_core::body::{Body, BodyId, BodyState, Wrench};
@@ -22,7 +23,17 @@ const BINDING_K: f64 = 2.0e6;
 const HEEL_K_LONG: f64 = 1.0e5;
 const BINDING_KR: f64 = 2.0e4;
 const BINDING_BETA: f64 = 2.0e-4;
+// Evaluation counters for the cost executable only. During an ordinary
+// step (chord and diagnostics off), core 75f08f5 calls this one term
+// once as Dual<6> per Newton iteration and once as f64 per line trial.
+// Counts include failed attempts, early residual exits and retry halves.
+#[derive(Default)]
+pub(crate) struct Counts {
+    pub iterations: std::sync::atomic::AtomicU64,
+    pub trials: std::sync::atomic::AtomicU64,
+}
 pub struct AirDrag {
+    pub(crate) counts: Option<Counts>,
     pub body: BodyId,
     /// ½ρC_dA (kg/m).
     pub k: f64,
@@ -30,6 +41,14 @@ pub struct AirDrag {
 
 impl AirDrag {
     fn term<T: Real>(&self, _i: usize, _ctx: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
+        if let Some(c) = &self.counts {
+            let counter = if std::mem::size_of::<T>() == std::mem::size_of::<f64>() {
+                &c.trials
+            } else {
+                &c.iterations
+            };
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let v = s[0].v;
         // |v| smoothed at 1 mm/s so the Jacobian stays finite at rest.
         let speed = (v.dot(v) + T::cst(1e-6)).sqrt();
@@ -156,6 +175,47 @@ static GS: Measured = Measured::new();
 const MASS: f64 = 40.;
 const PLATE: f64 = 4.;
 
+// interim, unsourced (physics, 2026-12-17)
+const FOLLOW_K: f64 = 50.;
+const FOLLOW_C: f64 = 15.; // interim, unsourced (physics, 2026-12-17)
+const STOP_K: f64 = 5e4; // interim, unsourced (physics, 2026-12-17)
+const STOP_LAMBDA: f64 = 1.5; // interim, unsourced (physics, 2026-12-17)
+const STOP_ANGLE: f64 = std::f64::consts::FRAC_PI_2; // interim, unsourced (physics, 2026-12-17)
+const STOP_W: f64 = 1f64.to_radians(); // interim, unsourced (physics, 2026-12-17)
+const RATE_W: f64 = 0.05; // interim, unsourced (physics, 2026-12-17)
+const SUSP_W: f64 = 0.002; // interim, unsourced (physics, 2026-12-17)
+const ROLL_FRACTION: f64 = 0.1; // interim, unsourced (physics, 2026-12-17)
+
+#[inline]
+fn smax<T: Real>(x: T, w: f64) -> T {
+    if x.val() < -w {
+        T::zero()
+    } else if x.val() > w {
+        x
+    } else {
+        (x + w).sq() / T::cst(4. * w)
+    }
+}
+// The contact-dependent cap is frozen during each Newton solve.
+fn limited<T: Real>(x: T, cap: T) -> T {
+    let w = cap.val() * ROLL_FRACTION;
+    if w == 0. {
+        return T::zero();
+    }
+    if x.val() > cap.val() - w {
+        cap - smax(cap - x, w)
+    } else if x.val() < -cap.val() + w {
+        smax(x + cap, w) - cap
+    } else {
+        x
+    }
+}
+fn stop_on_plate<T: Real>(phi: T, rate: T) -> T {
+    let sign = if phi.val() < 0. { -1. } else { 1. };
+    let e = smax(phi.abs() - STOP_ANGLE, STOP_W);
+    let edot = rate * sign;
+    e.sq() * (sign * STOP_K) * smax(edot * STOP_LAMBDA + 1., RATE_W)
+}
 fn clamp<T: Real>(x: T, limit: f64) -> T {
     x.max_r(T::cst(-limit)).min_r(T::cst(limit))
 }
@@ -202,16 +262,12 @@ impl Mount {
     fn rotary<T: Real>(&self, a: &BodyState<T>, b: &BodyState<T>) -> T {
         // DEPARTURE (HANDOFF review item 3)
         let phi = self.relative(a, b);
-        let e = phi.abs() - std::f64::consts::FRAC_PI_2;
         let drive = clamp(T::cst(self.drive), 60.);
-        if e.val() <= 0. {
-            return drive;
-        }
         let rate = self.heading_rate(b) - self.heading_rate(a);
-        // interim value, unsourced (physics, 2026-12-17)
-        // Signed relative rate per brief. The slider gets the negative of this.
-        let stop = (e * e * 2000. + e * rate * 400.) * if phi.val() < 0. { -1. } else { 1. };
-        drive + stop
+        // DEPARTURE (HANDOFF review item 15): body follows skis.
+        // Positive torque here is on the plate. The slider receives its opposite.
+        let follow = phi * FOLLOW_K + rate * FOLLOW_C;
+        drive + follow + stop_on_plate(phi, rate)
     }
     fn term<T: Real>(&self, _: usize, _: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
         let (a, b) = (&s[0], &s[1]);
@@ -226,7 +282,7 @@ impl Mount {
                 + u * (600. + self.stance.max(0.) * 400.)
                 - self.goal;
             for sign in [-1., 1.] {
-                let x = (z * sign - 0.15).max_r(T::zero());
+                let x = smax(z * sign - 0.15, SUSP_W);
                 f += x * (x * 5e6 + u * (sign * 2e4)) * sign;
             }
             f
@@ -235,7 +291,7 @@ impl Mount {
         let yaw = n * self.rotary(a, b);
         let (raw, cap) = self.roll(a);
         // DEPARTURE (HANDOFF review item 1)
-        let roll = a.r.col(0) * raw.max_r(-cap).min_r(cap);
+        let roll = a.r.col(0) * limited(raw, cap);
         // DEPARTURE (HANDOFF review item 2)
         let external = roll + a.r.col(1).scale(self.pitch * self.contact);
         out[0] = Wrench {
@@ -262,6 +318,7 @@ impl ForceSystem for Mount {
 }
 
 pub(crate) struct Unit {
+    pub drag: SystemId,
     pub ski: SkiModel,
     pub mount: SystemId,
     pub contact: SystemId,
@@ -333,7 +390,11 @@ pub(crate) fn build(
     ));
     let st = w.states();
     // DEPARTURE (HANDOFF review item 5)
-    w.add_system(Box::new(AirDrag { body: b, k: 0.115 }));
+    let drag = w.add_system(Box::new(AirDrag {
+        body: b,
+        k: 0.115,
+        counts: None,
+    }));
     let joints = ends
         .iter()
         .enumerate()
@@ -373,6 +434,7 @@ pub(crate) fn build(
     }));
     obs.add_ski(&ski, SkiSampling::default());
     Unit {
+        drag,
         mount,
         contact,
         radius,
@@ -440,7 +502,11 @@ impl Unit {
         let g = -w.gravity.dot(n);
         let velocity_now = velocity(w, w.system::<Mount>(u.mount));
         let m = w.system_mut::<Mount>(u.mount);
-        m.contact = (load / (u.mass * g)).clamp(0., 1.);
+        m.contact = if load == 0. {
+            0.
+        } else {
+            (load / (u.mass * g)).clamp(0., 1.)
+        };
         m.stance += (input.stance - m.stance).clamp(-3. * h, 3. * h);
 
         m.n = n;
@@ -476,9 +542,10 @@ impl Unit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn signed_stop_and_heading_rate() {
-        let m = Mount {
+    use edge_core::math::{Dual, exp_rot};
+    use edge_core::snow::{Snow, Terrain};
+    fn mount() -> Mount {
+        Mount {
             a: 0,
             b: 1,
             n: Vec3::Z,
@@ -488,32 +555,48 @@ mod tests {
             contact: 0.,
             pitch: 0.,
             drive: 0.,
-        };
-        let a = BodyState {
+        }
+    }
+    fn rest() -> BodyState<f64> {
+        BodyState {
             x: Vec3::ZERO,
             r: Mat3::identity(),
             v: Vec3::ZERO,
             w: Vec3::ZERO,
-        };
+        }
+    }
+    #[test]
+    fn signed_stop_and_heading_rate() {
+        let m = mount();
+        let a = rest();
+        let mut worst = f64::NEG_INFINITY;
+        let mut count = 0;
         for sign in [-1., 1.] {
-            let mut b = a;
-            let angle = sign * 95_f64.to_radians();
-            b.r = Mat3::exp_rot(Vec3::Z * angle);
+            for depth in [-1.5_f64, -1., -0.5, 0., 0.5, 1., 2., 5., 10.] {
+                let angle = sign * (90. + depth).to_radians();
+                for rate in [-8_f64, -2., -0.7, -2. / 3., -0.65, -0.1, 0., 0.1, 2., 8.] {
+                    let spin = rate * sign;
+                    let power = -(stop_on_plate(angle, spin) - stop_on_plate(angle, 0.)) * spin;
+                    worst = worst.max(power);
+                    assert!(power <= 0.);
+                    if rate != 0. && depth > -1. {
+                        assert!(power < 0.);
+                    }
+                    count += 1;
+                }
+            }
+            let mut b = rest();
+            b.r = Mat3::exp_rot(Vec3::Z * (sign * 95_f64.to_radians()));
             b.w = Vec3::Z * (sign * 2.);
-            let e = 5_f64.to_radians();
-            let expected = sign * (2000. * e * e + 400. * e * sign * 2.);
             let got = m.rotary(&a, &b);
-            let da = BodyState::<edge_core::math::Dual<6>>::cst(&a);
-            let mut db = BodyState::cst(&b);
-            db.w.z = edge_core::math::Dual::var(b.w.z, 0);
-            // Forward-mode derivative wrt slider spin, with both signs of yaw.
-            let slope = m.rotary(&da, &db).d[0];
-            assert!((slope - 400. * sign * e).abs() < 1e-9);
+            let e = 5_f64.to_radians();
+            let expected = sign
+                * (FOLLOW_K * 95_f64.to_radians()
+                    + FOLLOW_C * 2.
+                    + STOP_K * e * e * (1. + STOP_LAMBDA * 2.));
+            assert!((got - expected).abs() < 1e-8);
             let mut out = [Wrench::zero(); 2];
-            let snow = edge_core::snow::Snow::new(
-                edge_core::snow::Terrain::flat(0.),
-                edge_world::palette::stuben(),
-            );
+            let snow = Snow::new(Terrain::flat(0.), edge_world::palette::stuben());
             m.eval_f64(
                 0,
                 &EvalCtx {
@@ -526,11 +609,6 @@ mod tests {
             );
             assert_eq!(out[0].t.z, got);
             assert_eq!(out[1].t.z, -got);
-            assert!((got - expected).abs() < 1e-9);
-            // Measure the signed damping power separately from the spring.
-            let power = -(got - sign * 2000. * e * e) * b.w.z;
-            eprintln!("phi {} deg damping {} W", 95. * sign, power);
-            assert_eq!(power > 0., sign < 0.);
             b.w = Vec3::new(-0.6, 2., 0.9);
             b.r = b.r.mul(&Mat3::exp_rot(Vec3::new(0., 0.3, 0.)));
             let at = |h: f64| {
@@ -544,6 +622,121 @@ mod tests {
             };
             let numerical = (at(1e-6) - at(-1e-6)) / 2e-6;
             assert!((numerical - m.heading_rate(&b)).abs() < 1e-8);
+        }
+        eprintln!(
+            "stop dissipation n={count} max W {worst} at 95 outward 2 power {}",
+            -2. * (stop_on_plate(95_f64.to_radians(), 2.) - stop_on_plate(95_f64.to_radians(), 0.))
+        );
+    }
+    // Four directional columns of the actual term. Vary plate spin for
+    // the roll limiter, slider height, relative azimuth, and slider spin.
+    fn component<T: Real>(ctx: &EvalCtx, axis: usize, sign: f64, v: T) -> T {
+        let mut m = mount();
+        m.contact = 1.;
+        let mut a = BodyState::cst(&rest());
+        let mut b = BodyState::cst(&rest());
+        match axis {
+            0 => a.w.x = v,
+            1 => {
+                b.x.z = v;
+                b.v.z = T::cst(0.3);
+            }
+            2 => {
+                b.r = exp_rot(Vec3::cst(Vec3::Z) * v);
+                b.w.z = T::cst(sign * 2.);
+            }
+            _ => {
+                b.r = Mat3::cst(&Mat3::exp_rot(Vec3::Z * (sign * 95_f64.to_radians())));
+                b.w.z = v;
+            }
+        }
+        let mut out = [Wrench::zero(); 2];
+        m.term(0, ctx, &[a, b], &mut out);
+        match axis {
+            0 => out[0].t.x,
+            1 => out[0].f.z,
+            _ => out[0].t.z,
+        }
+    }
+    #[test]
+    fn band_jacobians() {
+        let snow = Snow::new(Terrain::flat(0.), edge_world::palette::stuben());
+        let ctx = EvalCtx {
+            h: 1. / 500.,
+            t: 0.,
+            snow: &snow,
+        };
+        let mut peak = [0_f64; 4];
+        for sign in [-1., 1.] {
+            for edge in [-1., 1.] {
+                let bounds = [
+                    ((120. + edge * 120. * ROLL_FRACTION) / 24., 1e-6),
+                    (0.15 + edge * SUSP_W, 1e-9),
+                    (STOP_ANGLE + edge * STOP_W, 1e-7),
+                    ((-1. + edge * RATE_W) / STOP_LAMBDA, 1e-6),
+                ];
+                for (axis, (boundary, eps)) in bounds.into_iter().enumerate() {
+                    for offset in [-4., 0., 4.] {
+                        let x = sign * boundary + offset * eps;
+                        let d = component(&ctx, axis, sign, Dual::<6>::var(x, 0)).d[0];
+                        let f = |h: f64| component(&ctx, axis, sign, x + h);
+                        let central = |h: f64| (f(h) - f(-h)) / (2. * h);
+                        // C1 joins have O(h) centred error exactly on a join.
+                        let fd = 2. * central(eps * 0.5) - central(eps);
+                        let err = (fd - d).abs() / 1f64.max(d.abs());
+                        peak[axis] = peak[axis].max(err);
+                        assert!(err < 2e-5, "axis {axis} at {x} AD {d} FD {fd} error {err}");
+                    }
+                }
+            }
+        }
+        eprintln!("48 Jacobian comparisons, max scaled errors roll, axial, yaw, yaw rate {peak:?}");
+    }
+    #[test]
+    fn yaw_stop() {
+        // Isolate the two actual inertias, with no skis, drag, gravity
+        // or contacts. Inject saturated ±1 at the internal rotor because
+        // normal Player input is contact-gated to zero in the air.
+        for sign in [-1., 1.] {
+            let mut w = World::new(1. / 500.);
+            w.gravity = Vec3::ZERO;
+            let mut m = mount();
+            let i = Vec3::new(0.12 * 0.12 + 0.04, 0.09 + 0.04, 0.09 + 0.12 * 0.12) * (MASS / 12.);
+            m.a = w.add_body(Body::new(
+                "plate",
+                PLATE,
+                Mat3::diag(i),
+                Vec3::ZERO,
+                Quat::IDENTITY,
+            ));
+            m.b = w.add_body(Body::new(
+                "slider",
+                MASS - PLATE,
+                Mat3::diag(Vec3::new(1.8, 1.8, 1.8)),
+                Vec3::ZERO,
+                Quat::IDENTITY,
+            ));
+            m.drive = sign * 40.;
+            let id = w.add_system(Box::new(m));
+            let mut peak = 0_f64;
+            let mut dl = 0_f64;
+            for _ in 0..1500 {
+                w.step_retry(5).unwrap();
+                let m = w.system::<Mount>(id);
+                let phi = m.relative(&w.bodies[m.a].state(), &w.bodies[m.b].state());
+                peak = peak.max(phi.abs().to_degrees());
+                let l: f64 = w
+                    .bodies
+                    .iter()
+                    .map(|b| {
+                        let (p, h) = b.momentum();
+                        (h + b.x.cross(p)).z
+                    })
+                    .sum();
+                dl = dl.max(l.abs());
+            }
+            eprintln!("air rotary {sign} peak {peak:.9} deg max delta L {dl:e}");
+            assert!(peak < 95. && dl < 1e-10);
         }
     }
 }

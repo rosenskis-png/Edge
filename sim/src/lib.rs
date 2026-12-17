@@ -1,3 +1,4 @@
+// Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
 pub mod abi;
@@ -32,6 +33,8 @@ pub struct Start {
 #[derive(Clone, Copy, Default)]
 pub struct Config {
     pub play: bool,
+    #[cfg(test)]
+    pub comparison: Option<f64>,
     pub race: bool,
     pub delay: f64,
     pub pitch: f64,
@@ -48,10 +51,34 @@ pub struct Runtime {
     pub actual_limit: f64,
     pub log: Vec<(Input, f64)>,
     pub iterations: usize,
+    pub extra_trials: usize,
+    pub fallen: bool,
     pub retries: usize,
     pub ids: Vec<u64>,
 }
 impl Runtime {
+    /// For an untraced, full Newton benchmark only. This counter observes
+    /// the first slider drag evaluation. No forces or solver inputs change.
+    pub fn count_work(&mut self) {
+        assert!(
+            !self.w.newton.chord
+                && self.w.newton_trace.is_none()
+                && self.w.retry_log.is_none()
+                && self.w.jump_report.is_none()
+        );
+        self.w
+            .system_mut::<mount::AirDrag>(self.units[0].drag)
+            .counts = Some(Default::default());
+    }
+    pub fn work(&self) -> Option<(u64, u64)> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let c = self
+            .w
+            .system::<mount::AirDrag>(self.units[0].drag)
+            .counts
+            .as_ref()?;
+        Some((c.iterations.load(Relaxed), c.trials.load(Relaxed)))
+    }
     pub fn flat(pack: Snowpack, config: Config, start: Start) -> Result<Self, String> {
         let mut snow = Snow::new(Terrain::slope(Vec3::ZERO, 0., vec![]), pack);
         snow.columns = Columns::new(snow.pack.plan_cell(0.));
@@ -79,6 +106,11 @@ impl Runtime {
             w.newton.tol_velocity = 1e-3;
             w.newton.tol_residual = 1e-3;
         }
+        #[cfg(test)]
+        if let Some(tol) = config.comparison {
+            w.newton.tol_velocity = tol;
+            w.newton.tol_residual = tol;
+        }
         w.recentre = Some(256.);
         w.snow = snow;
         let p = Vec3::new(start.x, start.y, w.snow.terrain.height(start.x, start.y));
@@ -101,6 +133,8 @@ impl Runtime {
             actual_limit: 0.,
             log: vec![],
             iterations: 0,
+            extra_trials: 0,
+            fallen: false,
             retries: 0,
             ids,
         };
@@ -133,6 +167,7 @@ impl Runtime {
         }
         self.time = 0.;
         self.iterations = 0;
+        self.extra_trials = 0;
         self.retries = 0;
     }
     pub fn position(&self) -> Vec3 {
@@ -151,8 +186,8 @@ impl Runtime {
         self.advance(input, false)
     }
     fn advance(&mut self, input: Input, settle: bool) -> Result<(), String> {
-        self.stream()?;
         let h = self.choose(input, settle)?;
+        self.stream()?;
         for (k, u) in self.units.iter_mut().enumerate() {
             u.request(
                 &mut self.w,
@@ -163,12 +198,48 @@ impl Runtime {
                 self.config.delay,
             );
         }
-        let (stats, count) = self
-            .w
-            .step_retry(5)
-            .map_err(|e| format!("at {} ({settle}) {e:?}", self.time))?;
+        // Brief 6b, 75f08f5. Trace only in explicit diagnostic runs.
+        #[cfg(test)]
+        let trace = !self.config.play && std::env::var_os("EDGE_RELEASE_TRACE").is_some();
+        #[cfg(test)]
+        if trace && self.w.newton_trace.is_none() {
+            self.w.newton_trace = Some(vec![]);
+            self.w.jump_report = Some(vec![]);
+        }
+        // The core only subdivides failed solves. A deeper fallback leaves
+        // all already-converging steps and both tolerances unchanged.
+        let all = self.narrow_tracks();
+        let result = self.w.step_retry(8);
+        self.restore_tracks(all);
+        #[cfg(test)]
+        if trace && result.is_err() {
+            eprintln!("jumps {:?}", self.w.jump_report);
+        }
+        #[cfg(test)]
+        if trace
+            && (result.is_err()
+                || (settle && (self.time - 0.034).abs() < 1e-10)
+                || (!settle && ((self.time - 0.002).abs() < 1e-10 || self.log.len() == 100)))
+        {
+            let rows = self.w.newton_trace.as_ref().unwrap();
+            eprintln!(
+                "TRACE settle={settle} t={} target={} ok={} rows={}",
+                self.time,
+                self.units[0].target,
+                result.is_ok(),
+                rows.len()
+            );
+            for row in &rows[rows.len().saturating_sub(10)..] {
+                eprintln!(
+                    "ITER {:.10e} {:.10e} {:.10e} {:.10e} {:.10e} {:.10e}",
+                    row[0], row[1], row[2], row[3], row[4], row[5]
+                );
+            }
+        }
+        let (stats, count) = result.map_err(|e| format!("at {} ({settle}) {e:?}", self.time))?;
         self.time += h;
         self.iterations += stats.iterations;
+        self.extra_trials += stats.line_evals;
         self.retries += count - 1;
         for u in &mut self.units {
             u.update(&self.w, h);

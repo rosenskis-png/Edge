@@ -1,3 +1,4 @@
+// Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
 use super::*;
@@ -10,7 +11,8 @@ pub(crate) enum Scene {
 }
 impl Runtime {
     pub fn start(package: Arc<Package>, config: Config, start: Start) -> Result<Self, String> {
-        let region = package.try_region([start.x, start.y], 60., edge_world::palette::stuben())?;
+        let region =
+            package.persistent_region([start.x, start.y], 60., edge_world::palette::stuben())?;
         let mut sim = Self::spawn(region.snow, region.obstacle_ids, config, start, 0.)?;
         sim.track_ids = package
             .relief_near([start.x, start.y], 60.)
@@ -106,5 +108,71 @@ impl Runtime {
             self.w.snow.obstacles = obs;
         }
         Ok(())
+    }
+}
+// A track has compact support and contributes zero relief height. Keep the
+// complete 60/120 m roster between steps. Give Newton only those presses
+// intersecting the swept ski envelope. Work in local coordinates, including
+// after a shift. Non-track relief always takes the full path.
+impl Runtime {
+    pub(crate) fn narrow_tracks(&mut self) -> Option<(Relief, Vec3)> {
+        let Relief::Sum(rows) = &self.w.snow.relief else {
+            return None;
+        };
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        let h = self.w.h();
+        for b in &self.w.bodies {
+            // Extra two metres beyond each node, much more than a ski
+            // element, its section, the swept imprint and a column block.
+            let q = b.x + b.v * h;
+            for (i, (a, z)) in [(b.x.x, q.x), (b.x.y, q.y)].into_iter().enumerate() {
+                lo[i] = lo[i].min(a.min(z) - 2.);
+                hi[i] = hi[i].max(a.max(z) + 2.);
+            }
+        }
+        let mut local = Vec::new();
+        for r in rows {
+            let &Relief::Track {
+                ax,
+                ay,
+                cx,
+                cy,
+                len,
+                half_width,
+                ..
+            } = r
+            else {
+                return None;
+            };
+            let (bx, by) = (ax + cy * len, ay - cx * len);
+            if ax.min(bx) <= hi[0] + half_width
+                && ax.max(bx) >= lo[0] - half_width
+                && ay.min(by) <= hi[1] + half_width
+                && ay.max(by) >= lo[1] - half_width
+            {
+                local.push(r.clone());
+            }
+        }
+        if local.len() == rows.len() {
+            return None;
+        }
+        let view = match local.len() {
+            0 => Relief::None,
+            1 => local.pop().unwrap(),
+            _ => Relief::Sum(local),
+        };
+        Some((
+            std::mem::replace(&mut self.w.snow.relief, view),
+            self.w.origin,
+        ))
+    }
+    pub(crate) fn restore_tracks(&mut self, old: Option<(Relief, Vec3)>) {
+        if let Some((mut all, origin)) = old {
+            if self.w.origin != origin {
+                all.shift(self.w.origin - origin);
+            }
+            self.w.snow.relief = all;
+        }
     }
 }

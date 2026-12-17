@@ -1,3 +1,4 @@
+// Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
 //! Owner-thread runtime registry. All lengths are element counts.
@@ -91,7 +92,13 @@ impl Runtime {
         }
     }
     fn snapshot(&self, lag: f64, stalled: bool) -> Snapshot {
-        let mut flags = if stalled { 2 } else { 0 };
+        let mut flags = if self.fallen {
+            8
+        } else if stalled {
+            2
+        } else {
+            0
+        };
         let skis = std::array::from_fn(|i| {
             let u = &self.units[i];
             let m = self.w.system::<Mount>(u.mount);
@@ -285,8 +292,11 @@ pub unsafe extern "C" fn edge_sim_create(world: u64, cfg: *const CConfig, out: *
             return Err((BAD, "invalid v1 configuration".into()));
         }
         let package = edge_world::abi::acquire(world).map_err(|s| (HANDLE, s))?;
+        package.package_slope();
         let config = Config {
             play: c.play != 0,
+            #[cfg(test)]
+            comparison: None,
             race: c.race != 0,
             delay: c.delay_s,
             pitch: c.pitch_nm,
@@ -366,11 +376,14 @@ pub unsafe extern "C" fn edge_sim_advance(
             }
             let now = Instant::now();
             let t = r.time;
-            while r.time < until {
+            while !r.fallen && r.time < until {
                 // A split can accept its first half before the second half
                 // fails. Expose only the last whole committed frame to C.
                 let mut prior = r.snapshot(s.lag, true);
                 if let Err(why) = r.step(cmd) {
+                    if r.fallen {
+                        break;
+                    }
                     s.stalled = true;
                     s.lag = (s.lag + now.elapsed().as_secs_f64() - (r.time - t)).max(0.);
                     prior.lag = s.lag;

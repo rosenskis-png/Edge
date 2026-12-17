@@ -1,9 +1,52 @@
+// Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
 use edge_core::snow::Snowpack;
 use edge_sim::{Config, Input, Runtime, Start};
 fn run() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args == ["cells"] {
+        let package = edge_world::World::open(
+            std::env::var("EDGE_WORLD_PACKAGE").map_err(|_| "set EDGE_WORLD_PACKAGE")?,
+        )?;
+        let p = [-196., -3482.];
+        let local = package.try_region(p, 60., edge_world::palette::stuben())?;
+        let global = package.persistent_region(p, 60., edge_world::palette::stuben())?;
+        for (label, region) in [("start", &local), ("package", &global)] {
+            let s = &region.snow;
+            let cells: Vec<_> = (0..s.classes())
+                .map(|k| s.columns_of(k as u8).cell())
+                .collect();
+            println!(
+                "bound {label} deg={:.10} cells={cells:?}",
+                region.plan_slope.to_degrees()
+            );
+        }
+        let mut errors = vec![];
+        for (k, snow) in ["stuben", "new_snow_10"].into_iter().enumerate() {
+            for case in ["glide", "carve35"] {
+                for (label, region) in [("start", &local), ("package", &global)] {
+                    let d = region.snow.columns_of(k as u8).cell();
+                    print!("{label},");
+                    if let Err(e) = measure(
+                        &[snow.to_string(), case.to_string(), "4".to_string()],
+                        Some(d),
+                    ) {
+                        eprintln!("{label} {snow} {case} {e}");
+                        errors.push(e);
+                    }
+                }
+            }
+        }
+        return if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{} incomplete cell comparisons", errors.len()))
+        };
+    }
+    measure(&args, None)
+}
+fn measure(args: &[String], cell: Option<f64>) -> Result<(), String> {
     if args.len() != 3 {
         return Err(
             "usage: cost stuben|new_snow_10 glide|carve35|carve55|stop|mirror|across|band seconds"
@@ -20,7 +63,23 @@ fn run() -> Result<(), String> {
         return Err("expected a positive duration".into());
     }
     let config = Config::default();
-    let mut r = if args[1] == "across" {
+    let mut r = if let Some(c) = cell {
+        // Same flat fixture as the original 40 cases. Only substitute
+        // the class's real, power-of-two aligned core grid resolution.
+        use edge_core::snow::{Columns, Snow, Terrain};
+        let mut s = Snow::new(Terrain::flat(0.), pack);
+        s.columns = Columns::new(c);
+        Runtime::spawn(
+            s,
+            vec![],
+            config,
+            Start {
+                speed: 15.,
+                ..Default::default()
+            },
+            0.,
+        )?
+    } else if args[1] == "across" {
         Runtime::across(pack, config)?
     } else {
         Runtime::flat(
@@ -35,6 +94,7 @@ fn run() -> Result<(), String> {
     if args[1] == "band" {
         r.tree_band(false)?;
     }
+    r.count_work();
     let start_stats = edge_core::stats::snapshot();
     let mut peak = 0.0f64;
     let mut outcome = Ok(());
@@ -68,8 +128,9 @@ fn run() -> Result<(), String> {
         return outcome;
     }
     let secs = now.elapsed().as_secs_f64();
+    let (iterations, trials) = r.work().unwrap();
     println!(
-        "{},{},{},{:.6},{},{:.6},{:.6},{:.6},{},{},{:.4},{:.4},{},{:.4},{}",
+        "{},{},{},{:.6},{},{:.6},{:.6},{:.6},{},{},{:.4},{:.4},{},{:.4},{},{},{},{:.8}",
         args[0],
         args[1],
         std::env::var("EDGE_THREADS").unwrap_or_else(|_| "auto".to_owned()),
@@ -88,7 +149,10 @@ fn run() -> Result<(), String> {
             "complete"
         } else {
             "partial"
-        }
+        },
+        iterations,
+        trials,
+        trials as f64 / iterations as f64
     );
     if std::env::var_os("POOLSTAT").is_some() {
         let stats = edge_core::stats::snapshot().since(&start_stats);

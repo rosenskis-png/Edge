@@ -1,3 +1,4 @@
+// Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 //! Immutable resort package and read-only query ABI.
 pub mod abi;
 mod features;
@@ -24,6 +25,7 @@ pub struct World {
     pub map: SnowMap,
     grid: Grid,
     package_zero: bool,
+    global_slope: std::sync::OnceLock<f64>,
     objects: Index<EdgeObstacle>,
     features: Index<EdgeRelief>,
 }
@@ -50,6 +52,34 @@ impl World {
     /// Keeps the core obstacle index aligned with the stable replay ID.
     /// Reject unsupported semantics rather than substituting a contact law.
     pub fn try_region(&self, p: [f64; 2], radius: f64, pack: Snowpack) -> Result<Region, String> {
+        self.region(p, radius, pack, false)
+    }
+    /// One value per immutable package, shared by all starts and resets.
+    pub fn package_slope(&self) -> f64 {
+        *self.global_slope.get_or_init(|| {
+            let g = self.grid;
+            let w = (g.nx - 1) as f64 * g.step;
+            let h = (g.ny - 1) as f64 * g.step;
+            // This enclosing disk contains every authored patch. Only the
+            // slope scan is global. It never materializes a global object list.
+            self.plan_slope([g.origin[0] + w * 0.5, g.origin[1] + h * 0.5], w + h)
+        })
+    }
+    pub fn persistent_region(
+        &self,
+        p: [f64; 2],
+        radius: f64,
+        pack: Snowpack,
+    ) -> Result<Region, String> {
+        self.region(p, radius, pack, true)
+    }
+    fn region(
+        &self,
+        p: [f64; 2],
+        radius: f64,
+        pack: Snowpack,
+        persistent: bool,
+    ) -> Result<Region, String> {
         if !radius.is_finite() || radius < 0. || !p.iter().all(|x| x.is_finite()) {
             return Err("invalid region".into());
         }
@@ -57,7 +87,11 @@ impl World {
             Vec3::new(self.origin[0], self.origin[1], 0.),
             self.surface.clone(),
         );
-        let slope = self.plan_slope(p, radius);
+        let slope = if persistent {
+            self.package_slope()
+        } else {
+            self.plan_slope(p, radius)
+        };
         let pack = if self.package_zero {
             palette::stuben()
         } else {

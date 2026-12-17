@@ -1,3 +1,4 @@
+// Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 use super::*;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -245,6 +246,7 @@ impl World {
         Ok(Self {
             schema,
             package_zero,
+            global_slope: Default::default(),
             hash: hash.into(),
             origin,
             grid,
