@@ -615,6 +615,9 @@ struct Sweep {
     /// (0028, two layers, [`Snow::pack_at`]); every pass and the commit take
     /// this one.
     pack: Option<Snowpack>,
+    /// Under state fields (decision 0030): the state at the element's centre
+    /// at the guess, whose law `pack` is; `snow` is then its grid's band.
+    state: Option<crate::snow::state::State>,
     /// In a frame: the guess's vertices (in it), each with its anchor's
     /// plan point and its depth along the axis, for the step's first pass
     /// (taken where the vertex matches bit for bit, as `vz`).
@@ -1078,6 +1081,15 @@ pub struct ColumnContact {
     /// friction is the base's under a top (0028, two layers; Σ w·load), for
     /// the benches.
     pub last_load: (f64, f64),
+    /// Under state fields (decision 0030), per element: the band of its next
+    /// step (its last law's, [`Snow::band_of`]; `u8::MAX` before a commit),
+    /// and where that is a change, the carry its imprint makes into the new
+    /// band (from, to, plan box).
+    next_band: Vec<u8>,
+    carries: Vec<Option<(u8, u8, [f64; 4])>>,
+    /// Carries made, and columns they wrote, since the start (for the
+    /// benches).
+    pub carried: (usize, std::sync::atomic::AtomicUsize),
 }
 
 /// a × b for a over T and b in f64.
@@ -1245,6 +1257,9 @@ impl ColumnContact {
             last_inertia: Vec3::ZERO,
             last_front_mass: 0.0,
             last_load: (0.0, 0.0),
+            next_band: vec![u8::MAX; ne],
+            carries: vec![None; ne],
+            carried: (0, std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -1268,15 +1283,17 @@ impl ColumnContact {
         self.ring_last.iter_mut().for_each(|s| *s = None);
         self.sweeps.iter_mut().for_each(|s| *s = Sweep::default());
         self.passes.iter_mut().for_each(|p| p.get_mut().expect("pass cache").key = None);
+        self.next_band.iter_mut().for_each(|b| *b = u8::MAX);
+        self.carries.iter_mut().for_each(|c| *c = None);
     }
 
     /// Begin stage, element `e`: its sweep candidates at the guess, into
     /// its buffer.
     fn begin_task(&self, e: usize, ctx: &EvalCtx, guess: &[BodyState<f64>]) {
         let (a, b) = self.elem_states(e, guess);
-        let k = Self::class_of(ctx.snow, &a, &b);
-        let (h, decay) = Self::kelvin_clock(ctx, k);
-        self.scan_into(e, ctx.snow, &a, &b, k, (h, &decay), &mut self.sweep_buf[e].lock().expect("sweep"));
+        let law = self.elem_law(e, ctx.snow, &a, &b);
+        let (h, decay) = Self::kelvin_clock(ctx, law.0);
+        self.scan_into(e, ctx.snow, &a, &b, law, (h, &decay), &mut self.sweep_buf[e].lock().expect("sweep"));
     }
 
     /// Commit stage, element `e`: its evaluation (each element
@@ -1488,16 +1505,45 @@ impl ColumnContact {
     /// and where on the sweep that was, and the plan boxes of the sweeps.
     fn scan(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>) -> Sweep {
         let mut sw = Sweep::default();
-        let k = Self::class_of(snow, a, b);
-        let decay = self.decay.get(k as usize).cloned().unwrap_or_default();
+        let law = self.elem_law(e, snow, a, b);
+        let decay = self.decay.get(law.0 as usize).cloned().unwrap_or_default();
         // (The tables are this step's, from begin_step.)
-        self.scan_into(e, snow, a, b, k, (self.step_h, &decay), &mut sw);
+        self.scan_into(e, snow, a, b, law, (self.step_h, &decay), &mut sw);
         sw
+    }
+    /// The element's snow for the step at node poses `a`, `b`: its grid and,
+    /// where it differs from its class's pack, its law. Without state
+    /// fields, its class (0028) and a top at the depth under its centre
+    /// (0028, two layers). Under state fields (0030), the state at its
+    /// centre and its law (kept from last step's for the same state bit for
+    /// bit, its top's table shared for the same density: [`state::law`]),
+    /// and the band its last commit chose, or its law's before any.
+    ///
+    /// [`state::law`]: crate::snow::state::law
+    #[allow(clippy::type_complexity)]
+    fn elem_law(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>) -> (u8, Option<crate::snow::state::State>, Option<Snowpack>) {
+        let (cx, cy) = (0.5 * (a.x.x + b.x.x), 0.5 * (a.x.y + b.x.y));
+        match &snow.state {
+            None => {
+                let k = Self::class_of(snow, a, b);
+                (k, None, snow.pack_at(k, cx, cy))
+            }
+            Some(f) => {
+                let st = f.at(cx, cy);
+                let prev = &self.sweeps[e];
+                let pack = crate::snow::state::law(&st, &snow.pack, prev.state.as_ref().zip(prev.pack.as_ref()));
+                let k = match self.next_band.get(e) {
+                    Some(&k) if (k as usize) < snow.grid_count() => k,
+                    _ => snow.band_of(&pack),
+                };
+                (k, Some(st), Some(pack))
+            }
+        }
     }
     /// The step's length and, under the series element (decision 0022),
     /// the Kelvin strains' decay by stamp for forces at the step's end.
     fn kelvin_clock(ctx: &EvalCtx, k: u8) -> (f64, Decay) {
-        let pack = ctx.snow.pack_of(k);
+        let pack = ctx.snow.grid_pack(k);
         let decay = if pack.series { ctx.snow.columns_of(k).decay_table(ctx.t, pack) } else { Decay::default() };
         (ctx.h, decay)
     }
@@ -1522,7 +1568,9 @@ impl ColumnContact {
     /// [`ColumnContact::scan`] into `sw`, reusing its allocations, with the
     /// step's [`Self::kelvin_clock`].
     #[allow(clippy::too_many_arguments)]
-    fn scan_into(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>, k: u8, clock: (f64, &Decay), sw: &mut Sweep) {
+    #[allow(clippy::type_complexity)]
+    fn scan_into(&self, e: usize, snow: &Snow, a: &BodyState<f64>, b: &BodyState<f64>, law: (u8, Option<crate::snow::state::State>, Option<Snowpack>), clock: (f64, &Decay), sw: &mut Sweep) {
+        let k = law.0;
         let el = &self.elems[e];
         let mut cands = std::mem::take(&mut sw.map);
         cands.clear();
@@ -1536,7 +1584,7 @@ impl ColumnContact {
         sw.vpd.clear();
         sw.frame = self.frame_at(snow, a, b);
         sw.snow = k;
-        sw.pack = snow.pack_at(k, 0.5 * (a.x.x + b.x.x), 0.5 * (a.x.y + b.x.y));
+        (sw.state, sw.pack) = (law.1, law.2);
         if !self.settings.step_sweep || !el.rings.clone().all(|ri| self.start[ri].is_some()) {
             sw.map = cands;
             return;
@@ -3786,10 +3834,11 @@ impl ForceSystem for ColumnContact {
         }
         let snow = ctx.snow;
         assert!(snow.map.as_ref().is_none_or(|m| m.palette.iter().all(|p| p.series == snow.pack.series)), "the columns keep one kind of state: every snow of a world shares `series`");
-        assert_eq!(snow.grids.len() + 1, snow.classes(), "a snow map is set with Snow::set_map, which gives each snow its grid");
-        self.reload = (0..snow.classes() as u8).map(|k| snow.columns_of(k).reload_table(ctx.t, snow.pack_of(k))).collect();
-        self.decay = (0..snow.classes() as u8).map(|k| Self::kelvin_clock(ctx, k).1).collect();
-        self.cells = (0..snow.classes() as u8).map(|k| snow.columns_of(k).cell()).collect();
+        assert!(snow.state.is_some() || snow.grids.len() + 1 == snow.classes(), "a snow map is set with Snow::set_map, which gives each snow its grid");
+        assert!(snow.state.is_none() || (snow.map.is_none() && snow.top_depth.is_none()), "state fields replace the snow map and the top-depth field (0030)");
+        self.reload = (0..snow.grid_count() as u8).map(|k| snow.columns_of(k).reload_table(ctx.t, snow.grid_pack(k))).collect();
+        self.decay = (0..snow.grid_count() as u8).map(|k| Self::kelvin_clock(ctx, k).1).collect();
+        self.cells = (0..snow.grid_count() as u8).map(|k| snow.columns_of(k).cell()).collect();
         self.step_h = ctx.h;
         self.begun = true;
     }
@@ -3892,6 +3941,29 @@ impl ForceSystem for ColumnContact {
                 }
             }
             let sliding = br.sliding;
+            // Under state fields (0030): the next step's band is this step's
+            // law's. Where that changes, the imprint carries what the element
+            // can reach next step (its vertices now and moved on by this
+            // step's motion, within the sweep's margin and the move again)
+            // into the new band.
+            let (next, mut bx) = if ctx.snow.state.is_some() { (ctx.snow.band_of(pack), Some([f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY])) } else { (0, None) };
+            let mut moved = 0.0f64;
+            for ((r, ri), vs) in self.elems[e].rings.clone().enumerate().zip(verts.iter()) {
+                if let Some(bx) = bx.as_mut() {
+                    let d = self.ring_last[ri].map_or(Vec3::ZERO, |q| poses[r] - q);
+                    moved = moved.max(d.x.abs().max(d.y.abs()));
+                    for q in vs.iter().flat_map(|&q| [q, q + d]) {
+                        *bx = [bx[0].min(q.x), bx[1].max(q.x), bx[2].min(q.y), bx[3].max(q.y)];
+                    }
+                }
+            }
+            if let Some(bx) = bx {
+                let grow = SWEEP_MARGIN + moved + ctx.snow.max_cell();
+                let (from, to) = (self.sweeps[e].snow, next);
+                self.carries[e] = (from != to && bx[0] <= bx[1]).then_some((from, to, [bx[0] - grow, bx[1] + grow, bx[2] - grow, bx[3] + grow]));
+                self.carried.0 += usize::from(self.carries[e].is_some());
+                self.next_band[e] = to;
+            }
             for ((r, ri), vs) in self.elems[e].rings.clone().enumerate().zip(verts.iter_mut()) {
                 let p = poses[r];
                 let f = ev.ring_force[r];
@@ -3914,7 +3986,7 @@ impl ForceSystem for ColumnContact {
     /// every grid keeps the columns near the skis.
     fn imprint(&self, _states: &[BodyState<f64>], snow: &mut Snow) {
         use crate::stats::{self, phase};
-        let classes = snow.classes() as u8;
+        let classes = snow.grid_count() as u8;
         for k in 0..classes {
             let columns = snow.columns_of_mut(k);
             let mine = |e: usize| classes == 1 || self.sweeps[e].snow == k;
@@ -3930,6 +4002,33 @@ impl ForceSystem for ColumnContact {
             }
             columns.keep(self.t, &self.outline, self.reach);
             columns.ahead(&self.ahead, SWEEP_MARGIN);
+        }
+        // Under state fields (0030): each element whose band changes carries
+        // the memory it can reach next step from its old band's grid into the
+        // new one, once every raise and patch of the step is in (read through
+        // the old grid's pending patches with its own law).
+        let Some(fields) = snow.state.as_ref() else { return };
+        let (max, tau) = (fields.carry == crate::snow::state::Carry::Max, snow.pack.reload_tau);
+        let Snow { columns, grids, terrain, relief, .. } = snow;
+        let surface = |x: f64, y: f64| if relief.is_none() { terrain.height(x, y) } else { terrain.height(x, y) + relief.height(x, y) };
+        for (e, c) in self.carries.iter().enumerate() {
+            let Some((from, to, bx)) = *c else { continue };
+            let law = self.sweeps[e].pack.as_ref().expect("an element's law under state fields").column_eval_at(0.0, self.step_h);
+            let mem = |x: f64, y: f64, z: f64| law.swept_memory(surface(x, y) - z);
+            let (src, dst): (&crate::snow::Columns, &mut crate::snow::Columns) = match (from, to) {
+                (0, t) => (&*columns, &mut grids[t as usize - 1]),
+                (f, 0) => (&grids[f as usize - 1], &mut *columns),
+                (f, t) if f < t => {
+                    let (lo, hi) = grids.split_at_mut(t as usize - 1);
+                    (&lo[f as usize - 1], &mut hi[0])
+                }
+                (f, t) => {
+                    let (lo, hi) = grids.split_at_mut(f as usize - 1);
+                    (&hi[0], &mut lo[t as usize - 1])
+                }
+            };
+            let n = dst.carry(src, bx, max, tau, &mem);
+            self.carried.1.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
         }
     }
     crate::forward_terms!();

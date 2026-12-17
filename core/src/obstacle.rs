@@ -351,17 +351,30 @@ struct Ground<'a> {
     mu_snow: f64,
 }
 
+/// The densities ρ₀, ρ₁ and kinetic friction of the snow over the ground
+/// at plan point (x, y) (decision 0028): its class's snowpack, or under
+/// state fields (0030) its state's law's ([`crate::snow::state::ground`]).
+fn ground_snow(snow: &Snow, x: f64, y: f64) -> (f64, f64, f64) {
+    match &snow.state {
+        Some(f) => crate::snow::state::ground(&f.at(x, y), &snow.pack),
+        None => {
+            let pack = snow.pack_of(snow.class_at(x, y));
+            let (r0, r1) = densities(pack);
+            (r0, r1, pack.mu_kinetic)
+        }
+    }
+}
+
 /// Crushed snow this thick (m) between ski and ground halves the
 /// difference between the rock's friction and the snow's (judgment call,
 /// 0028): a film of a few millimetres keeps the base off the rock.
 pub const GROUND_FILM: f64 = 0.002;
 
 impl<'a> Ground<'a> {
-    /// Under snow of class `k` (0028 stage 2; 0 for the world's own).
-    fn new(snow: &'a Snow, cover: &'a Cover, k: u8) -> Self {
-        let pack = snow.pack_of(k);
-        let (r0, r1) = densities(pack);
-        Self { snow, cover, crush: 1.0 - r0 / r1, left: r0 / r1, mu_snow: pack.mu_kinetic }
+    /// Under snow of densities ρ₀, ρ₁ and kinetic friction μ
+    /// ([`ground_snow`]).
+    fn new(snow: &'a Snow, cover: &'a Cover, (r0, r1, mu): (f64, f64, f64)) -> Self {
+        Self { snow, cover, crush: 1.0 - r0 / r1, left: r0 / r1, mu_snow: mu }
     }
     /// Signed distance of p above the ground as the ski meets it (first
     /// order: the gap to the surface along its normal, less the depth at
@@ -400,7 +413,7 @@ pub struct ObstacleContact {
     /// Per term, the obstacles within reach this step (from the guess).
     cand: Vec<Vec<u32>>,
     /// Per term, whether the ground under the snow (0028) is within reach.
-    near_ground: Vec<Option<u8>>,
+    near_ground: Vec<Option<(f64, f64, f64)>>,
     reports: Vec<ObstacleReport>,
 }
 
@@ -640,11 +653,12 @@ impl ForceSystem for ObstacleContact {
             // The ground acts on skis only: a body has no contact with
             // the snow over it (0027), so it would meet the ground
             // through the snow.
-            // The snow over the ground is the class at the element's centre.
+            // The snow over the ground is the class at the element's centre,
+            // or its state's (0030).
             self.near_ground[i] = match (t, cover) {
                 (Term::Ski { .. }, Some(cv)) => {
-                    let k = ctx.snow.class_at(c.x, c.y);
-                    (Ground::new(ctx.snow, cv, k).distance(c).0 <= reach).then_some(k)
+                    let g = ground_snow(ctx.snow, c.x, c.y);
+                    (Ground::new(ctx.snow, cv, g).distance(c).0 <= reach).then_some(g)
                 }
                 _ => None,
             };

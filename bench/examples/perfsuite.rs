@@ -19,7 +19,7 @@
 //!
 //! Usage: perfsuite [filter…] (scenarios whose name contains any filter;
 //! `=name` matches the whole name).
-//! Env: EDGE_THREADS, T (s run after launch; 1), H (ms; default 2 up to
+//! Env: EDGE_THREADS, T (s run after launch; 1; T_RUN also overrides a scenario's own), H (ms; default 2 up to
 //! 20 m/s, 1 above, and at most `Snowpack::step_limit`), STRAY (contact widths a
 //! step may stray from its guess before it is split; 4, 0: never), CELL (mm, the plan cell; default `Snowpack::plan_cell` at the terrain's steepest, 0024 stage 4), RING (mm), ROUND (µm), TOL, CHORD (0/1),
 //! FILTER (crease filter, cells), FDEPTH, INERTIA=0 (no crush-front momentum, 0021), NORMAL=0 (vertical columns on real slopes and curved terrain, as before 0024), KI (the reload's instantaneous ratio, 0019), SERIES=0 (the age rule, 0019, in place of Theile's series element per column, 0022), MUC and MUK (crushing and kinetic friction), V (m/s, overrides the speed; `bal` sets the speed
@@ -59,6 +59,13 @@
 //! `snow_map`), on a grid of its own cell; the step takes the shorter.
 //! TOP=d0[,d1,at,len] sets the depth (cm) of a top layer of new snow by
 //! location ("topice", "topstuben"; 0028, two layers; `top_depth`).
+//! STATE=a[;b;at;len] gives the snow a state by place (0030, continuous snow;
+//! `state_spec`): state `a` everywhere, or `a` to `at` m ahead and a ramp to
+//! `b` over `len` m. The cell and the step are the hardest state's.
+//! STATE_CARRY=max carries the deepest fine column into a coarser band (the
+//! mean by default); STATE_BANDS=0 keeps every element on one fine grid.
+//! STATETRACE=1 prints every step's distance, speed and snow load (W) and the
+//! state's depth under the skier, to stderr.
 //!
 //! SET=free runs the free-running scenarios instead (`free_scenarios`:
 //! gravity and the edge hold alone, each for its own time), SET=all both.
@@ -72,6 +79,7 @@ use edge_core::math::{Quat, Vec3, det};
 use edge_core::ski::{ColumnContact, ColumnSettings, Discretization, SkiModel};
 use edge_core::world::SystemId;
 use edge_core::snow::{Columns, Relief, Snowpack, Terrain, Wave};
+use edge_core::snow::state::State;
 use std::io::Write;
 use std::time::Instant;
 
@@ -515,6 +523,76 @@ fn snow_map(c: &mut Corner) {
     println!("  snow map: {name} on a {} mm grid (the world's {} mm)", c.world.snow.grids[0].cell() * 1e3, c.world.snow.columns.cell() * 1e3);
 }
 
+/// A state, or a ramp from it to a second state (b, at, len).
+type StateSpec = (State, Option<(State, f64, f64)>);
+
+/// STATE=a[;b;at;len] (0030): a state `hv,d,rho,mub,mut` (H_V N/mm³, the
+/// top's depth cm, its density kg/m³, the base's and the top's μ_k) or a
+/// name ("stuben": 0.67,0,100,0.04,0.06; "new10": new snow 10 cm at
+/// 100 kg/m³ over Stuben, 0.67,10,100,0.04,0.06; "ice", "soft"); with `b`,
+/// a ramp from `a` to `b` starting `at` m ahead of the skis' middle (3) over
+/// `len` m (20).
+fn state_spec() -> Option<StateSpec> {
+    let spec = std::env::var("STATE").ok()?;
+    let one = |t: &str| -> State {
+        let st = |hv: f64, d: f64, rho: f64, mub: f64, mut_: f64| State { hv: hv * 1e9, depth: d * 1e-2, density: rho, mu_base: mub, mu_top: mut_ };
+        match t.trim() {
+            "stuben" => st(0.670, 0.0, 100.0, 0.04, 0.06),
+            "new10" => st(0.670, 10.0, 100.0, 0.04, 0.06),
+            "ice" => st(90.0, 0.0, 100.0, 0.04, 0.06),
+            "soft" => st(0.2, 0.0, 100.0, 0.04, 0.06),
+            v => {
+                let n: Vec<f64> = v.split(',').map(|x| x.trim().parse().expect("STATE: hv,d,rho,mub,mut")).collect();
+                st(n[0], n[1], n[2], n[3], n[4])
+            }
+        }
+    };
+    let parts: Vec<&str> = spec.split(';').collect();
+    let a = one(parts[0]);
+    let b = parts.get(1).map(|t| (one(t), parts.get(2).map_or(3.0, |v| v.trim().parse().expect("STATE: at")), parts.get(3).map_or(20.0, |v| v.trim().parse().expect("STATE: len"))));
+    Some((a, b))
+}
+
+/// The hardest state STATE holds anywhere (0030): it sets the cell and the step.
+fn state_hardest(spec: &StateSpec) -> State {
+    match spec.1 {
+        None => spec.0,
+        Some((b, ..)) => State { hv: spec.0.hv.max(b.hv), depth: spec.0.depth.min(b.depth), density: spec.0.density.max(b.density), ..spec.0 },
+    }
+}
+
+/// Put STATE's fields on the world (0030), each on a grid 0.5 m apart: the
+/// firmness ramps on its log scale, the rest linearly.
+fn state_fields(c: &mut Corner, spec: &StateSpec) {
+    use edge_core::snow::state::{Carry, Field, StateFields, firmness_of};
+    let nodes: Vec<usize> = skis(c).iter().flat_map(|(m, _)| m.bodies.iter().copied()).collect();
+    let p = nodes.iter().fold(Vec3::ZERO, |a, &b| a + c.world.bodies[b].x) * (1.0 / nodes.len() as f64);
+    let (sp, x0, y0, nx, ny) = (0.5, p.x - 10.0, p.y - 25.0, 321, 101);
+    let field = |f: &dyn Fn(&State) -> f64| -> Field {
+        match spec.1 {
+            None => Field::uniform(f(&spec.0)),
+            Some((b, at, len)) => {
+                let (fa, fb) = (f(&spec.0), f(&b));
+                let z = (0..nx * ny).map(|k| {
+                    let x = x0 + (k % nx) as f64 * sp - p.x;
+                    let u = ((x - at) / len).clamp(0.0, 1.0);
+                    if u == 0.0 { fa } else if u == 1.0 { fb } else { fa + (fb - fa) * u }
+                });
+                Field::new([x0, y0], std::sync::Arc::new(edge_core::snow::HeightField::new(nx, ny, sp, z.collect())))
+            }
+        }
+    };
+    let mut fields = StateFields::new(field(&|s| firmness_of(s.hv)), field(&|s| s.depth), field(&|s| s.density), field(&|s| s.mu_base), field(&|s| s.mu_top));
+    if std::env::var("STATE_CARRY").as_deref() == Ok("max") {
+        fields.carry = Carry::Max;
+    }
+    fields.bands = std::env::var("STATE_BANDS").as_deref() != Ok("0");
+    let slope = c.world.snow.terrain.max_slope();
+    c.world.snow.set_state(fields, slope);
+    let cells: Vec<String> = std::iter::once(&c.world.snow.columns).chain(&c.world.snow.grids).map(|g| format!("{:.3}", g.cell() * 1e3)).collect();
+    println!("  snow state: {} (bands {} mm, carry {})", std::env::var("STATE").unwrap_or_default(), cells.join(", "), if c.world.snow.state.as_ref().is_some_and(|f| f.carry == Carry::Max) { "max" } else { "mean" });
+}
+
 /// A snow with a top at the least depth TOP gives it (0028, two layers); the
 /// snow itself without a top or without TOP.
 fn top_thinnest(pack: &Snowpack) -> Snowpack {
@@ -752,7 +830,12 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     // 0: never) contact widths from its guess (`World::max_stray`).
     // A top whose depth varies (TOP, 0028, two layers): the step, cell and
     // stray its thinnest place needs.
-    let thin = top_thinnest(&pack);
+    // STATE (0030): the step, cell and stray of the hardest state anywhere.
+    let state = state_spec();
+    let thin = match &state {
+        Some(sp) => edge_core::snow::state::law(&state_hardest(sp), &pack, None),
+        None => top_thinnest(&pack),
+    };
     let stray = Some(env("STRAY").unwrap_or(STRAY_WIDTHS)).filter(|&k| k > 0.0).map(|k| k * thin.contact_width(ski.edge.radius, sc.edge.to_radians()));
     let mut h_snow = thin.step_limit(ski.edge.radius, sc.edge.to_radians());
     // SNOWMAP: the step its other snow needs too (0028).
@@ -844,11 +927,17 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         // A cornice's wall holds no snow anyone skis: its landing slope
         // sets the cell (0024 stage 4).
         let steepest = corn.as_ref().map_or(c.world.snow.terrain.max_slope(), |v| v[1].to_radians());
-        let cell = top_thinnest(&c.world.snow.pack).plan_cell(steepest);
+        let cell = match &state {
+            Some(sp) => edge_core::snow::state::law(&state_hardest(sp), &c.world.snow.pack, None).plan_cell(steepest),
+            None => top_thinnest(&c.world.snow.pack).plan_cell(steepest),
+        };
         c.world.snow.columns = Columns::new(cell);
     }
     snow_map(&mut c);
     top_depth(&mut c);
+    if let Some(sp) = &state {
+        state_fields(&mut c, sp);
+    }
     // An old track across the path (the coarse blocks' memory test, 0024):
     // a band 70 mm wide of memory TRACK mm deep, at 30° to the launch
     // heading (+x), crossing the line TRACK_AT m (1.2) ahead of the body,
@@ -1047,6 +1136,7 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     // (m/s) and the base's share of the friction under a top (0028, two
     // layers), to stderr.
     let top_trace = std::env::var("TOPTRACE").is_ok();
+    let state_trace = std::env::var("STATETRACE").is_ok();
     let n = (t_run / h).round() as usize;
     let stats0 = edge_core::stats::snapshot();
     let per_frame = ((1.0 / 60.0) / h).round() as usize;
@@ -1290,6 +1380,16 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         if c.drive_mut().fallen.is_some() {
             break;
         }
+        if state_trace {
+            let bd = &c.world.bodies[c.carriage];
+            let d = c.world.origin + bd.x - start;
+            let dep = c.world.snow.state.as_ref().map_or(f64::NAN, |f| f.at(bd.x.x, bd.x.y).depth);
+            let carried: (usize, usize) = skis(&c).iter().fold((0, 0), |a, (_, cid)| {
+                let cc = c.world.system::<ColumnContact>(*cid);
+                (a.0 + cc.carried.0, a.1 + cc.carried.1.load(std::sync::atomic::Ordering::Relaxed))
+            });
+            eprintln!("STATE {:.4} {:.4} {:.4} {:.5} {:.5} {} {}", c.world.t, (d.x * d.x + d.y * d.y).sqrt(), bd.v.norm(), snow_load(&c) / w0, dep * 1e2, carried.0, carried.1);
+        }
         if top_trace && i % ((0.01 / h).round() as usize).max(1) == 0 {
             let (mut a, mut b) = (0.0, 0.0);
             for (_, cid) in skis(&c) {
@@ -1446,6 +1546,14 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         }
         _ => String::new(),
     };
+    // STATE (0030): the band carries made and the columns they wrote.
+    if c.world.snow.state.is_some() {
+        let (n, cols) = skis(&c).iter().fold((0, 0), |a, (_, cid)| {
+            let cc = c.world.system::<ColumnContact>(*cid);
+            (a.0 + cc.carried.0, a.1 + cc.carried.1.load(std::sync::atomic::Ordering::Relaxed))
+        });
+        out.behaviour += &format!(", {n} band carries ({cols} columns)");
+    }
     // A fall: the drive let the body go (`Drive::fallen`) and the run ended.
     if let Some(t) = c.drive_mut().fallen {
         out.behaviour += &format!(", fell at {t:.2} s");
@@ -1576,7 +1684,8 @@ fn main() {
     // RECORD: each scenario's place in the full set orders the index.
     let order: Vec<String> = free_scenarios().into_iter().chain(skier_scenarios()).chain(scenarios()).map(|s| s.name).collect();
     for sc in &list {
-        let o = run(sc, if sc.t > 0.0 { sc.t } else { t_run });
+        // T_RUN (s) overrides a scenario's own run time too.
+        let o = run(sc, env("T_RUN").unwrap_or(if sc.t > 0.0 { sc.t } else { t_run }));
         let h = if o.steps > 0 { o.sim / o.steps as f64 } else { 0.0 };
         let rt = o.wall / o.sim.max(1e-12);
         sum_rt += rt;

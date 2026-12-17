@@ -27,6 +27,7 @@ pub mod crust;
 pub mod flow;
 pub mod kelvin;
 pub mod relief;
+pub mod state;
 pub mod terrain;
 
 pub use column::{ColumnLaw, Envelope, Layer};
@@ -120,9 +121,21 @@ impl Snowpack {
         assert!(density > 0.0 && density < AG_RHO && depth > 0.0 && mu_static >= mu_kinetic && mu_kinetic >= 0.0);
         let envelope = Envelope { depth, density, sigma_ref: AG_SIGMA, rate: AG_RATE, rho_ref: AG_RHO };
         let column = ColumnLaw::with_envelope(base.column.layers().to_vec(), envelope);
-        let rho1 = (AG_RHO + det::ln(NEW_SNOW_PRESSURE / AG_SIGMA) / AG_RATE).max(density);
+        let rho1 = Self::new_snow_crushed(density);
         let top = Some(std::sync::Arc::new(Top { base: base.clone(), depth }));
         Self { name, column, onset: envelope.onset(), mu_static, mu_kinetic, top, ..base.clone() }.with_density(density, rho1)
+    }
+    /// The same top over another base (decision 0030: a state whose base's
+    /// H_V changed under the same top): [`Self::with_top`] over `base` at
+    /// this top's density, depth as built, scale and friction, with the
+    /// envelope's table shared ([`ColumnLaw::with_layers`]). Equal to that
+    /// `with_top` in every field.
+    pub fn with_top_on(&self, base: &Snowpack) -> Snowpack {
+        let t = self.top.as_ref().expect("a pack with a top");
+        assert!(base.onset == 0.0 && base.column.envelope().is_none() && base.top.is_none(), "a top goes over a layered base without an onset or an envelope");
+        let column = self.column.with_layers(base.column.layers().to_vec());
+        let top = Some(std::sync::Arc::new(Top { base: base.clone(), depth: t.depth }));
+        Self { name: self.name, column, onset: self.onset, mu_static: self.mu_static, mu_kinetic: self.mu_kinetic, top, density: self.density, crushed_density: self.crushed_density, ..base.clone() }
     }
     /// A pack with a top ([`Self::with_top`]) at a location where the top
     /// is `d` (m) deep: its envelope scaled to d, the base itself where
@@ -156,6 +169,12 @@ impl Snowpack {
         }
     }
 
+    /// The density (kg/m³) a crush front leaves loose snow of density ρ₀
+    /// at: Abele & Gow's envelope at [`NEW_SNOW_PRESSURE`], at least ρ₀
+    /// (0021).
+    pub fn new_snow_crushed(density: f64) -> f64 {
+        (AG_RHO + det::ln(NEW_SNOW_PRESSURE / AG_SIGMA) / AG_RATE).max(density)
+    }
     /// The same snow with undisturbed density ρ₀ and crushed density ρ₁
     /// (kg/m³; ρ₀ = 0 turns its inertia off).
     pub fn with_density(self, density: f64, crushed_density: f64) -> Self {
@@ -315,7 +334,7 @@ impl Snowpack {
         assert!(density > 0.0 && density < AG_RHO && depth > 0.0 && base > 0.0);
         let envelope = Envelope { depth, density, sigma_ref: AG_SIGMA, rate: AG_RATE, rho_ref: AG_RHO };
         let column = ColumnLaw::with_envelope(vec![Layer { hardness: base, capacity: f64::INFINITY }], envelope);
-        let rho1 = (AG_RHO + det::ln(NEW_SNOW_PRESSURE / AG_SIGMA) / AG_RATE).max(density);
+        let rho1 = Self::new_snow_crushed(density);
         // The reload must be stiffer than every virgin slope (`new`): the
         // compacted snow's own, or over a base stiffer than that, the
         // base's (KE_FACTOR, as Mössner's snows). Over ice the real reload
@@ -462,6 +481,19 @@ impl Snowpack {
     pub fn contact_width(&self, edge_radius: f64, edge_angle: f64) -> f64 {
         let cot = (1.0 / det::tan(edge_angle.abs().max(1e-3))).min(1.0);
         self.depth_at_1mpa().map_or(f64::INFINITY, |d| d.max(edge_radius) * cot)
+    }
+
+    /// The depth (m) at which the virgin curve reaches stress `p` (Pa), in
+    /// closed form: the column law's sinkage is explicit in the stress.
+    /// [`Self::depth_at_1mpa`] finds the same depth by bisection; this is
+    /// the cheap form, for a law built per element (decision 0030).
+    pub fn depth_to(&self, p: f64) -> f64 {
+        if p <= self.onset { p / self.ke } else { self.elastic_limit() + self.column.sinkage(p - self.onset).0 }
+    }
+    /// [`Self::column_cell`] from [`Self::depth_to`] (decision 0030's band
+    /// rule): a sixteenth of the depth to 1 MPa, held to 0.5–2 mm.
+    pub fn column_cell_closed(&self) -> f64 {
+        (self.depth_to(1e6) / 16.0).clamp(CELL_MIN, CELL_MAX)
     }
 
     /// Depth (m) at which the virgin curve reaches 1 MPa; `None` if it does
@@ -1159,17 +1191,26 @@ pub struct Snow {
     /// two layers; [`Snowpack::with_top`]); none: each such snow at its own
     /// depth as built.
     pub top_depth: Option<cover::Cover>,
+    /// The snow's state by place (decision 0030): each ski element takes
+    /// the law of the state at its centre, and the grids are by cell band
+    /// (`grids[b − 1]` at the world grid's cell times 2^b). None: the world's
+    /// snowpack, its map or its top-depth field, as before. Set with
+    /// [`Snow::set_state`].
+    pub state: Option<state::StateFields>,
+    /// Under state fields, cos of the steepest slope the world holds snow
+    /// on (the bands' plan cells, [`Snowpack::plan_cell`]).
+    pub state_cos: f64,
 }
 
 impl Snow {
     /// No snow: contact is disabled.
     pub fn none() -> Self {
-        Self { terrain: Terrain::None, relief: Relief::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None, map: None, grids: Vec::new(), top_depth: None }
+        Self { terrain: Terrain::None, relief: Relief::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None, map: None, grids: Vec::new(), top_depth: None, state: None, state_cos: 1.0 }
     }
     /// Columns at the reference cell [`COLUMN_CELL`] (0.25 mm). At play,
     /// set the cell from the snow: `columns = Columns::new(pack.column_cell())`.
     pub fn new(terrain: Terrain, pack: Snowpack) -> Self {
-        Self { terrain, relief: Relief::None, pack, columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None, map: None, grids: Vec::new(), top_depth: None }
+        Self { terrain, relief: Relief::None, pack, columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None, map: None, grids: Vec::new(), top_depth: None, state: None, state_cos: 1.0 }
     }
     /// The undisturbed surface's height at plan point (x, y), terrain and
     /// relief, for vertical columns (along the normal in the snow's frame,
@@ -1193,6 +1234,9 @@ impl Snow {
         }
         if let Some(c) = &mut self.top_depth {
             c.shift(s.d);
+        }
+        if let Some(f) = &mut self.state {
+            f.shift(s.d);
         }
         for g in self.grids.iter_mut() {
             let sk = s.at_cell(g.cell());
@@ -1219,6 +1263,48 @@ impl Snow {
             Columns::new(c)
         }).collect();
         self.map = Some(map);
+    }
+    /// Put a snow state by place on the world (decision 0030): the fields,
+    /// and a column grid per cell band above the world grid's cell, at twice
+    /// it, four times it, … up to the coarsest cell a snow takes on terrain
+    /// up to `slope` steep (2 mm·cos α, [`Snowpack::plan_cell`]). Each
+    /// element reads and writes the grid of its law's band
+    /// ([`Self::band_of`]). Set the world's grid first, at the hardest
+    /// state's cell. Replaces a snow map and a top-depth field.
+    pub fn set_state(&mut self, fields: state::StateFields, slope: f64) {
+        assert!(self.map.is_none() && self.top_depth.is_none(), "state fields replace the snow map and the top-depth field (0030)");
+        let c0 = self.columns.cell();
+        let cos = det::cos(slope);
+        let top = CELL_MAX * cos;
+        self.grids.clear();
+        let mut c = c0 * 2.0;
+        while fields.bands && c <= top * (1.0 + 1e-9) {
+            // On the world grid's clock (stamps are compared across bands).
+            self.grids.push(Columns::new(c).clocked_like(&self.columns));
+            c *= 2.0;
+        }
+        self.state = Some(fields);
+        self.state_cos = cos;
+    }
+    /// Under state fields (0030), the band of a law: the coarsest grid
+    /// whose cell is at or below the law's plan cell (its closed-form
+    /// [`Snowpack::column_cell_closed`] times cos α), else the world's own.
+    pub fn band_of(&self, pack: &Snowpack) -> u8 {
+        let want = pack.column_cell_closed() * self.state_cos * (1.0 + 1e-9);
+        self.grids.iter().take_while(|g| g.cell() <= want).count() as u8
+    }
+    /// How many column grids the world holds: its own and the palette's or
+    /// the bands' (0028, 0030).
+    #[inline]
+    pub fn grid_count(&self) -> usize {
+        1 + self.grids.len()
+    }
+    /// The snowpack whose reload and series element grid k's tables take:
+    /// class k's (0028), or under state fields every band's, the world's own
+    /// (every state's law takes them from it, [`state::base`]).
+    #[inline]
+    pub fn grid_pack(&self, k: u8) -> &Snowpack {
+        if self.state.is_some() { &self.pack } else { self.pack_of(k) }
     }
     /// The column grid of class k: the world's own for 0.
     #[inline]
@@ -1262,6 +1348,9 @@ impl Snow {
     /// work ([`Columns::finish`]), each patch written with the plastic
     /// sinkage the snow keeps under it.
     pub fn finish_step(&mut self) {
+        if self.state.is_some() {
+            return self.finish_step_state();
+        }
         let Snow { columns, terrain, relief, pack, map, grids, top_depth, .. } = self;
         let depth = |x: f64, y: f64, z: f64| if relief.is_none() { terrain.height(x, y) } else { terrain.height(x, y) + relief.height(x, y) } - z;
         // A snow with a top under a top-depth field (0028, two layers) keeps the
@@ -1288,6 +1377,44 @@ impl Snow {
                     g.finish(&|x: f64, y: f64, z: f64| law.swept_memory(depth(x, y, z)));
                 }
             }
+        }
+    }
+}
+
+impl Snow {
+    /// [`Self::finish_step`] under state fields (0030): a lazily written
+    /// patch leaves the memory of the law at the centre of its column's tile
+    /// (64 columns, 3–13 cm; judgment call, numerical: the scale over which
+    /// an element takes one law), each tile's law built once per call.
+    fn finish_step_state(&mut self) {
+        let Snow { columns, terrain, relief, pack, grids, state, .. } = self;
+        let fields = state.as_ref().expect("state fields");
+        let surface = |x: f64, y: f64| if relief.is_none() { terrain.height(x, y) } else { terrain.height(x, y) + relief.height(x, y) };
+        for g in std::iter::once(columns).chain(grids.iter_mut()) {
+            let h = g.last_step();
+            let cell = g.cell();
+            let side = cell * Columns::tile_columns() as f64;
+            // The laws of the tiles that hold pending patches, by exact
+            // state (one where the fields are flat).
+            let mut laws: Vec<(state::State, Snowpack)> = Vec::new();
+            let mut by_state: columns::FixedMap<[u64; 5], usize> = Default::default();
+            let mut tiles: columns::FixedMap<(i64, i64), usize> = Default::default();
+            for &t in g.pending_tiles() {
+                let st = fields.at((t.0 as f64 + 0.5) * side, (t.1 as f64 + 0.5) * side);
+                let k = *by_state.entry(st.bits()).or_insert_with(|| {
+                    let near = laws.last().map(|(s, p)| (s, p));
+                    let law = state::law(&st, pack, near);
+                    laws.push((st, law));
+                    laws.len() - 1
+                });
+                tiles.insert(t, k);
+            }
+            let evals: Vec<ColumnEval> = laws.iter().map(|(_, p)| p.column_eval_at(0.0, h)).collect();
+            let fallback = pack.column_eval_at(0.0, h);
+            g.finish(&|x: f64, y: f64, z: f64| {
+                let key = (((x / cell).floor() as i64).div_euclid(Columns::tile_columns()), ((y / cell).floor() as i64).div_euclid(Columns::tile_columns()));
+                tiles.get(&key).map_or(&fallback, |&k| &evals[k]).swept_memory(surface(x, y) - z)
+            });
         }
     }
 }
@@ -1324,6 +1451,32 @@ mod tests {
         // More stress, a thinner top: more of the base.
         let cm = top.at_depth(0.01);
         assert!(cm.base_weight(1e3) < cm.base_weight(1e4) && cm.base_weight(1e4) < cm.base_weight(1e6));
+    }
+
+    /// Continuous snow (0030): a grid per band at the world grid's cell times
+    /// 2 and 4 (to 2 mm), and each law in the band its plan cell reaches;
+    /// the closed-form cell is the bisection's.
+    #[test]
+    fn state_bands() {
+        let stuben = Snowpack::mossner("Stuben", 0.670e9);
+        let mut snow = Snow::new(Terrain::flat(0.0), stuben.clone());
+        snow.columns = Columns::new(stuben.plan_cell(0.0));
+        let s = |d: f64| state::State { hv: 0.670e9, depth: d, density: 100.0, mu_base: 0.04, mu_top: 0.06 };
+        snow.set_state(state::StateFields::uniform(s(0.0)), 0.0);
+        assert_eq!(snow.grids.iter().map(|g| g.cell()).collect::<Vec<_>>(), vec![1e-3, 2e-3]);
+        let band = |d: f64| snow.band_of(&state::law(&s(d), &stuben, None));
+        assert_eq!((band(0.0), band(0.01), band(0.03), band(0.10)), (0, 0, 1, 2));
+        for d in [0.0, 0.005, 0.02, 0.05, 0.10] {
+            let p = state::law(&s(d), &stuben, None);
+            assert!((p.column_cell_closed() - p.column_cell()).abs() < 1e-15, "the cell at D = {d}");
+        }
+        // The reload switch (0030): new_snow_on jumps tenfold where the base's
+        // slope passes 3·10⁸ Pa/m; a state's law takes the base's 10·H_V.
+        let lo = Snowpack::new_snow_on("x", 100.0, 0.1, 0.99 * NEW_SNOW_KE);
+        let hi = Snowpack::new_snow_on("x", 100.0, 0.1, 1.01 * NEW_SNOW_KE);
+        assert!(hi.ke / lo.ke > 9.0);
+        let k = |hv: f64| state::law(&state::State { hv, ..s(0.05) }, &stuben, None).ke;
+        assert!((k(1.01 * NEW_SNOW_KE) / k(0.99 * NEW_SNOW_KE) - 1.01 / 0.99).abs() < 1e-12);
     }
 
     /// Snow by location (0028): each palette snow gets a grid at the world

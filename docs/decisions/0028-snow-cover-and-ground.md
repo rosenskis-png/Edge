@@ -2,6 +2,8 @@
 
 **Status:** stages 1 (the ground under the snow) and 2 (snow by location) built and measured 2026-12-16; two layers (a top of varying depth over a base, with the friction going over to the base's) built and measured 2026-12-17; merged into `main` 2026-12-16 (the user: build the game integration on 0028). It departs from validated physics: the judgment calls stay marked. Off unless a world has a cover, a snow map or a snow with a top: with none of them, every result is bit-identical (golden unchanged, native/WASM identity 88c73c2d810970c2 unchanged). The judgment calls are marked as such.
 
+**Standing (2026-12-17, [0030](0030-continuous-snow.md) stage A, on `claude/continuous-snow`, not merged):** a world that sets snow state fields (`Snow::set_state`) uses them instead of stage 2's palette and the top depth. Each element takes a law from the state at its centre. The grids are by cell band (0.5, 1 and 2 mm) instead of by class, and an element that changes band carries its memory across. Every palette snow used for piste and new snow is a point of the state family, bit for bit. The palette and top depth stay for worlds that set no fields. A world sets one or the other (asserted).
+
 ## Context
 - **The user's question (2026-12-16),** after seeing the game's procedural prototype (a granite massif, 23 runs, cliffs, forest, ~1,100 m of vertical): what the snow, terrain and physics need before a game like it can be built on them. Three things were named:
   - the snow must work with a terrain mesh or grid;

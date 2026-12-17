@@ -303,6 +303,109 @@ impl Columns {
     pub fn cell(&self) -> f64 {
         self.cell
     }
+    /// This grid on `other`'s clock: its step stamp, commit times and moves
+    /// (in this grid's columns), so that stamps compare across the grids of
+    /// a world's cell bands (decision 0030).
+    pub fn clocked_like(mut self, other: &Columns) -> Self {
+        let r = (self.cell / other.cell).round() as i64;
+        assert!(r >= 1 && other.moved.0 % r == 0 && other.moved.1 % r == 0, "a band grid is the world grid's cell times a power of two, on whole tiles");
+        self.step = other.step;
+        self.times = other.times.clone();
+        self.moved = (other.moved.0 / r, other.moved.1 / r);
+        self
+    }
+    /// Tiles that may hold patches not yet written (a superset, with
+    /// repeats possible).
+    pub fn pending_tiles(&self) -> &[(i64, i64)] {
+        &self.pend
+    }
+    /// Carry the memory `src` (another band's grid on this grid's clock,
+    /// decision 0030) holds over the plan box `bx` = [x₀, x₁, y₀, y₁] into
+    /// this grid. Each column here takes it by a raise (δ_p only grows) and
+    /// the Kelvin strain by the newer stamp:
+    /// - from a finer grid, its columns in the cell: their mean, or with
+    ///   `max` the deepest's (judgment call, 0030). δ_p takes the newest
+    ///   stamp among them; the strain is each one's decayed to this step
+    ///   (time constant `tau`), stamped with it, and no less than this
+    ///   column's own, decayed;
+    /// - from a coarser grid, the column over it, copied (δ_p, its stamp,
+    ///   the strain and its stamp).
+    ///
+    /// `src` is read through its pending patches (`mem`). Returns the
+    /// columns written here.
+    pub fn carry(&mut self, src: &Columns, bx: [f64; 4], max: bool, tau: f64, mem: PatchMemory) -> usize {
+        assert!(src.step == self.step && src.times == self.times, "band grids share one clock (Columns::clocked_like)");
+        let ((i0, i1), (j0, j1)) = (self.range(bx[0], bx[1]), self.range(bx[2], bx[3]));
+        if i0 > i1 || j0 > j1 {
+            return 0;
+        }
+        for tj in split(j0).0..=split(j1).0 {
+            for ti in split(i0).0..=split(i1).0 {
+                self.tiles.entry((ti, tj)).or_default();
+            }
+        }
+        let (step, now) = (self.step, self.times[(self.step % STAMP_RING) as usize]);
+        // A strain stamped `ks`, decayed to this step: 0 where it was never
+        // written, or past 16 τ or the ring.
+        let decay = |ks: u32, x: f32| -> f64 {
+            let d = step.wrapping_sub(ks);
+            let age = now - self.times[(ks % STAMP_RING) as usize];
+            if x <= 0.0 || d >= STAMP_RING || !(0.0..=16.0 * tau).contains(&age) { 0.0 } else { x as f64 * crate::math::det::exp(-age / tau) }
+        };
+        let mut reader = src.reader_with(mem);
+        let fine = src.cell < self.cell;
+        let q = if fine { (self.cell / src.cell).round() as i64 } else { (src.cell / self.cell).round() as i64 };
+        let mut n = 0;
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let ((ti, ii), (tj, jj)) = (split(i), split(j));
+                let tile = &self.tiles[&(ti, tj)];
+                let k = jj * TILE as usize + ii;
+                if fine {
+                    let (mut sum, mut top, mut st, mut xs, mut xtop) = (0.0, 0.0, 0u32, 0.0, 0.0f64);
+                    for b in 0..q {
+                        for a in 0..q {
+                            let (v, vs, ks, x) = reader.get_kx(i * q + a, j * q + b);
+                            let xd = decay(ks, x);
+                            sum += v;
+                            xs += xd;
+                            if !max && v > 0.0 && step.wrapping_sub(vs) < step.wrapping_sub(st) {
+                                st = vs;
+                            }
+                            if v > top {
+                                top = v;
+                                if max {
+                                    st = vs;
+                                }
+                            }
+                            xtop = xtop.max(xd);
+                        }
+                    }
+                    let nq = (q * q) as f64;
+                    let (v, x) = if max { (top, xtop) } else { (sum / nq, xs / nq) };
+                    let (own_ks, own_x) = tile.at_kx(k);
+                    let x = x.max(decay(own_ks, own_x));
+                    if v > 0.0 || x > 0.0 {
+                        tile.raise_owned(k, v, st);
+                        if x > 0.0 {
+                            tile.write_x(k, x as f32, step);
+                        }
+                        n += 1;
+                    }
+                } else {
+                    let (v, vs, ks, x) = reader.get_kx(i.div_euclid(q), j.div_euclid(q));
+                    if v > 0.0 || x > 0.0 {
+                        tile.raise_owned(k, v, vs);
+                        if x > 0.0 {
+                            tile.write_x(k, x, ks);
+                        }
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
+    }
     /// Columns per tile side.
     pub fn tile_columns() -> i64 {
         TILE
@@ -1235,6 +1338,41 @@ mod tests {
         assert_eq!(hull(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5], [0.5, 0.0]]).len(), 4);
         let (a, b) = c.range(0.0, 2.0e-3);
         assert_eq!((a, b), (0, 1));
+    }
+
+    /// Carrying memory between bands (0030): fine to coarse takes the mean
+    /// (or the max) of the fine columns in a cell, coarse to fine copies;
+    /// a carry only raises, and the strain goes with its stamp.
+    #[test]
+    fn carry_between_bands() {
+        let mut fine = Columns::new(0.5e-3);
+        fine.set_time(0.001);
+        let mut coarse = Columns::new(2e-3).clocked_like(&fine);
+        // A 1 mm track (2 fine columns wide, 1 mm deep) along y at x 0–1 mm.
+        for j in 0..8 {
+            for i in 0..2 {
+                fine.raise(i, j, 1e-3);
+            }
+        }
+        let k = 3 * TILE as usize + 1;
+        fine.tiles[&(0, 0)].write_x(k, 2e-4, fine.step);
+        let mem = |_x: f64, _y: f64, _z: f64| 0.0;
+        let n = coarse.carry(&fine, [0.0, 3.9e-3, 0.0, 3.9e-3], false, 0.021, &mem);
+        assert_eq!(n, 2);
+        assert_eq!(coarse.get(0, 0), 0.5e-3, "half of the cell's fine columns at 1 mm");
+        assert_eq!(coarse.get(1, 0), 0.0);
+        assert_eq!(coarse.get_st(0, 0).1, fine.step);
+        let (ks, x) = coarse.tiles[&(0, 0)].at_kx(0);
+        assert_eq!((ks, x), (fine.step, 2e-4f32 / 16.0), "the strain's mean, at this step");
+        let mut cmax = Columns::new(2e-3).clocked_like(&fine);
+        cmax.carry(&fine, [0.0, 3.9e-3, 0.0, 3.9e-3], true, 0.021, &mem);
+        assert_eq!(cmax.get(0, 0), 1e-3, "the deepest fine column");
+        // Coarse to fine copies, and only raises.
+        let mut back = Columns::new(0.5e-3).clocked_like(&fine);
+        back.raise(3, 3, 0.7e-3);
+        back.carry(&coarse, [0.0, 3.9e-3, 0.0, 3.9e-3], false, 0.021, &mem);
+        assert_eq!((back.get(0, 0), back.get(3, 3), back.get(3, 2), back.get(4, 0)), (0.5e-3, 0.7e-3, 0.5e-3, 0.0));
+        assert_eq!(back.tiles[&(0, 0)].at_kx(2), (fine.step, 2e-4f32 / 16.0));
     }
 
     #[test]

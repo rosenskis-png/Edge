@@ -169,6 +169,23 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | A top's reload, bristle, crushing friction, Theile element (`Snowpack::with_top`) | the base's | judgment call | The law turns into the base's as the top's depth goes to 0 |
 | Top-depth field in the bench (perfsuite `TOP`) | 0.1 m apart | bench | Uniform, or a straight ramp |
 
+## Continuous snow (core/src/snow/state.rs; decision 0030 stage A, branch `claude/continuous-snow`)
+| Constant | Value | Status | Source / reasoning |
+|---|---|---|---|
+| Firmness slider: the base's H_V (`HV_MIN`, `HV_MAX`), on a log scale (field in log₁₀ N/mm³) | 0.04–90 N/mm³ | sourced range | Mössner et al. 2013, the range their instrument measured, fresh snow on pistes to the late-summer glacier. The log scale is a design choice for a slider over 3.4 decades. |
+| A state's base: reload k_e | 10·H_V (`KE_FACTOR`) | provisional, as every Mössner snow | Continuous in H_V. `new_snow_on`'s rule (k_e = 3·10⁸ below a base slope of 3·10⁸ Pa/m, 10× the slope above) jumps tenfold at 0.3 N/mm³, inside the slider's range, so a state's law does not use it (0030). |
+| New snow weight slider: the top's density ρ₀ (`state::density_max`) | above 0, below 317 kg/m³ | **limit of the law** (0030) | ρ_f(`NEW_SNOW_PRESSURE`) from Abele & Gow's envelope. Denser snow is not crushed by the skier's 3 kPa, so the front's ρ₁ would not exceed ρ₀; its momentum ρ* = ρ₀ρ₁/(ρ₁ − ρ₀) grows without bound toward 317 (1180 kg/m³ at 250, 5500 at 300, 13500 at 310). The user's slider reaches toward 500: open. |
+| New snow slider: the top's depth D | ≥ 0 | range | Shallow snow only (0021): about 10 cm and less. Not capped in code. |
+| Glide slider: each layer's μ_k | 0–1 (asserted); the defaults 0.04 (base, `MU_KINETIC`) and 0.06 (top, `NEW_SNOW_MU_KINETIC`) | as their constants | Wolfsperger et al. 2021's ranges (above). A state's μ_s is the world's (0.12), at least μ_k. |
+| What a state leaves to the world's own snowpack | μ_s, z_ref, μ_c, Theile's ratio and τ, the series element | design (0030) | Every state's law shares them, as a world's snows share `series` (0028). |
+| Depth a state's top is built at before scaling (`TOP_BUILT`) | 0.10 m | numerical | The scaled law is the law built at the scaled depth to round-off (0028, two layers); a state's law is a pure function of the state. |
+| Band cells (`Snow::set_state`) | the world grid's cell × 1, 2, 4 (0.5, 1, 2 mm on level snow), to 2 mm·cos α | numerical | 0010's cell bounds (0.5–2 mm) and `plan_cell`; powers of two keep the bands nested and a recentring whole tiles in each. |
+| Band rule (`Snow::band_of`) | the coarsest band at or below the law's plan cell, from the closed-form depth to 1 MPa (`Snowpack::depth_to`) | numerical | The same cell as `column_cell`'s bisection to 10⁻¹⁵ (unit test), 0.012 µs against 24 µs. On Stuben's base at 100 kg/m³ the bands change at a top of about 1.2–1.7 cm (0.5 → 1 mm) and 3.7–4.1 cm (1 → 2 mm). |
+| Fine-to-coarse carry (`state::Carry`) | the mean of the fine columns (default); the deepest (`Max`) | **judgment call**, measured (0030) | The mean keeps the compaction the fine columns did; the max keeps a track's floor and widens its walls. In the runs measured they cannot be told apart. |
+| A lazily written patch's law under state fields (`Snow::finish_step`) | the law at its column's tile centre (64 columns: 3.2–12.8 cm) | **judgment call**, numerical | The scale over which an element takes one law; a law per column would cost a build per column. |
+| Step under state fields (`StateFields::step_limit_near`) | the hardest state within reach (greatest H_V, least D, greatest ρ₀ among the control values there) | numerical | Each makes the contact narrower; the bench, with one step per run, takes the whole field. |
+| State fields in the bench (perfsuite `STATE`) | 0.5 m apart; "stuben" 0.67 N/mm³ bare, "new10" 10 cm at 100 kg/m³ over it (μ_k 0.04 / 0.06) | bench | Uniform, or a straight ramp (the B-spline rounds its ends over about 1 m) |
+
 ## Test rig (bench/src/rig.rs)
 Fixture properties of the testing machine, not of the ski or the snow. No source: chosen stiff enough not to dominate the ski's response.
 

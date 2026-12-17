@@ -11,7 +11,9 @@ The user is opening a new thread to give Claude access to the game codebase (the
   - The game's edge-sim crate is on `codex/world-sim`, reviewed through Brief 6c below.
   - Main has the core speed work: pieces gated to heavy elements, and `NewtonSettings::game()`.
   - **Next: Brief 6d (item 17), one body on two legs.** Today's two skis are two independent skiers.
-  - The user's goal for snow is sliders with smooth transitions, not presets, across the map and over time. Proposed in [0030](decisions/0030-continuous-snow.md), not built. The user chose its four sliders: firmness, new snow depth, new snow weight and glide.
+  - The user's goal for snow is sliders with smooth transitions, not presets, across the map and over time ([0030](decisions/0030-continuous-snow.md)). The user chose its four sliders: firmness, new snow depth, new snow weight and glide.
+    - **Stage A (state by place) is built and measured on `claude/continuous-snow`** (2026-12-17, not merged: merging is the user's call). It has state fields, a law per element, and grids by band with memory carried across. It is off without fields.
+    - Stages B (over time) and C (weather) are not built.
 - **The game code review is done** (2026-12-17, "The game: physics review" below, `codex/pc-launch` at 7071c29). Fourteen departures are recorded. The Cottonwood integration takes none of the game's snow, cell or collision choices. `descent/CORE-DELTA.md` (requested from the game agent) will list the game branch's own core edits for possible ports.
 - **What the game still needs from the physics,** ranked under "Open" below. The big ones:
   - balance and crashing (today a fall only ends a run);
@@ -20,6 +22,10 @@ The user is opening a new thread to give Claude access to the game codebase (the
   - The snow-cover model is the snow-by-location generator (0028, plan item 2). Its references are not checked yet.
 - **Open decisions for the user:**
   - move `main`'s one-friction new-snow presets from μ_k 0.04 to 0.06 (Wolfsperger et al. 2021, 0028)?
+  - 0030 stage A:
+    - merge `claude/continuous-snow`?
+    - the new-snow weight slider stops below 317 kg/m³ (the law's limit), not at 500: cap it, or give denser tops a law of their own?
+    - let a top's base yield below the top's onset? That removes a small jump where a top thins to nothing, and changes every result with a top.
 - **GitHub housekeeping.** The proxy refuses branch deletion, so the user deletes these on GitHub. Every one is preserved on `archive` (checked 2026-12-17, each tip an ancestor of `archive`):
   - `claude/archive-2026-12-09-before-cleanup`, `claude/bold-faraday-88cxv9`, `claude/confident-carson-fyu2wi`, `claude/flight-game`, `claude/functional-game`, `claude/funny-hawking-405hoz`, `claude/funny-planck-msb690`, `claude/stoic-allen-7311eq`, `claude/youthful-mayer-q9rsw9`, `codex/first-descent`, `codex/single-ski-lab`;
   - the session branch `claude/bold-babbage-kv457v`, equal to `main`.
@@ -152,6 +158,12 @@ docs/      this file, decisions, constants, provenance, references, validation;
   - **The origin bugs, fixed.** Two origin-invariance bugs in the blocks (the lattice and tie rounding) showed up when the blocks were turned on and the moved-origin test failed.
   - **Over the suite:** 53 of 84 lines read the same, and the rest move in the last digit or within their chaos. The summed step cost falls 397.8 → 345.0 ms.
   - **Open, now understood:** a moving flat ski still needs 3.6 Newton iterations against 2.2. The load jitters from step to step because blocks straddle the column law's contact corner: under a gliding tail the columns sit a fraction of a millimetre past onset, about the depth spread of a block. Resolving those blocks removes the jitter (1.96 iterations) but costs what the blocks save, and a smooth quadrature only halves it (0024, "The blocks' Newton penalty"). The blocks stay: the glide costs 16–17 ms a step with them, against 21.5–24 without.
+- **Continuous snow** ([0030](decisions/0030-continuous-snow.md) stage A, 2026-12-17, on `claude/continuous-snow`):
+  - A state's law costs 0.03 µs kept, 0.28 µs from a neighbour and 2.7 µs cold, so the laws are invisible in a step.
+  - A uniform state costs what its preset does.
+  - A gradient costs more than a palette edge because it runs through thin tops: on Stuben, a 1 cm top costs 31.6 ms/step (0028's own: 34.4), 3 cm 12.6, 10 cm 3.8. A 20 m ramp runs at 6.5 ms/step against the palette edge's 4.1.
+  - The extra is the nonlinear law's commit (creep).
+  - The band carries add 0.3–0.5 ms a step to the imprint, averaged over the run.
 - What a step costs and where it goes: 0010 (the cost entries) and `POOLSTAT=1`.
 
 ## Open, ranked by what the game needs
@@ -167,6 +179,9 @@ docs/      this file, decisions, constants, provenance, references, validation;
    - Soft snow needs a cell of at most about 0.7× its sinkage.
    - Not run: a dynamic edge change.
 3. **One snow per world.** `Snow` holds one `Snowpack` and one column grid with one cell size. Snow that varies over the terrain needs a spatial snow state (0006) and grids of different cells meeting. Structural, not tuning. **On `main` ([0028](decisions/0028-snow-cover-and-ground.md), judgment calls marked, merged 2026-12-16):** the snow's depth over the ground (stage 1) and snow by location (stage 2) are built. Stage 2 gives a class map over a palette of snowpacks and a column grid per snow at its own cell. Grids of different cells meeting are solved by each ski element taking one snow per step.
+   - **Continuous snow ([0030](decisions/0030-continuous-snow.md) stage A, on `claude/continuous-snow`, 2026-12-17):** the palette becomes state fields set by sliders (firmness, new snow depth and weight, glide). Each element takes a law from the state at its centre. The grids are by cell band, and memory is carried across bands.
+     - A 20 m piste-to-new-snow ramp reads at most 1.07 W, against the palette edge's 1.9 W.
+     - A track across band edges stays within 1.5 % of one fine grid, and within 0.0007 W in 50 ms means.
 4. **Columns on steep terrain: done for uniform slopes and curved terrain, with the fall-line cell.** [0024](decisions/0024-columns-on-steep-terrain.md) (the user, 2026-12-15: chutes of 40–60°, ideally any angle snow holds). **Stages 1–4 built 2026-12-16, on by default** (`ColumnSettings::slope_frame`, `Snowpack::plan_cell`).
    - **What it does.** The contact and the step sweep compute in the snow's frame: columns run along the normal, and faces and swept quads are rasterized through their anchors on the plan grid.
      - A uniform slope uses the slope's own frame.
@@ -293,12 +308,29 @@ Play (`NewtonSettings::game()`) is in. It saves 43% of wall time on Stuben at 8 
   - A blend is generally nonlinear, so fresh snow's cost is the norm, and the linear law's fast path is the exception.
   - Decision 0028's grid per class, each at its own cell, does not carry over to continuous snow. That needs one grid fine enough for the stiffest snow present, or a grid that varies, with parameters by place. A track pressed before the snow changes keeps its memory.
   - Across the map and over time (the user, asked: both). Proposed in [0030](decisions/0030-continuous-snow.md).
+  - **Stage A built on `claude/continuous-snow`** (2026-12-17). The game sets state fields (`Snow::set_state`) and calls `StateFields::step_limit_near` with its reach for the step. It never builds a law itself.
 
 ## Next
 **The snow cover (2026-12-16, [0028](decisions/0028-snow-cover-and-ground.md), on `main` since 2026-12-16).** It departs from validated physics with marked judgment calls; the user chose to build the game integration on it. - **Stage 1, the ground under the snow:** a depth field over an implied ground, which is rigid where the crush front meets it, with friction from rock to snow through the crushed layer. The hard piste never reaches the ground under 20 mm. 5 cm of new snow rides on the ground with snow friction. A bare rock band in powder hits at 2.7 kN.
 - **Stage 2, snow by location:** a class map over a palette of snowpacks; each ski element takes one snow per step, and each snow has its own column grid at its own cell (one grid at the piste's cell made new snow over 40× dearer). Piste into new snow jolts at 1.9 W and then runs at the new snow's speed. New snow onto piste throws the skis up the 5 cm step.
 - **Two layers (2026-12-17):** a top of new snow over a base (`Snowpack::with_top`, `new_snow_over`), its depth by location (`Snow::top_depth`), and friction that goes over to the base's where a column's compacted top thins to a film (judgment call). The top glides at μ_k 0.06, from Wolfsperger et al. 2021's groomed new snow. On ice, a dusting of 1–3 mm glides almost as ice does (μ 0.042–0.045 against 0.040), 1 cm is mixed (0.054), and 10 cm never reaches the ice (0.101, compaction included). A thin top (a few mm to 1 cm) on ice is dear: the base's fine grid and a stiffening law cost 2–4× bare ice in a glide and 17–19× in a carve or a stop.
 - **Next on the branch:** mechanics from state (a coupled crust, wet snow), then the snow-cover model. The model's references are still to be checked.
+
+**Continuous snow, stage A (2026-12-17, [0030](decisions/0030-continuous-snow.md), on `claude/continuous-snow`, not merged).**
+- **Built:** state fields by place for the four sliders, each a bicubic B-spline: the base's H_V on a log scale, the top's depth and density, and each layer's μ_k (`core/src/snow/state.rs`).
+  - Each element takes one law per step from the state at its centre, cached by exact state.
+  - Grids are by cell band (0.5, 1 and 2 mm) instead of by class. An element that changes band first carries its memory across: the mean of the fine columns, or a copy.
+  - The step comes from the hardest state within reach.
+  - The presets are points of the family, bit for bit (Stuben and 0028's `topstuben`).
+- **Measured with the skier on legs:**
+  - A 20 m piste-to-new-snow ramp reads at most 1.07 W, where the palette's edge jolts at 1.9 W. Its largest rise, 6 % at the ramp's end, is the sinking ski's vertical deceleration.
+  - A track across band edges stays within 1.5 % of one fine grid for a few steps, at a third of its cost. The mean and max carries cannot be told apart.
+  - In an edged carve the 2 mm band runs 2.7 % slower than one 0.5 mm grid: the band rule ignores the edge, as 0028's palette does.
+- **Found:**
+  - The new-snow weight stops below 317 kg/m³, where the skier no longer crushes the top.
+  - A top thinning to nothing jumps by 0.9·σ_b/H_V in sinkage, at most 52 µm: 0028's law puts the top's onset on the whole column. It is felt as a 2.3 % dip at 300 kg/m³.
+  - `new_snow_on`'s reload switch jumps tenfold at 0.3 N/mm³, so a state's law uses `with_top`.
+- **Bench:** `perfsuite` `STATE=a[;b;at;len]`, `STATE_CARRY=max`, `STATE_BANDS=0`, `STATETRACE=1`, `T_RUN`; `statelaw`.
 
 **Rails, boxes, a cornice, powder on ice (2026-12-16, [0029](decisions/0029-park-features-lips-layers.md)).**
 - **Rails:** a flat base slides a dry steel rail at μ ≈ 0.10–0.2. Any edge on it brings steel on steel (0.45), and the rail's friction, acting below the ski's axis, rolls the ski onto its leading edge: catching an edge, the rail's real failure. Holding a slide is the balance the skier lacks.
@@ -343,5 +375,6 @@ Open there: binding release, wet rock, base gouging and edge bite on sharp rock,
 | `snowlab` | ski-less indentation checks of column laws against published data |
 | `structure_convergence` | ski beam responses against the continuum reference |
 | `factorbench` | timing of the block-sparse LU |
+| `statelaw` | continuous snow (0030): the cost of a state's law (cold, from a neighbour, kept), the band rule, the D → 0 limit, the density limit and the reload switch |
 
 `bench/tools/desktop_rt.py` turns a `POOLSTAT=1` suite run into the desktop estimate; `bench/tools/station_sum.py` sums `STATIONLOG=1` output along the ski.

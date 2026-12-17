@@ -102,6 +102,22 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 | Friction under a top: per column, the base's share 2^(−t/2 mm), t = D·ρ₀/ρ_f(σ) the top left (σ the larger of the virgin stress now and at its memory); the element's μ = μ_top + (μ_base − μ_top)·b, b the load-weighted share from the last commit | judgment call (0028, two layers) | The ski reaches the base where the compacted top thins to a film. Right at both ends; the form, the 2 mm and the one-step lag are unmeasured. |
 | A top of new snow glides at μ_k 0.06 | judgment call (0028, two layers) from Wolfsperger et al. 2021 | Measured on groomed new snow. The other snows keep 0.04 (their winter band). |
 
+## Continuous snow (core/src/snow/state.rs; decision 0030 stage A, branch `claude/continuous-snow`)
+| Mechanism | Status | Basis / note |
+|---|---|---|
+| A snow state by place, set by sliders: the base's H_V, the top's depth D and density ρ₀, each layer's μ_k, each a bicubic B-spline field (`StateFields`) | design (0030, the user's four sliders) | Every piste and new-snow preset is a point of this family (0028, two layers). The firmness field holds log₁₀ H_V. A field reads exactly its control value where it is flat (`HeightField::height_flat`). Off unless a world sets fields (`Snow::set_state`). |
+| The law of a state: Mössner's linear base H_V with its μ_k; where D > 0, `with_top` over it at ρ₀ with the top's μ_k, built 10 cm deep and scaled to D; the rest from the world's snowpack (`state::law`) | design (0030) from 0028's two layers | Its reload is the base's 10·H_V, continuous in H_V (`new_snow_on`'s switch is not used). Tracks keep their compaction when the state changes under them: a column's memory is a depth, and the new law reads it (judgment call, 0030). |
+| Each ski element takes one law per step, from the state at its centre at the guess | numerical (0030, as 0028) | Elements are ≤ 9 cm. |
+| A law kept by exact state; a new one shares its top's inversion table where the density is the same (`ColumnLaw::with_layers`) | numerical (0030) | A law whose layers are all linear keeps only the envelope in its table, so existing laws are bit-identical. Built cold 2.7 µs, from a neighbour 0.28 µs, kept 0.03 µs. |
+| Grids by cell band, not by class: an element reads and writes its band's grid; its band for the next step is its law's this step, chosen at the commit | numerical (0030) | Chosen a step ahead so that the carry is made at the imprint, where the snow is writable; the grid lags the law by one step at a band edge. |
+| Where an element's band changes, its imprint first carries the memory it can reach next step (δ_p, the Kelvin strain, the stamps) from the old band's grid into the new: fine to coarse the mean of the fine columns, coarse to fine a copy (`Columns::carry`) | judgment call (0030), measured | The bands share one clock, so stamps carry across. A strain is carried decayed to the step. Against one fine grid: a 1.5 % load blip for 4 ms where the loaded elements under the boot switch band (0030). |
+| Under state fields a lazily written patch leaves the memory of the law at its tile's centre | judgment call, numerical (0030) | 3.2–12.8 cm, an element's scale. |
+| The step from the hardest state an element can reach within it (`StateFields::step_limit_near`) | numerical (0030) | The greatest H_V, least D and greatest ρ₀ among the control values that reach there bound every state's step limit. |
+| The ground under a cover takes the state's densities and friction (`state::ground`) | from 0028 | The top's ρ₀, ρ₁ and μ_k where D > 0, else the base's. |
+| Not modelled: a top denser than 317 kg/m³; snowfall over a track; deep snow; friction by temperature and wetness | open (0030) | 0030 "Stage A: what is left" |
+| A top's onset σ_b(ρ₀) holds the whole column elastic, the base included, so a vanishing top leaves the base offset by 0.9·σ_b/H_V, which goes at once at D = 0 | law form (0028, two layers), found in 0030 | Felt as a 2.3 % load dip for 0.1 s where a 300 kg/m³ top thins to nothing (1 % at 100). The fix, letting the base yield below the top's onset as layers in series would, changes every result with a top: open for the user. |
+| Bands from the law alone, not the edge | numerical (0030, as 0028's palette) | An edged carve in 10 cm of new snow on the 2 mm band runs 2.7 % slower than at 0.5 mm, with more chatter (0030, C5) |
+
 ## Skier (core/src/skier.rs, decision 0017)
 | Mechanism | Status | Basis / note |
 |---|---|---|

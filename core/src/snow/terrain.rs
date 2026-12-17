@@ -124,6 +124,26 @@ impl HeightField {
         }
         z
     }
+    /// [`Self::height`] as c₀ + Σ w·(c − c₀), c₀ the first of the 16
+    /// control values it weighs: the same B-spline (the weights sum to one),
+    /// and exactly c₀ where all 16 are equal, so that a state field reads
+    /// the same bits wherever it is flat (decision 0030: a law is kept by
+    /// exact state). f64 only.
+    pub fn height_flat(&self, x: f64, y: f64) -> f64 {
+        let inv = self.inv;
+        let (i, tx, _) = Self::cell(x * inv, self.nx);
+        let (j, ty, _) = Self::cell(y * inv, self.ny);
+        let (bx, by) = (basis(tx), basis(ty));
+        let c0 = self.z[(j - 1) * self.nx + i - 1];
+        let mut z = 0.0;
+        for (b, wy) in by.iter().enumerate() {
+            let row = (j - 1 + b) * self.nx + i - 1;
+            let p = &self.z[row..row + 4];
+            let r = bx[0] * (p[0] - c0) + bx[1] * (p[1] - c0) + bx[2] * (p[2] - c0) + bx[3] * (p[3] - c0);
+            z += r * *wy;
+        }
+        c0 + z
+    }
     /// Gradient (∂z/∂x, ∂z/∂y) at (x, y) in the field's own coordinates.
     pub fn gradient<T: Real>(&self, x: T, y: T) -> (T, T) {
         let inv = self.inv;

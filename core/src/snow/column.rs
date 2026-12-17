@@ -82,11 +82,17 @@ pub struct ColumnLaw {
     scale: f64,
     /// [`ColumnLaw::linear_hardness`], kept: the pressure asks it per call.
     linear: Option<f64>,
+    /// Every layer is linear (infinite capacity): the layers' sinkage is
+    /// Σ σ/Hᵢ, worked out at each lookup rather than kept in the table, so
+    /// that the table is the envelope's alone (decision 0030).
+    lin_layers: bool,
     /// A nonlinear law's layers' and (unscaled) envelope's sinkage and σ,
     /// (δ_l, δ_e, σ), at σ = 10^(k/16) Pa, 1 Pa to 1 GPa; δ(σ) = δ_l +
     /// scale·δ_e. Each inversion starts inside its bracket, so Newton takes
     /// a few steps where a cold start took tens (numerical only: the same
-    /// root). Shared by every scale of the law.
+    /// root). Shared by every scale of the law, and where its layers are
+    /// all linear (δ_l kept as 0) by every such set of layers
+    /// ([`Self::with_layers`]).
     table: Arc<[(f64, f64, f64)]>,
 }
 
@@ -108,15 +114,35 @@ impl ColumnLaw {
             let onset = e.onset();
             (e, onset, e.full(onset))
         });
-        let mut law = Self { layers: layers.into(), envelope, scale: 1.0, linear: None, table: Arc::new([]) };
-        law.linear = (law.envelope.is_none() && law.layers.iter().all(|l| l.capacity.is_infinite())).then(|| law.max_slope());
+        let lin_layers = layers.iter().all(|l| l.capacity.is_infinite());
+        let mut law = Self { layers: layers.into(), envelope, scale: 1.0, linear: None, lin_layers, table: Arc::new([]) };
+        law.linear = (law.envelope.is_none() && lin_layers).then(|| law.max_slope());
         if law.linear.is_none() {
             law.table = (0..=TABLE_DECADES * TABLE_PER_DECADE).map(|k| det::exp(k as f64 * (std::f64::consts::LN_10 / TABLE_PER_DECADE as f64))).map(|s| {
                 let (dl, de) = law.parts(s);
-                (dl, de, s)
+                (if lin_layers { 0.0 } else { dl }, de, s)
             }).collect();
         }
         law
+    }
+    /// The same envelope over other layers that never saturate (decision
+    /// 0030: a top over a base whose hardness changed). A law whose layers
+    /// are all linear keeps only the envelope in its table, so the table is
+    /// shared: the law is the one built over `layers`, bit for bit, without
+    /// its 145 exp and ln.
+    pub fn with_layers(&self, layers: Vec<Layer>) -> Self {
+        assert!(self.envelope.is_some() && self.lin_layers, "only an envelope over linear layers takes new layers");
+        assert!(!layers.is_empty() && layers.iter().all(|l| l.capacity.is_infinite() && l.hardness > 0.0), "linear layers only");
+        Self { layers: layers.into(), ..self.clone() }
+    }
+    /// The linear layers' sinkage at σ, Σ σ/Hᵢ in order (as [`Self::parts`]).
+    #[inline]
+    fn lin_sinkage(&self, sigma: f64) -> f64 {
+        let mut d = 0.0;
+        for l in self.layers.iter() {
+            d += sigma / l.hardness;
+        }
+        d
     }
     /// The same law with its envelope `scale` times as deep (decision
     /// 0028, two layers). Scale 1 is the law as built, bit for bit.
@@ -140,13 +166,14 @@ impl ColumnLaw {
     #[inline]
     fn td(&self, k: usize) -> (f64, f64) {
         let (dl, de, s) = self.table[k];
+        let dl = if self.lin_layers { self.lin_sinkage(s) } else { dl };
         (dl + self.scale * de, s)
     }
     /// The first table entry k at which `pred` (of δ and σ) fails, as
     /// `partition_point` (the predicate holds on a prefix).
     #[inline]
     fn tpart(&self, pred: impl Fn(f64, f64) -> bool) -> usize {
-        self.table.partition_point(|&(dl, de, s)| pred(dl + self.scale * de, s))
+        self.table.partition_point(|&(dl, de, s)| pred((if self.lin_layers { self.lin_sinkage(s) } else { dl }) + self.scale * de, s))
     }
     /// The layers' sinkage and the unscaled envelope's at virgin stress σ.
     fn parts(&self, sigma: f64) -> (f64, f64) {
@@ -522,5 +549,25 @@ mod tests {
         // Scale 0: the base alone.
         let z = built.scaled(0.0);
         assert!((z.pressure_f64(1e-6) - 90.0e9 * 1e-6).abs() < 1e-3);
+    }
+
+    /// An envelope over linear layers keeps only the envelope in its table
+    /// (0030): over other linear layers it is the law built over them, bit
+    /// for bit, its table shared.
+    #[test]
+    fn new_layers_share_the_envelope_table() {
+        let env = Envelope { depth: 0.10, density: 150.0, sigma_ref: 0.05e6, rate: 0.0154, rho_ref: 500.0 };
+        let a = ColumnLaw::with_envelope(vec![Layer { hardness: 0.67e9, capacity: f64::INFINITY }], env);
+        for h in [0.04e9, 2.0e9, 90.0e9] {
+            let lay = vec![Layer { hardness: h, capacity: f64::INFINITY }];
+            let own = ColumnLaw::with_envelope(lay.clone(), env);
+            let moved = a.with_layers(lay);
+            assert_eq!(moved, own);
+            assert!(Arc::ptr_eq(&moved.table, &a.table));
+            for &d in &[1e-6, 1e-4, 0.01, 0.05] {
+                assert_eq!(moved.scaled(0.3).pressure_f64(d).to_bits(), own.scaled(0.3).pressure_f64(d).to_bits());
+                assert_eq!(moved.crossing_state(10.0 * h, d).1.to_bits(), own.crossing_state(10.0 * h, d).1.to_bits());
+            }
+        }
     }
 }
