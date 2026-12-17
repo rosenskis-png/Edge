@@ -1,3 +1,4 @@
+// Handle registry from world ABI 15d993d. Shared read-only ownership for Brief 6 (cf01b4e).
 //! See world/include/edge_world.h for memory and concurrency requirements.
 use crate::*;
 use std::{
@@ -34,6 +35,11 @@ fn get(h: u64) -> Outcome<Arc<World>> {
         .get(&h)
         .cloned()
         .ok_or_else(|| (2, "stale world handle".into()))
+}
+/// Resolve a handle opened by this binary's edge_world_open. The caller
+/// owns one immutable lease even if the original handle is later closed.
+pub fn acquire(h: u64) -> Result<Arc<World>, String> {
+    get(h).map_err(|(_, e)| e)
 }
 fn check<T>(ptr: *const T, n: usize) -> Outcome<()> {
     if n > 0 && (ptr.is_null() || !ptr.is_aligned() || n > isize::MAX as usize / size_of::<T>()) {

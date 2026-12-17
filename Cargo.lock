@@ -70,6 +70,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-sim"
+version = "0.1.0"
+dependencies = [
+ "edge-core",
+ "edge-world",
+]
+
+[[package]]
 name = "edge-wasm"
 version = "0.1.0"
 dependencies = [
