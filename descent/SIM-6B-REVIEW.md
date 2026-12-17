@@ -104,6 +104,72 @@ These paired 4 s default-tolerance measurements use the same flat fixture at eac
 | Fresh glide | 9.507 | 20.876 | 119.5875% | 4.753 | 10.438 |
 | Fresh 35° | 10.513 | 19.400 | 84.5374% | 7.770 | 14.339 |
 
+## Cost on the development PC
+
+The 40 runs use the same flat two-ski fixture and control sequence as the earlier timing table, starting at 15 m/s with the core default tolerances, local flat plan cells and both skis solved. Fresh means `new_snow_10`. Trees means the streamed trunk corridor. Stop measures the first four seconds of the hockey-stop request. The stop distances and times above use a separate run to the speed threshold. The package-cell measurements above are separate too.
+
+Each entry gives **wall ms per committed whole step / wall seconds per simulated second**. Lower is faster. Timing excludes initial settlement. Bold indicates the fastest sample in that row. All 40 cases completed. The best RTF was 2.362×. Eight threads led on Stuben. Sixteen led on fresh snow except at 55°, where eight led. No case met real time.
+
+**Timing limitation.** The one-thread sweep overlapped separate validation jobs for most of its duration. Those entries overstate isolated cost and should not be used to infer scaling. The 4, 8 and 16 thread sweeps and both profiles ran after those jobs finished. The PC disconnected during an extra isolated one-thread sweep. One confirmed comparison was Stuben trees at 13.025 ms/step and 6.512× in isolation versus 23.424 ms/step and 11.712× in the first pass. The table preserves the complete first pass. Each entry is a single measurement.
+
+| Case | 1 thread | 4 threads | 8 threads | 16 threads | Trials / iteration |
+|---|---:|---:|---:|---:|---:|
+| Stuben Glide | 23.648 / 11.824× | 5.808 / 2.904× | **4.967 / 2.483×** | 5.624 / 2.812× | 2.579 |
+| Stuben 35° | 21.236 / 15.696× | 5.328 / 3.938× | **3.195 / 2.362×** | 3.480 / 2.572× | 1.994 |
+| Stuben 55° | 17.914 / 25.762× | 4.593 / 6.606× | **2.700 / 3.883×** | 2.896 / 4.164× | 1.763 |
+| Stuben Stop | 22.837 / 16.237× | 5.456 / 3.879× | **3.690 / 2.623×** | 4.045 / 2.876× | 1.884 |
+| Stuben Trees | 23.424 / 11.712× | 5.871 / 2.935× | **5.075 / 2.538×** | 5.728 / 2.864× | 2.579 |
+| Fresh Glide | 57.461 / 28.730× | 13.616 / 6.808× | 7.758 / 3.879× | **6.441 / 3.221×** | 1.503 |
+| Fresh 35° | 61.970 / 45.803× | 15.474 / 11.437× | 8.669 / 6.407× | **7.355 / 5.437×** | 1.433 |
+| Fresh 55° | 64.868 / 93.288× | 16.566 / 23.825× | **9.695 / 13.943×** | 11.281 / 16.224× | 1.492 |
+| Fresh Stop | 49.228 / 35.001× | 14.596 / 10.378× | 8.403 / 5.974× | **7.564 / 5.378×** | 1.408 |
+| Fresh Trees | 41.958 / 20.979× | 13.668 / 6.834× | 7.824 / 3.912× | **6.512 / 3.256×** | 1.503 |
+
+Iteration and line-trial counts include discarded attempts and accepted subdivisions. A benchmark-only observer counts calls on the first slider drag term in the full Newton path. One dual evaluation corresponds to a Jacobian iteration. One scalar evaluation corresponds to a line-search trial. Chord mode, Newton tracing and diagnostic probes are off. The denominator includes iterations exiting on the initial residual. The counts, simulated duration, step count and reported peak yaw agree for each case across all four worker counts. A small ms/step can still accompany a large wall/sim ratio when the edge requires many short steps.
+
+| Case | Sim s | Steps | Extra substeps | Iterations | Trials | Peak yaw ° |
+|---|---:|---:|---:|---:|---:|---:|
+| Stuben Glide | 4.000000 | 2000 | 259 | 15321 | 39516 | 0.0117 |
+| Stuben 35° | 4.000667 | 2957 | 509 | 28180 | 56180 | 50.2923 |
+| Stuben 55° | 4.000333 | 5753 | 650 | 46406 | 81815 | 92.5419 |
+| Stuben Stop | 4.000000 | 2844 | 270 | 21326 | 40177 | 44.2850 |
+| Stuben Trees | 4.000000 | 2000 | 259 | 15321 | 39516 | 0.0117 |
+| Fresh Glide | 4.000000 | 2000 | 94 | 11490 | 17264 | 2.1480 |
+| Fresh 35° | 4.000667 | 2957 | 180 | 19597 | 28079 | 49.7566 |
+| Fresh 55° | 4.000333 | 5753 | 500 | 40427 | 60301 | 93.3065 |
+| Fresh Stop | 4.000000 | 2844 | 66 | 16888 | 23771 | 50.6017 |
+| Fresh Trees | 4.000000 | 2000 | 94 | 11490 | 17264 | 2.1480 |
+
+### Fresh snow profiles
+
+Both profiles use `POOLSTAT=1`, one thread and the four-second window above. Stop took 127.850 s wall for 4.0000 s simulated, or 31.962×. The 35° carve took 140.066 s for 4.000667 s, or 35.011×. Pool and parallel task times were zero. Phase counters can nest. The residual and Jacobian, line search and commit dominate. Line search took 30.0% and 25.7% of wall time respectively. Commit took 32.6% and 35.4%. Reducing line-search trials alone cannot bring either case to real time.
+
+| ms/step | Fresh stop | Fresh 35° |
+|---|---:|---:|
+| Wall | 44.954199 | 47.367649 |
+| predict | 0.004788 | 0.005190 |
+| begin | 1.497687 | 1.098137 |
+| residual+jacobian | 14.479453 | 16.459860 |
+| factor | 0.081540 | 0.089079 |
+| line search | 13.465810 | 12.168429 |
+| commit | 14.663613 | 16.745596 |
+| imprint | 0.435844 | 0.473861 |
+| raise | 0.396380 | 0.441906 |
+| forget | 0.008367 | 0.006851 |
+| settle | 0.007079 | 0.000897 |
+
+| Events per whole step | Fresh stop | Fresh 35° |
+|---|---:|---:|
+| record passes | 33.5 | 34.6 |
+| frozen passes | 109.0 | 103.1 |
+| plain passes | 0.0 | 0.0 |
+| recorded columns | 50264.3 | 57245.3 |
+| frozen columns | 61424.9 | 57407.8 |
+| raster rows | 57209.8 | 57806.9 |
+| raster visits | 24277.6 | 26180.8 |
+| sweep visits | 3203.2 | 612.7 |
+| sweep candidates | 3082.1 | 559.5 |
+
 ## Newton traces
 
 At the two original failure points, compare the last ten rows appended to `World::newton_trace` as of the attempted whole step. Offset 0 is the last row. Rows include retries and may span subdivisions. The pre-change recording used bce9054 after the 75f08f5 merge with only the test instrumentation. The final recording includes the mount and retry changes. The before failures each exhausted 40 iterations on the last attempt. Smoothing and the follower got past those exact checkpoints even at the old depth, but then failed at 0.004 s on negative release and 0.044 s on positive settlement. At depth eight both finish. Probe columns are the core's normalized directional probes of squared residual at the indicated correction fractions. The probes are disabled during timing.
@@ -179,3 +245,21 @@ $env:EDGE_THREADS='8'
 ```
 
 The C test in `sim/tests/smoke.c` accepts the package path and optionally duration in seconds. Its default is 10 s. Compile as C17 against the release import library, with the sim DLL next to the executable. The [original setup](SIM-REVIEW.md) describes the load order.
+
+To reproduce the timing matrix and profiles from PowerShell, run the following after the release build above. Leave other CPU-intensive jobs idle.
+
+```powershell
+foreach ($threads in 1,4,8,16) {
+    $env:EDGE_THREADS = "$threads"
+    foreach ($pack in 'stuben','new_snow_10') {
+        foreach ($case in 'glide','carve35','carve55','stop','band') {
+            .\target\release\examples\cost.exe $pack $case 4
+        }
+    }
+}
+$env:EDGE_THREADS='1'
+$env:POOLSTAT='1'
+.\target\release\examples\cost.exe new_snow_10 stop 4
+.\target\release\examples\cost.exe new_snow_10 carve35 4
+Remove-Item Env:POOLSTAT
+```
