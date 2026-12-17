@@ -1,3 +1,4 @@
+// Brief 6c, physics draft 2026-12-17, from 98676e2 and HANDOFF 1866b57.
 // Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 //! Immutable resort package and read-only query ABI.
 pub mod abi;
@@ -62,7 +63,9 @@ impl World {
             let h = (g.ny - 1) as f64 * g.step;
             // This enclosing disk contains every authored patch. Only the
             // slope scan is global. It never materializes a global object list.
+            // interim, unsourced (physics, 2026-12-17)
             self.plan_slope([g.origin[0] + w * 0.5, g.origin[1] + h * 0.5], w + h)
+                .min(std::f64::consts::FRAC_PI_4)
         })
     }
     pub fn persistent_region(

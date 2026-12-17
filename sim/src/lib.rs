@@ -1,3 +1,4 @@
+// Brief 6c, physics draft 2026-12-17, from 98676e2 and HANDOFF 1866b57.
 // Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
@@ -33,12 +34,15 @@ pub struct Start {
 #[derive(Clone, Copy, Default)]
 pub struct Config {
     pub play: bool,
-    #[cfg(test)]
-    pub comparison: Option<f64>,
+    /// Brief 6c measurement only. Never selected by edge_sim_create.
+    #[doc(hidden)]
+    pub trial_1e6: bool,
+
     pub race: bool,
     pub delay: f64,
     pub pitch: f64,
 }
+const TRIAL: f64 = 1e-6; // interim, unsourced (physics, 2026-12-17)
 pub struct Runtime {
     scene: Option<stream::Scene>,
     track_ids: Vec<u32>,
@@ -54,6 +58,11 @@ pub struct Runtime {
     pub extra_trials: usize,
     pub fallen: bool,
     pub retries: usize,
+    pub deep_steps: usize,
+    pub max_depth: u32,
+    pub settle_deep: usize,
+    #[cfg(test)]
+    forced: Option<Vec<f64>>,
     pub ids: Vec<u64>,
 }
 impl Runtime {
@@ -102,14 +111,13 @@ impl Runtime {
         initial: f64,
     ) -> Result<Self, String> {
         let mut w = World::new(1. / 750.);
-        if config.play {
+        if config.trial_1e6 {
+            w.newton.tol_velocity = TRIAL;
+            w.newton.tol_residual = TRIAL;
+        } else if config.play {
+            // Retain the prior opt-in until the matched-step gate passes.
             w.newton.tol_velocity = 1e-3;
             w.newton.tol_residual = 1e-3;
-        }
-        #[cfg(test)]
-        if let Some(tol) = config.comparison {
-            w.newton.tol_velocity = tol;
-            w.newton.tol_residual = tol;
         }
         w.recentre = Some(256.);
         w.snow = snow;
@@ -136,6 +144,11 @@ impl Runtime {
             extra_trials: 0,
             fallen: false,
             retries: 0,
+            deep_steps: 0,
+            max_depth: 0,
+            settle_deep: 0,
+            #[cfg(test)]
+            forced: None,
             ids,
         };
         for _ in 0..300 {
@@ -163,12 +176,34 @@ impl Runtime {
             self.w
                 .system_mut::<ColumnContact>(u.contact)
                 .reset_history();
+            let a = self.w.system::<Mount>(u.mount).a;
+            let x = self.w.bodies[a].x;
+            let normal = self.w.snow.terrain.normal(x.x, x.y);
+            self.w.system_mut::<Mount>(u.mount).lean = normal;
             u.prime(v);
         }
         self.time = 0.;
         self.iterations = 0;
         self.extra_trials = 0;
         self.retries = 0;
+        self.settle_deep = self.deep_steps;
+        self.deep_steps = 0;
+        self.max_depth = 0;
+    }
+    fn leaves(&self) -> &[f64] {
+        &self
+            .w
+            .system::<mount::AirDrag>(self.units[0].drag)
+            .committed
+    }
+    fn solve(
+        &mut self,
+    ) -> Result<(edge_core::world::StepStats, usize), edge_core::world::SolveError> {
+        #[cfg(test)]
+        if let Some(hs) = self.forced.take() {
+            return tests::scheduled_step(&mut self.w, &hs);
+        }
+        self.w.step_retry(8)
     }
     pub fn position(&self) -> Vec3 {
         self.w.mass_centre() + self.w.origin
@@ -209,7 +244,13 @@ impl Runtime {
         // The core only subdivides failed solves. A deeper fallback leaves
         // all already-converging steps and both tolerances unchanged.
         let all = self.narrow_tracks();
-        let result = self.w.step_retry(8);
+        for u in &self.units {
+            self.w
+                .system_mut::<mount::AirDrag>(u.drag)
+                .committed
+                .clear();
+        }
+        let result = self.solve();
         self.restore_tracks(all);
         #[cfg(test)]
         if trace && result.is_err() {
@@ -237,6 +278,12 @@ impl Runtime {
             }
         }
         let (stats, count) = result.map_err(|e| format!("at {} ({settle}) {e:?}", self.time))?;
+        let leaves = self.leaves();
+        debug_assert_eq!(count, leaves.len());
+        let shortest = leaves.iter().copied().fold(h, f64::min);
+        let depth = (h / shortest) as u32;
+        self.max_depth = self.max_depth.max(depth.ilog2());
+        self.deep_steps += usize::from(depth > 32);
         self.time += h;
         self.iterations += stats.iterations;
         self.extra_trials += stats.line_evals;

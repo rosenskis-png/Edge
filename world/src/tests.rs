@@ -1,3 +1,4 @@
+// Brief 6c, physics draft 2026-12-17, from 98676e2 and HANDOFF 1866b57.
 use crate::{abi::*, *};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -500,7 +501,11 @@ fn covered_slope_is_local_and_capped() {
     f.put(D, &depth);
     f.save();
     let w = World::open(&f.dir).unwrap();
+    // The runtime shares a single 45 degree bound even over a bare start.
+    assert_eq!(w.package_slope(), std::f64::consts::FRAC_PI_4);
     for (x, r, deg) in [(74., 30., 30.), (204., 15., 60.), (48., 5., 0.)] {
+        let fixed = w.persistent_region([x, 32.], r, palette::stuben()).unwrap();
+        assert_eq!(fixed.plan_slope, w.package_slope());
         let q = w.try_region([x, 32.], r, palette::stuben()).unwrap();
         assert!(
             (q.plan_slope.to_degrees() - deg).abs() < 1e-7,

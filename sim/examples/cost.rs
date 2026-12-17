@@ -1,3 +1,4 @@
+// Brief 6c, physics draft 2026-12-17, from 98676e2 and HANDOFF 1866b57.
 // Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
@@ -47,9 +48,9 @@ fn run() -> Result<(), String> {
     measure(&args, None)
 }
 fn measure(args: &[String], cell: Option<f64>) -> Result<(), String> {
-    if args.len() != 3 {
+    if !(3..=4).contains(&args.len()) {
         return Err(
-            "usage: cost stuben|new_snow_10 glide|carve35|carve55|stop|mirror|across|band seconds"
+            "usage: cost stuben|new_snow_10 glide|carve35|carve55|stop|mirror|across|band seconds [default|1e-6]"
                 .into(),
         );
     }
@@ -62,7 +63,14 @@ fn measure(args: &[String], cell: Option<f64>) -> Result<(), String> {
     if !duration.is_finite() || duration <= 0. {
         return Err("expected a positive duration".into());
     }
-    let config = Config::default();
+    let tol = args.get(3).map(String::as_str).unwrap_or("default");
+    if !matches!(tol, "default" | "1e-6") {
+        return Err("use default or 1e-6".into());
+    }
+    let config = Config {
+        trial_1e6: tol == "1e-6",
+        ..Config::default()
+    };
     let mut r = if let Some(c) = cell {
         // Same flat fixture as the original 40 cases. Only substitute
         // the class's real, power-of-two aligned core grid resolution.
@@ -130,7 +138,7 @@ fn measure(args: &[String], cell: Option<f64>) -> Result<(), String> {
     let secs = now.elapsed().as_secs_f64();
     let (iterations, trials) = r.work().unwrap();
     println!(
-        "{},{},{},{:.6},{},{:.6},{:.6},{:.6},{},{},{:.4},{:.4},{},{:.4},{},{},{},{:.8}",
+        "{},{},{},{:.6},{},{:.6},{:.6},{:.6},{},{},{:.4},{:.4},{},{:.4},{},{},{},{:.8},{},{},{},{}",
         args[0],
         args[1],
         std::env::var("EDGE_THREADS").unwrap_or_else(|_| "auto".to_owned()),
@@ -152,7 +160,11 @@ fn measure(args: &[String], cell: Option<f64>) -> Result<(), String> {
         },
         iterations,
         trials,
-        trials as f64 / iterations as f64
+        trials as f64 / iterations as f64,
+        tol,
+        r.deep_steps,
+        r.max_depth,
+        r.settle_deep
     );
     if std::env::var_os("POOLSTAT").is_some() {
         let stats = edge_core::stats::snapshot().since(&start_stats);

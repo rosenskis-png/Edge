@@ -1,3 +1,4 @@
+// Brief 6c, physics draft 2026-12-17, from 98676e2 and HANDOFF 1866b57.
 // Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
@@ -33,6 +34,7 @@ pub(crate) struct Counts {
     pub trials: std::sync::atomic::AtomicU64,
 }
 pub struct AirDrag {
+    pub(crate) committed: Vec<f64>,
     pub(crate) counts: Option<Counts>,
     pub body: BodyId,
     /// ½ρC_dA (kg/m).
@@ -65,6 +67,9 @@ impl ForceSystem for AirDrag {
     }
     fn term_bodies(&self, _i: usize) -> TermBodies {
         TermBodies::one(self.body)
+    }
+    fn commit(&mut self, ctx: &EvalCtx, _: &[BodyState<f64>]) {
+        self.committed.push(ctx.h);
     }
     edge_core::forward_terms!();
 }
@@ -176,7 +181,11 @@ const MASS: f64 = 40.;
 const PLATE: f64 = 4.;
 
 // interim, unsourced (physics, 2026-12-17)
-const FOLLOW_K: f64 = 50.;
+const SWING_K: f64 = 4500.; // interim, unsourced (physics, 2026-12-17)
+const SWING_C: f64 = 120.; // interim, unsourced (physics, 2026-12-17)
+const LEAN_TIME: f64 = 0.05; // interim, unsourced (physics, 2026-12-17)
+const LEAN_LIMIT: f64 = 65_f64.to_radians(); // interim, unsourced (physics, 2026-12-17)
+const FOLLOW_K: f64 = 50.; // interim, unsourced (physics, 2026-12-17)
 const FOLLOW_C: f64 = 15.; // interim, unsourced (physics, 2026-12-17)
 const STOP_K: f64 = 5e4; // interim, unsourced (physics, 2026-12-17)
 const STOP_LAMBDA: f64 = 1.5; // interim, unsourced (physics, 2026-12-17)
@@ -229,6 +238,9 @@ pub(crate) struct Mount {
     pub(crate) a: BodyId,
     pub(crate) b: BodyId,
     pub(crate) n: Vec3,
+    // DEPARTURE (HANDOFF review item 16): lean axis, stand-in for balance (Open 2).
+    pub(crate) lean: Vec3,
+    slider_weight: f64,
     stance: f64,
     goal: f64,
     pub(crate) target: f64,
@@ -245,33 +257,29 @@ impl Mount {
         )
     }
     fn relative<T: Real>(&self, a: &BodyState<T>, b: &BodyState<T>) -> T {
-        let n = Vec3::cst(self.n);
+        let n = a.r.col(2);
         let x = a.r.col(0);
         let y = b.r.col(0);
         n.dot(x.cross(y)).atan2(x.dot(y) - x.dot(n) * y.dot(n))
     }
-    // d azimuth/dt of the projected forward axis. The normal is held
-    // fixed during this solve. Simply projecting omega onto n is only
-    // exact for an axis perpendicular to n.
-    fn heading_rate<T: Real>(&self, s: &BodyState<T>) -> T {
-        let n = Vec3::cst(self.n);
-        let x = s.r.col(0);
-        let y = n.cross(x);
-        y.dot(s.w.cross(x)) / y.dot(y)
-    }
-    fn rotary<T: Real>(&self, a: &BodyState<T>, b: &BodyState<T>) -> T {
-        // DEPARTURE (HANDOFF review item 3)
+    // Torque on the plate. The slider receives the negative.
+    fn rotary<T: Real>(&self, a: &BodyState<T>, b: &BodyState<T>) -> Vec3<T> {
+        let za = a.r.col(2);
+        let zb = b.r.col(2);
+        let dw = b.w - a.w;
+        let rate = dw.dot(za);
         let phi = self.relative(a, b);
-        let drive = clamp(T::cst(self.drive), 60.);
-        let rate = self.heading_rate(b) - self.heading_rate(a);
         // DEPARTURE (HANDOFF review item 15): body follows skis.
-        // Positive torque here is on the plate. The slider receives its opposite.
-        let follow = phi * FOLLOW_K + rate * FOLLOW_C;
-        drive + follow + stop_on_plate(phi, rate)
+        let twist = phi * FOLLOW_K + rate * FOLLOW_C + stop_on_plate(phi, rate);
+        // DEPARTURE (HANDOFF review item 15b): internal swing coupling.
+        let swing_slider = zb.cross(za).scale(SWING_K) - (dw - za * rate).scale(SWING_C);
+        // DEPARTURE (HANDOFF review item 3): Player stays about the surface normal.
+        let drive = Vec3::cst(self.n) * clamp(T::cst(self.drive), 60.);
+        drive + za * twist - swing_slider
     }
-    fn term<T: Real>(&self, _: usize, _: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
-        let (a, b) = (&s[0], &s[1]);
-        let n = Vec3::cst(self.n);
+    // Force on the plate. The guide axis remains fixed throughout Newton.
+    fn guide<T: Real>(&self, a: &BodyState<T>, b: &BodyState<T>) -> Vec3<T> {
+        let n = Vec3::cst(self.lean);
         let d = b.x - a.x;
         let v = b.v - a.v;
         let (z, u) = (d.dot(n), v.dot(n));
@@ -287,8 +295,40 @@ impl Mount {
             }
             f
         };
-        let force = tangential + n * axial;
-        let yaw = n * self.rotary(a, b);
+        tangential + n * axial
+    }
+    fn follow_force(&mut self, force: Vec3, n: Vec3, h: f64) {
+        let magnitude = force.norm();
+        let blend = if magnitude > 0. && self.slider_weight > 0. {
+            let w = (magnitude / self.slider_weight).clamp(0., 1.);
+            force * (w / magnitude) + n * (1. - w)
+        } else {
+            n
+        };
+        // Exactly opposite vectors can cancel at half weight.
+        let target = if blend.dot(blend) > 0. {
+            blend.normalized()
+        } else {
+            n
+        };
+        let axis = (self.lean + (target - self.lean) * (h / LEAN_TIME)).normalized();
+        let dot = axis.dot(n);
+        self.lean = if dot >= det::cos(LEAN_LIMIT) {
+            axis
+        } else {
+            let lateral = axis - n * dot;
+            if lateral.dot(lateral) > 0. {
+                n * det::cos(LEAN_LIMIT) + lateral.normalized() * det::sin(LEAN_LIMIT)
+            } else {
+                n
+            }
+        };
+    }
+    fn term<T: Real>(&self, _: usize, _: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
+        let (a, b) = (&s[0], &s[1]);
+        let d = b.x - a.x;
+        let force = self.guide(a, b);
+        let pair = self.rotary(a, b);
         let (raw, cap) = self.roll(a);
         // DEPARTURE (HANDOFF review item 1)
         let roll = a.r.col(0) * limited(raw, cap);
@@ -296,11 +336,11 @@ impl Mount {
         let external = roll + a.r.col(1).scale(self.pitch * self.contact);
         out[0] = Wrench {
             f: force,
-            t: external + yaw,
+            t: external + pair,
         };
         out[1] = Wrench {
             f: -force,
-            t: d.cross(force) - yaw,
+            t: d.cross(force) - pair,
         };
     }
 }
@@ -313,6 +353,14 @@ impl ForceSystem for Mount {
     }
     fn term_bodies(&self, _: usize) -> TermBodies {
         TermBodies::two(self.a, self.b)
+    }
+    fn commit(&mut self, ctx: &EvalCtx, states: &[BodyState<f64>]) {
+        // Only an accepted solve updates the axis, including each accepted
+        // retry half. Take exactly out[1].f before changing the guide.
+        let a = &states[self.a];
+        let force = -self.guide(a, &states[self.b]);
+        let n = ctx.snow.terrain.normal(a.x.x, a.x.y);
+        self.follow_force(force, n, ctx.h);
     }
     forward_terms!();
 }
@@ -394,6 +442,7 @@ pub(crate) fn build(
         body: b,
         k: 0.115,
         counts: None,
+        committed: Vec::new(),
     }));
     let joints = ends
         .iter()
@@ -425,6 +474,8 @@ pub(crate) fn build(
         a,
         b,
         n,
+        lean: n,
+        slider_weight: 0.,
         stance: 0.,
         goal: 0.,
         target: initial,
@@ -501,7 +552,9 @@ impl Unit {
             .sum();
         let g = -w.gravity.dot(n);
         let velocity_now = velocity(w, w.system::<Mount>(u.mount));
+        let weight = (MASS - PLATE) * w.gravity.norm();
         let m = w.system_mut::<Mount>(u.mount);
+        m.slider_weight = weight;
         m.contact = if load == 0. {
             0.
         } else {
@@ -549,6 +602,8 @@ mod tests {
             a: 0,
             b: 1,
             n: Vec3::Z,
+            lean: Vec3::Z,
+            slider_weight: 0.,
             stance: 0.,
             goal: 0.,
             target: 0.,
@@ -566,7 +621,7 @@ mod tests {
         }
     }
     #[test]
-    fn signed_stop_and_heading_rate() {
+    fn signed_stop_and_twist_rate() {
         let m = mount();
         let a = rest();
         let mut worst = f64::NEG_INFINITY;
@@ -588,7 +643,7 @@ mod tests {
             let mut b = rest();
             b.r = Mat3::exp_rot(Vec3::Z * (sign * 95_f64.to_radians()));
             b.w = Vec3::Z * (sign * 2.);
-            let got = m.rotary(&a, &b);
+            let got = m.rotary(&a, &b).z;
             let e = 5_f64.to_radians();
             let expected = sign
                 * (FOLLOW_K * 95_f64.to_radians()
@@ -609,19 +664,14 @@ mod tests {
             );
             assert_eq!(out[0].t.z, got);
             assert_eq!(out[1].t.z, -got);
-            b.w = Vec3::new(-0.6, 2., 0.9);
-            b.r = b.r.mul(&Mat3::exp_rot(Vec3::new(0., 0.3, 0.)));
-            let at = |h: f64| {
-                m.relative(
-                    &a,
-                    &BodyState {
-                        r: Mat3::exp_rot(b.w * h).mul(&b.r),
-                        ..b
-                    },
-                )
-            };
-            let numerical = (at(1e-6) - at(-1e-6)) / 2e-6;
-            assert!((numerical - m.heading_rate(&b)).abs() < 1e-8);
+            // A common tilt leaves the projected twist and relative spin invariant.
+            let q = Mat3::exp_rot(Vec3::X * 0.6);
+            let mut ta = rest();
+            ta.r = q;
+            b.r = q.mul(&b.r);
+            b.w = q.mul_vec(b.w);
+            let tilted = m.rotary(&ta, &b);
+            assert!((tilted - q.col(2) * got).norm() < 1e-8);
         }
         eprintln!(
             "stop dissipation n={count} max W {worst} at 95 outward 2 power {}",
@@ -693,50 +743,136 @@ mod tests {
         eprintln!("48 Jacobian comparisons, max scaled errors roll, axial, yaw, yaw rate {peak:?}");
     }
     #[test]
-    fn yaw_stop() {
-        // Isolate the two actual inertias, with no skis, drag, gravity
-        // or contacts. Inject saturated ±1 at the internal rotor because
-        // normal Player input is contact-gated to zero in the air.
-        for sign in [-1., 1.] {
-            let mut w = World::new(1. / 500.);
-            w.gravity = Vec3::ZERO;
+    fn tilted_joint_jacobian() {
+        // Perturb both orientations and spins on a bank, including
+        // the projection of the damper and the world-space drive.
+        fn torque<T: Real>(q: T) -> Vec3<T> {
             let mut m = mount();
-            let i = Vec3::new(0.12 * 0.12 + 0.04, 0.09 + 0.04, 0.09 + 0.12 * 0.12) * (MASS / 12.);
-            m.a = w.add_body(Body::new(
-                "plate",
-                PLATE,
-                Mat3::diag(i),
-                Vec3::ZERO,
-                Quat::IDENTITY,
-            ));
-            m.b = w.add_body(Body::new(
-                "slider",
-                MASS - PLATE,
-                Mat3::diag(Vec3::new(1.8, 1.8, 1.8)),
-                Vec3::ZERO,
-                Quat::IDENTITY,
-            ));
-            m.drive = sign * 40.;
-            let id = w.add_system(Box::new(m));
-            let mut peak = 0_f64;
-            let mut dl = 0_f64;
-            for _ in 0..1500 {
-                w.step_retry(5).unwrap();
-                let m = w.system::<Mount>(id);
-                let phi = m.relative(&w.bodies[m.a].state(), &w.bodies[m.b].state());
-                peak = peak.max(phi.abs().to_degrees());
-                let l: f64 = w
-                    .bodies
-                    .iter()
-                    .map(|b| {
-                        let (p, h) = b.momentum();
-                        (h + b.x.cross(p)).z
-                    })
-                    .sum();
-                dl = dl.max(l.abs());
-            }
-            eprintln!("air rotary {sign} peak {peak:.9} deg max delta L {dl:e}");
-            assert!(peak < 95. && dl < 1e-10);
+            m.drive = 26.;
+            let mut a = BodyState::cst(&rest());
+            let mut b = BodyState::cst(&rest());
+            a.r = exp_rot(Vec3::cst(Vec3::new(1., -0.2, 0.05)) * q);
+            b.r = exp_rot(Vec3::cst(Vec3::new(0.6, 0.12, -0.17)) * q);
+            a.w = Vec3::cst(Vec3::new(0.2, -0.8, 1.)) * q;
+            b.w = Vec3::cst(Vec3::new(-0.2, 0.7, -1.)) * q;
+            m.rotary(&a, &b)
         }
+        for x in [-0.65, 0.42, 0.95] {
+            let t = torque(Dual::<6>::var(x, 0));
+            let ad = Vec3::new(t.x.d[0], t.y.d[0], t.z.d[0]);
+            let fd = (torque(x + 1e-6) - torque(x - 1e-6)) * 0.5e6;
+            assert!((ad - fd).norm() < 1e-6);
+        }
+    }
+    fn airborne(bank: f64, twist: f64, drive: f64) -> (World, SystemId) {
+        let mut w = World::new(1. / 500.);
+        w.gravity = Vec3::ZERO;
+        let mut m = mount();
+        let i = Vec3::new(0.12 * 0.12 + 0.04, 0.09 + 0.04, 0.09 + 0.12 * 0.12) * (MASS / 12.);
+        let qa = Quat::exp(Vec3::X * bank);
+        m.a = w.add_body(Body::new("plate", PLATE, Mat3::diag(i), Vec3::ZERO, qa));
+        m.b = w.add_body(Body::new(
+            "slider",
+            MASS - PLATE,
+            Mat3::diag(Vec3::new(1.8, 1.8, 1.8)),
+            Vec3::ZERO,
+            qa * Quat::exp(Vec3::Z * twist),
+        ));
+        m.drive = drive;
+        let id = w.add_system(Box::new(m));
+        (w, id)
+    }
+    fn joint(w: &World, id: SystemId) -> (f64, f64) {
+        let m = w.system::<Mount>(id);
+        let a = w.bodies[m.a].state();
+        let b = w.bodies[m.b].state();
+        (
+            m.relative(&a, &b),
+            a.r.col(2).dot(b.r.col(2)).clamp(-1., 1.),
+        )
+    }
+    #[test]
+    fn yaw_stop() {
+        // The two isolated inertias, without drag, contacts or gravity.
+        // Player normally gates the rotor off in air. Inject full ±1
+        // directly at the rotor. A shared 30 degree bank excites swing
+        // without preloading the joint or changing the drive axis.
+        for bank in [0_f64, 30.] {
+            for sign in [-1., 1.] {
+                let (mut w, id) = airborne(bank.to_radians(), 0., sign * 40.);
+                let mut peak = 0f64;
+                let mut swing = 0f64;
+                let mut dl = 0f64;
+                let mut axes = [0f64; 3];
+                for _ in 0..1500 {
+                    w.step_retry(8).unwrap();
+                    let (phi, c) = joint(&w, id);
+                    peak = peak.max(phi.abs().to_degrees());
+                    swing = swing.max(det::acos(c).to_degrees());
+                    let mut l = Vec3::ZERO;
+                    for b in &w.bodies {
+                        let (p, h) = b.momentum();
+                        l += h + b.x.cross(p);
+                    }
+                    dl = dl.max(l.norm());
+                    for (axis, x) in axes.iter_mut().zip(l.to_array()) {
+                        *axis = axis.max(x.abs());
+                    }
+                }
+                eprintln!(
+                    "air bank {bank} rotary {sign} peak twist {peak:.9} swing {swing:.9} max delta L {dl:e} per-axis {axes:?}"
+                );
+                assert!(peak < 95. && dl < 1e-10);
+                if bank != 0. {
+                    assert!(swing > 0.);
+                }
+            }
+        }
+    }
+    #[test]
+    fn undriven_release() {
+        for sign in [-1., 1.] {
+            let (mut w, id) = airborne(0., sign * 30f64.to_radians(), 0.);
+            // Coincident centres, no translation, stops out of reach.
+            let energy = |w: &World| {
+                let (phi, c) = joint(w, id);
+                assert!(phi.abs() < STOP_ANGLE - STOP_W);
+                w.bodies.iter().map(Body::kinetic_energy).sum::<f64>()
+                    + 0.5 * FOLLOW_K * phi * phi
+                    + SWING_K * (1. - c)
+            };
+            let initial = energy(&w);
+            let mut last = initial;
+            let mut growth = 0f64;
+            for _ in 0..1500 {
+                w.step_retry(8).unwrap();
+                let e = energy(&w);
+                growth = growth.max(e - last);
+                last = e;
+            }
+            eprintln!(
+                "undriven {sign} start {initial:.13} end {last:e} delta {} largest increment {growth:e}",
+                last - initial
+            );
+            assert!(last < initial && growth < 1e-10);
+        }
+    }
+    #[test]
+    fn lean_filter() {
+        let mut m = mount();
+        m.slider_weight = 360.;
+        let step = 0.002;
+        m.follow_force(Vec3::ZERO, Vec3::Z, step);
+        assert_eq!(m.lean, Vec3::Z);
+        m.follow_force(Vec3::X * 180., Vec3::Z, step);
+        let expected = (Vec3::Z * 0.96 + (Vec3::X + Vec3::Z).normalized() * 0.04).normalized();
+        assert!((m.lean - expected).norm() < 1e-14);
+        for _ in 0..500 {
+            m.follow_force(Vec3::X * 700., Vec3::Z, step);
+            assert!(m.lean.z >= det::cos(LEAN_LIMIT) - 1e-14);
+        }
+        assert!((m.lean.z - det::cos(LEAN_LIMIT)).abs() < 1e-14);
+        m.follow_force(Vec3::ZERO, Vec3::Z, step);
+        assert!(m.lean.z > det::cos(LEAN_LIMIT));
     }
 }

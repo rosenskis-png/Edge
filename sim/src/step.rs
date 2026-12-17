@@ -1,3 +1,4 @@
+// Brief 6c, physics draft 2026-12-17, from 98676e2 and HANDOFF 1866b57.
 // Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
@@ -66,6 +67,24 @@ impl Runtime {
         }
         let h = selected
             .ok_or_else(|| format!("no legal step at t={} s (actual limit {actual}, edge deg [{:.5},{:.5}], slider yaw deg [{:.5},{:.5}])", self.time,self.edge(0).to_degrees(), self.edge(1).to_degrees(), self.yaw(0).to_degrees(), self.yaw(1).to_degrees()))?;
+        #[cfg(test)]
+        let h = if let Some(leaves) = &self.forced {
+            let total = leaves.iter().sum::<f64>();
+            let i = RATES
+                .iter()
+                .position(|f| (total - 1. / f).abs() < 1e-14)
+                .expect("invalid step schedule");
+            if !choices[i] {
+                return Err(format!(
+                    "recorded h={} illegal at t={}",
+                    1. / RATES[i],
+                    self.time
+                ));
+            }
+            1. / RATES[i]
+        } else {
+            h
+        };
         for (i, &ok) in choices.iter().enumerate() {
             if ok {
                 self.clock.legal[i] += h;

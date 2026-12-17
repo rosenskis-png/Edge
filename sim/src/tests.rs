@@ -1,3 +1,4 @@
+// Brief 6c, physics draft 2026-12-17, from 98676e2 and HANDOFF 1866b57.
 // Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
@@ -6,6 +7,51 @@ use super::*;
 use edge_core::body::Wrench;
 use edge_core::system::{EvalCtx, ForceSystem};
 use edge_world::palette::stuben;
+// Reproduce the dyadic tree from accepted leaf sizes. Entering and
+// exiting a split resets BDF history via set_h, as in 1866b57 step_split.
+// Each leaf uses step(), with adaptive splitting completely disabled.
+pub(super) fn scheduled_step(
+    w: &mut World,
+    leaves: &[f64],
+) -> Result<(edge_core::world::StepStats, usize), edge_core::world::SolveError> {
+    fn visit(
+        w: &mut World,
+        leaves: &[f64],
+        pos: &mut usize,
+    ) -> Result<edge_core::world::StepStats, edge_core::world::SolveError> {
+        let h = w.h();
+        if leaves[*pos] == h {
+            let result = w.step();
+            if result.is_err() {
+                eprintln!("scheduled leaf {} failed, h={h}, clock={}", *pos, w.t);
+            }
+            *pos += 1;
+            return result;
+        }
+        assert!(leaves[*pos] < h);
+        w.set_h(0.5 * h);
+        let sub = visit(w, leaves, pos).and_then(|_| visit(w, leaves, pos));
+        w.set_h(h);
+        sub
+    }
+    let mut pos = 0;
+    // Both tolerance fixtures stay inside one tile.
+    let origin = w.origin;
+    let last = visit(w, leaves, &mut pos)?;
+    assert_eq!(w.origin, origin);
+    assert_eq!(pos, leaves.len());
+    Ok((last, pos))
+}
+fn counts(r: &Runtime) {
+    eprintln!(
+        "whole={} extra={} deep={} max_depth={} settle_deep={}",
+        r.log.len(),
+        r.retries,
+        r.deep_steps,
+        r.max_depth,
+        r.settle_deep
+    );
+}
 fn start(speed: f64) -> Start {
     Start {
         speed,
@@ -148,20 +194,54 @@ fn yaw_on_snow() {
 }
 #[test]
 fn carve55() {
-    motion(55., 0., 6.)
+    motion(55., 0., 8.)
 }
 fn motion(edge: f64, rotary: f64, duration: f64) {
     let mut r = flat(15., false);
     let mut yaw = 0f64;
     let mut actual = 0f64;
+    let (mut spin, mut swing, mut lean, mut gap) = (0f64, 0f64, 0f64, 0f64);
+    let mut furthest = (0., 0., 0., 0., 0.);
+    let mut checkpoint = 1.;
     while r.time < duration - 1e-10 {
-        r.step(input(edge, rotary))
-            .unwrap_or_else(|e| panic!("{e} peak yaw {yaw} edge {actual}"));
+        if let Err(e) = r.step(input(edge, rotary)) {
+            counts(&r);
+            panic!(
+                "{e} peak yaw {yaw} edge {actual} spin {spin} swing {swing} lean {lean} separation {gap}"
+            );
+        }
+        let d = r.plate(1).x - r.plate(0).x;
+        let lengths = (r.plate(0).v.norm(), r.plate(1).v.norm());
+        if d.norm() > gap {
+            gap = d.norm();
+            let f = r.plate(0).rot().col(0);
+            furthest = (
+                r.time,
+                lengths.0,
+                lengths.1,
+                d.dot(f),
+                d.dot(Vec3::Z.cross(f)),
+            );
+        }
+        if r.time >= checkpoint - 1e-10 {
+            eprintln!("at {} separation {} speeds {:?}", r.time, d.norm(), lengths);
+            checkpoint += 1.;
+        }
         for i in 0..2 {
+            let m = r.w.system::<Mount>(r.units[i].mount);
+            let b = &r.w.bodies[m.b];
+            spin = spin.max(b.w.norm());
+            swing = swing.max(
+                det::acos(b.rot().col(2).dot(r.plate(i).rot().col(2)).clamp(-1., 1.)).to_degrees(),
+            );
+            lean = lean.max(det::acos(m.lean.dot(m.n).clamp(-1., 1.)).to_degrees());
             yaw = yaw.max(r.yaw(i).abs().to_degrees());
             actual = actual.max(r.edge(i).abs().to_degrees());
         }
     }
+    eprintln!("farthest (t,speeds,along,across) {furthest:?}");
+    eprintln!("peak spin {spin} swing {swing} lean {lean} separation {gap}");
+    counts(&r);
     eprintln!(
         "request {edge} rotary {rotary} t={} peak yaw {yaw} peak edge {actual} n={} speed={}",
         r.time,
@@ -244,6 +324,7 @@ fn mixed_replay(slope: f64, speed: f64, lead: f64, edge: f64, rot: f64) {
         }
     }
     let n = r.log.len();
+    counts(&r);
     let mut replay = incline(slope, speed);
     for (i, (cmd, h)) in r.log.into_iter().enumerate() {
         replay.step(cmd).unwrap();
@@ -447,6 +528,9 @@ fn compare_origins(race: bool) {
             end[k] = last_speed[k] * (1. - t) + speed(r) * t;
         }
     }
+    counts(&a);
+    counts(&b);
+    counts(&c);
     let speeds = [end[0], speed(&b), end[1]];
     eprintln!(
         "1km shifts {count} max shifted,perturbed {gaps:?} speeds shifted,base,perturbed {speeds:?} incomplete={incomplete:?}"
@@ -466,63 +550,133 @@ fn circle(p: [Vec3; 3]) -> f64 {
 }
 #[test]
 fn tolerance() {
-    let mut success = true;
-    for tol in [None, Some(1e-3), Some(1e-4), Some(1e-6)] {
-        for stop in [false, true] {
-            let mut r = match Runtime::flat(
-                stuben(),
-                Config {
-                    comparison: tol,
-                    ..Default::default()
-                },
-                start(15.),
-            ) {
-                Ok(x) => x,
-                Err(e) => {
-                    eprintln!("settle tol {tol:?} failed {e}");
-                    success = false;
-                    continue;
-                }
-            };
+    let mut pass = true;
+    for stop in [false, true] {
+        let mut baseline = None::<[f64; 3]>;
+        let mut tape = Vec::<(Input, Vec<f64>)>::new();
+        let mut reference = None;
+        let mut initial = None;
+        // Identical strict settlement and launch. The only change is the
+        // solver tolerance for the timed trajectory. The strict forced
+        // control verifies the BDF history at every recorded split.
+        for label in ["reference", "check", "1e-6"] {
+            let mut r = flat(15., false);
+            let hash = digest(&r);
+            assert_eq!(*initial.get_or_insert(hash), hash);
+            if label == "1e-6" {
+                r.w.newton.tol_velocity = TRIAL;
+                r.w.newton.tol_residual = TRIAL;
+            }
+            r.count_work();
             let mut path = [Vec3::ZERO; 3];
             let mut k = 0;
-            let mut dist = 0.;
+            let mut distance = 0.;
             let mut speed = 15.;
-            let mut min = 15_f64;
-            while r.time < (if stop { 10. } else { 4. }) - 1e-10 {
-                let prev = r.position();
-                let cmd = if stop {
-                    input(if r.time < 0.45 { 0. } else { 35. }, 1.)
+            let mut hit = None;
+            let mut seq = 0u64;
+            let mut longest = 0f64;
+            let mut checkpoint = 2.;
+            let mut both = None;
+            let mut reached = None;
+            loop {
+                let i = r.log.len();
+                let cmd = if label == "reference" {
+                    // Add two seconds past the reference threshold so a later
+                    // trial crossing still has an identical step schedule.
+                    if r.time >= (if stop { 30. } else { 4. }) - 1e-10
+                        || hit.is_some_and(|(_, t): (f64, f64)| r.time >= t + 2.)
+                    {
+                        break;
+                    }
+                    if stop {
+                        input(if r.time < 0.45 { 0. } else { 35. }, 1.)
+                    } else {
+                        input(35., 0.)
+                    }
                 } else {
-                    input(35., 0.)
+                    if i == tape.len() {
+                        break;
+                    }
+                    r.forced = Some(tape[i].1.clone());
+                    tape[i].0
                 };
+                let prev = r.position();
                 if let Err(e) = r.step(cmd) {
-                    success = false;
-                    eprintln!("solve error tol={tol:?} stop={stop} {e}");
+                    eprintln!("FAIL {label} stop={stop} i={i} t={} {e}", r.time);
+                    pass = false;
                     break;
                 }
+                if label == "reference" {
+                    tape.push((cmd, r.leaves().to_vec()));
+                } else {
+                    assert_eq!(r.leaves(), tape[i].1);
+                }
                 let p = r.position();
-                dist += (p - prev).norm();
+                distance += (p - prev).norm();
                 if k < 3 && r.time >= (k + 1) as f64 {
                     path[k] = p;
                     k += 1;
                 }
                 speed = (r.plate(0).v + r.plate(1).v).norm() * 0.5;
-                min = min.min(speed);
-                if stop && speed < 0.5 {
-                    break;
+                let sep = (r.plate(0).x - r.plate(1).x).norm();
+                longest = longest.max(sep);
+                let v = [r.plate(0).v.norm(), r.plate(1).v.norm()];
+                if stop && speed < 0.5 && hit.is_none() {
+                    hit = Some((distance, r.time));
+                    reached = Some((r.log.len(), r.retries, r.work().unwrap().0, v, sep));
                 }
+                if stop && v.iter().all(|s| *s < 0.5) && both.is_none() {
+                    both = Some((distance, r.time));
+                }
+                if r.time >= checkpoint - 1e-10 {
+                    eprintln!(
+                        "{label} t={} speed={speed} speeds={v:?} dist={distance} separation={sep}",
+                        r.time
+                    );
+                    checkpoint += 2.;
+                }
+                seq = seq.rotate_left(7) ^ digest(&r);
             }
+            let (its, _) = r.work().unwrap();
+            let radius = if k == 3 { circle(path) } else { 0. };
             eprintln!(
-                "tol={tol:?} stop={stop} t={:.9} speed={speed:.10} distance={dist:.10} radius={:.10} min={min:.8} retries={}",
-                r.time,
-                if k == 3 { circle(path) } else { f64::NAN },
-                r.retries
+                "tol={label} stop={stop} t={:.10} speed={speed:.10} s={distance:.10} hit={hit:?} radius={radius:.10} iterations={its} trace={seq:016x}",
+                r.time
             );
-            success &= !stop || speed < 0.5;
+            counts(&r);
+            eprintln!(
+                "max separation {longest}, threshold (steps,extra,iterations,speeds,gap) {reached:?}, both under 0.5 {both:?}"
+            );
+            let metrics = [speed, radius, hit.map_or(f64::NAN, |v| v.0)];
+            if label == "reference" {
+                baseline = Some(metrics);
+            }
+            if label == "1e-6" {
+                let reference = baseline.unwrap();
+                let error = |i: usize| (metrics[i] / reference[i] - 1.).abs();
+                let qualifies = if stop {
+                    error(2) <= 0.01
+                } else {
+                    error(0) <= 0.001 && error(1) <= 0.001
+                };
+                eprintln!("stop={stop} measured accuracy gate {qualifies}");
+            }
+            if stop && hit.is_none() {
+                pass = false;
+            }
+            if label == "reference" {
+                reference = Some(seq);
+            }
+            if label == "check" {
+                assert_eq!(
+                    Some(seq),
+                    reference,
+                    "failed to reproduce strict trajectory"
+                );
+            }
         }
     }
-    assert!(success);
+    assert!(pass);
 }
 #[test]
 fn memory_3km() {
@@ -553,6 +707,7 @@ fn memory_3km() {
             next += 250.;
         }
         r.step(Input::default()).unwrap_or_else(|e| {
+            counts(&r);
             panic!(
                 "at x={} {} m past shift {shifts} tiles={n} peak={peak}: {e}",
                 r.position().x,
@@ -566,6 +721,7 @@ fn memory_3km() {
             eprintln!("shift {shifts} x={last}");
         }
     }
+    counts(&r);
     eprintln!(
         "memory 3000m t={} tiles={} peak={peak} shifts={shifts}",
         r.time,

@@ -1,3 +1,4 @@
+// Brief 6c, physics draft 2026-12-17, from 98676e2 and HANDOFF 1866b57.
 // Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
@@ -295,8 +296,7 @@ pub unsafe extern "C" fn edge_sim_create(world: u64, cfg: *const CConfig, out: *
         package.package_slope();
         let config = Config {
             play: c.play != 0,
-            #[cfg(test)]
-            comparison: None,
+            trial_1e6: false,
             race: c.race != 0,
             delay: c.delay_s,
             pitch: c.pitch_nm,
