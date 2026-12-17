@@ -715,6 +715,32 @@ struct Pass {
     /// The last step's lists, cleared: their allocations, for the next
     /// recording.
     spare: Option<Frozen>,
+    /// Bumped whenever `frozen` or `strides` change, so that a [`Piece`]
+    /// computed from other lists is never merged.
+    generation: u64,
+}
+
+/// How many pieces an element's f64 pass runs in on the pool
+/// ([`Stage::Eval`]): a ski's busiest element (a long flat span under the
+/// boot) otherwise sets the time of every evaluation on any number of
+/// threads. A recording splits by strips, a frozen pass by its triangles.
+const PIECES: usize = 4;
+
+/// One piece of an element's f64 pass, computed by [`Stage::Eval`] ahead
+/// of the terms at the evaluation's pose (`key`), from the pass cache's
+/// lists of generation `generation`: a frozen pass over a run of the frozen
+/// triangles (`mode` 1), or a recording of a run of strips (`mode` 2),
+/// each with its own lists and indices from 0. The term merges the
+/// pieces, shifting their indices, into exactly the lists one pass over
+/// the whole element makes (every triangle's columns and sums are its
+/// own), or makes that pass itself where they do not match.
+#[derive(Default)]
+struct Piece {
+    key: [f64; 24],
+    generation: u64,
+    mode: u8,
+    pass: Pass,
+    rec: Frozen,
 }
 
 /// The columns one evaluation stands for: the k×k block of the grid from
@@ -863,6 +889,50 @@ struct FrozenTri {
     rel: (usize, usize),
 }
 
+/// Both nodes' positions and rotations: the pass cache's key.
+fn pose_key(av: &BodyState<f64>, bv: &BodyState<f64>) -> [f64; 24] {
+    let mut k = [0.0; 24];
+    for (s, o) in [(av, 0), (bv, 12)] {
+        k[o..o + 3].copy_from_slice(&[s.x.x, s.x.y, s.x.z]);
+        for i in 0..3 {
+            k[o + 3 + 3 * i..o + 6 + 3 * i].copy_from_slice(&s.r.m[i]);
+        }
+    }
+    k
+}
+
+/// The pass cache's pose test: the accepted state is rebuilt from a
+/// normalized quaternion, so the commit sees the last residual's pose to
+/// roundoff only.
+fn same_pose(k: &[f64; 24], key: &[f64; 24]) -> bool {
+    k.iter().zip(key).all(|(p, q)| (p - q).abs() <= 1e-12 * (1.0 + q.abs()))
+}
+
+/// The largest coordinate travel of any vertex from the frozen lists'
+/// recording pose.
+fn frozen_moved(f: &Frozen, vv: &[Vec3]) -> f64 {
+    f.vv.iter().zip(vv.iter()).fold(0.0f64, |m, (a, b)| m.max((a.x - b.x).abs()).max((a.y - b.y).abs()).max((a.z - b.z).abs()))
+}
+
+/// Piece `c` of `f`'s triangles ([`PIECES`] runs of about equal columns).
+fn frozen_piece(f: &Frozen, c: usize) -> std::ops::Range<usize> {
+    let w = |t: &FrozenTri| (t.cols.1 - t.cols.0) + (t.special.1 - t.special.0) + 1;
+    let total: usize = f.tris.iter().map(w).sum();
+    let (lo, hi) = (total * c / PIECES, total * (c + 1) / PIECES);
+    let (mut start, mut end, mut acc) = (f.tris.len(), f.tris.len(), 0usize);
+    for (i, t) in f.tris.iter().enumerate() {
+        if start == f.tris.len() && acc >= lo {
+            start = i;
+        }
+        if acc >= hi {
+            end = i;
+            break;
+        }
+        acc += w(t);
+    }
+    start.min(end)..end
+}
+
 /// Depth margin (m) of the frozen column lists: columns this far above
 /// contact at the recording pose are kept.
 const FREEZE_MARGIN: f64 = 40e-6;
@@ -937,7 +1007,10 @@ pub struct ColumnContact {
     staged: [AtomicBool; 2],
     /// Per element: its last f64 pass, reused by later evaluations at the
     /// same pose within the step (cleared in `begin_step`).
-    passes: Vec<Mutex<Pass>>,
+    passes: Vec<std::sync::RwLock<Pass>>,
+    /// Per element, [`PIECES`] pieces of its next f64 pass, computed ahead
+    /// of the terms by [`Stage::Eval`] (see [`Piece`]).
+    pieces: Vec<Vec<Mutex<Piece>>>,
     /// `begin_step` has run since the last commit: the commit evaluates on
     /// the sweeps and pass caches it sets up.
     begun: bool,
@@ -1113,7 +1186,8 @@ impl ColumnContact {
             sweep_buf: (0..ne).map(|_| Mutex::default()).collect(),
             commit_out: (0..ne).map(|_| Mutex::default()).collect(),
             staged: [AtomicBool::new(false), AtomicBool::new(false)],
-            passes: (0..ne).map(|_| Mutex::new(Pass::default())).collect(),
+            passes: (0..ne).map(|_| std::sync::RwLock::new(Pass::default())).collect(),
+            pieces: (0..ne).map(|_| (0..PIECES).map(|_| Mutex::new(Piece::default())).collect()).collect(),
             begun: false,
             t: 0.0,
             reload: vec![Default::default()],
@@ -1204,7 +1278,7 @@ impl ColumnContact {
         {
             let fr = self.sweeps[e].frame;
             let flat: Vec<Vec3> = verts.iter().flatten().map(|&q| fr.as_ref().map_or(q, |f| f.point(q))).collect();
-            let guard = self.passes[e].lock().expect("pass");
+            let guard = self.passes[e].read().expect("pass");
             if let Some(fr) = guard.frozen.as_ref() {
                 let law = elem_pack(ctx.snow, &self.sweeps[e]).column_eval_at(self.settings.round, self.step_h);
                 let mem = |x: f64, y: f64, z: f64| law.swept_memory(ctx.snow.surface(x, y) - z);
@@ -1825,7 +1899,7 @@ impl ColumnContact {
     /// to evaluate over T (swept, near a crease), and the plain columns'
     /// raises.
     #[allow(clippy::too_many_arguments)]
-    fn f64_pass(&self, e: usize, snow: &Snow, h: f64, sw: &Sweep, pv: &[Vec3], rvs: &[crate::math::Mat3], vv: &[Vec3], creases: &[Vec<(usize, [f64; 5])>], out: &mut Pass, mut rec: Option<&mut Frozen>) {
+    fn f64_pass(&self, e: usize, snow: &Snow, h: f64, sw: &Sweep, pv: &[Vec3], rvs: &[crate::math::Mat3], vv: &[Vec3], creases: &[Vec<(usize, [f64; 5])>], out: &mut Pass, mut rec: Option<&mut Frozen>, strips: std::ops::Range<usize>) {
         // Recording: reach FREEZE_MARGIN further into the air.
         let mg = if rec.is_some() { freeze_margin() } else { 0.0 };
         out.tris.clear();
@@ -1939,7 +2013,7 @@ impl ColumnContact {
         // whether it holds a column swept this step.
         let mut blocks: Vec<(i64, i64, i64, u64, bool)> = Vec::new();
         let mut strip_lower: Vec<(u32, [f64; 4])> = rec.as_deref_mut().map(|r| std::mem::take(&mut r.strip_lower)).unwrap_or_default();
-        for j in 0..nr - 1 {
+        for j in strips {
             let tr_v = match (travel(j), travel(j + 1)) {
                 (Some(x), Some(y)) => Some((x + y) * 0.5),
                 _ => None,
@@ -2554,7 +2628,7 @@ impl ColumnContact {
     #[allow(clippy::too_many_arguments)]
     fn check_frozen(&self, e: usize, snow: &Snow, h: f64, pv: &[Vec3], vv: &[Vec3], fr: &Frozen, full: &Pass, frame: Option<Frame>) {
         let mut tmp = Pass::default();
-        self.frozen_pass(e, snow, h, pv, vv, fr, &mut tmp, frame);
+        self.frozen_pass(e, snow, h, pv, vv, fr, &mut tmp, frame, 0..fr.tris.len());
         let key = |p: &Pass| p.tris.iter().map(|t| (t.j, t.k, t.t3, t.mo.s[0])).collect::<Vec<_>>();
         let (a, b) = (key(full), key(&tmp));
         let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * x.abs().max(1.0);
@@ -2574,7 +2648,7 @@ impl ColumnContact {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn frozen_pass(&self, e: usize, snow: &Snow, h: f64, pv: &[Vec3], vv: &[Vec3], fr: &Frozen, out: &mut Pass, frm: Option<Frame>) {
+    fn frozen_pass(&self, e: usize, snow: &Snow, h: f64, pv: &[Vec3], vv: &[Vec3], fr: &Frozen, out: &mut Pass, frm: Option<Frame>, tris: std::ops::Range<usize>) {
         out.tris.clear();
         out.swept.clear();
         out.rel.clear();
@@ -2598,7 +2672,7 @@ impl ColumnContact {
         // Planes z = a + b·x + c·y of the lower triangles, for the columns
         // near a crease (a face turned up bounds nothing: −∞).
         let planes: Vec<[f64; 3]> = fr.lower.iter().map(|&t3| lower_plane(vv, t3)).collect();
-        for ft in &fr.tris {
+        for ft in &fr.tris[tris] {
             let t3 = ft.t3;
             let q = [vv[t3[0]], vv[t3[1]], vv[t3[2]]];
             let nval = (q[1] - q[0]).cross(q[2] - q[0]);
@@ -2694,8 +2768,137 @@ impl ColumnContact {
         }
     }
 
+    /// Ring poses, rotations and section vertices of element `e` at node
+    /// poses `av`, `bv`, in the snow's frame where its sweep has one.
     #[allow(clippy::too_many_arguments)]
-    fn eval<T: Real>(&self, e: usize, snow: &Snow, a: &BodyState<T>, b: &BodyState<T>, h: f64, sw: &Sweep, cache: Option<&Mutex<Pass>>, mut collect: Option<&mut Collect>) -> ElemEval<T> {
+    fn pose_f64(&self, e: usize, sw: &Sweep, av: &BodyState<f64>, bv: &BodyState<f64>, pv: &mut Vec<Vec3>, rvs: &mut Vec<crate::math::Mat3>, vv: &mut Vec<Vec3>) {
+        let fr = sw.frame;
+        let rel = Station::rel_log(av, bv);
+        for ri in self.elems[e].rings.clone() {
+            let (p, r) = self.rings[ri].pose_rel(av, bv, rel);
+            let (p, r) = match &fr {
+                Some(f) => (f.point(p), f.rot(&r)),
+                None => (p, r),
+            };
+            for v in &self.sections[ri].verts {
+                vv.push(p + r.mul_vec(Vec3::new(0.0, v[0], v[1])));
+            }
+            pv.push(p);
+            rvs.push(r);
+        }
+    }
+
+    /// The lower creases of each strip of element `e` (both faces facing
+    /// down) under a crease filter of width `rho`.
+    fn creases_f64(&self, e: usize, rho: f64, rvs: &[crate::math::Mat3], vv: &[Vec3], out: &mut Vec<Vec<(usize, [f64; 5])>>) {
+        let first_ring = self.elems[e].rings.start;
+        let (nr, nv) = (self.elems[e].rings.len(), self.sections[first_ring].len());
+        let lowerf = |j: usize, k: usize| {
+            let n = self.sections[first_ring + j].normals[k];
+            rvs[j].m[2][1] * n[0] + rvs[j].m[2][2] * n[1] < 0.0
+        };
+        out.extend((0..nr - 1).map(|j| if rho > 0.0 { (0..nv).filter(|&k| lowerf(j, (k + nv - 1) % nv) && lowerf(j, k)).map(|k| (k, crease_geom(vv, nv, j, k))).collect() } else { Vec::new() }));
+    }
+
+    /// [`Stage::Eval`], piece `c` of element `e` at `states`: where the
+    /// element's terms will need a new f64 pass (the pass cache holds
+    /// another pose), a frozen pass over the piece's run of the frozen
+    /// triangles, or else a recording of its run of strips, into the
+    /// piece. Reads the pass cache only.
+    fn piece_task(&self, e: usize, c: usize, ctx: &EvalCtx, states: &[BodyState<f64>]) {
+        let (a, b) = self.elem_states(e, states);
+        let sw = &self.sweeps[e];
+        let key = pose_key(&a, &b);
+        let pass = self.passes[e].read().expect("pass cache");
+        if pass.key.is_some_and(|k| same_pose(&k, &key)) {
+            return;
+        }
+        let (mut pv, mut rvs, mut vv) = (Vec::new(), Vec::new(), Vec::new());
+        self.pose_f64(e, sw, &a, &b, &mut pv, &mut rvs, &mut vv);
+        let mut piece = self.pieces[e][c].lock().expect("piece");
+        let piece = &mut *piece;
+        piece.mode = 0;
+        match pass.frozen.as_ref() {
+            Some(fr) if frozen_moved(fr, &vv) <= freeze_move() => {
+                let tris = frozen_piece(fr, c);
+                self.frozen_pass(e, ctx.snow, ctx.h, &pv, &vv, fr, &mut piece.pass, sw.frame, tris);
+                piece.mode = 1;
+            }
+            _ => {
+                let nr = self.elems[e].rings.len();
+                let cell = ctx.snow.columns_of(sw.snow).cell();
+                let mut creases = Vec::new();
+                self.creases_f64(e, self.settings.crease_filter * cell, &rvs, &vv, &mut creases);
+                piece.pass.strides_set = pass.strides_set;
+                if pass.strides_set {
+                    piece.pass.strides.clone_from(&pass.strides);
+                }
+                piece.rec.clear();
+                let strips = (nr - 1) * c / PIECES..(nr - 1) * (c + 1) / PIECES;
+                self.f64_pass(e, ctx.snow, ctx.h, sw, &pv, &rvs, &vv, &creases, &mut piece.pass, Some(&mut piece.rec), strips);
+                piece.mode = 2;
+            }
+        }
+        (piece.key, piece.generation) = (key, pass.generation);
+    }
+
+    /// Where every piece of element `e` holds this pose's pass from the
+    /// cache's lists (a frozen pass, or with `rec` a recording into it),
+    /// the pieces merged into `pass` (and `rec`) in order, their indices
+    /// shifted: the lists one pass over the element makes. False, and
+    /// nothing changed, where any does not.
+    fn merge_pieces(&self, e: usize, key: &[f64; 24], pass: &mut Pass, mut rec: Option<&mut Frozen>, nr: usize, nv: usize) -> bool {
+        let mode = if rec.is_some() { 2 } else { 1 };
+        let pieces: Vec<_> = self.pieces[e].iter().map(|m| m.lock().expect("piece")).collect();
+        if !pieces.iter().all(|p| p.mode == mode && p.generation == pass.generation && p.key.iter().zip(key).all(|(a, b)| a.to_bits() == b.to_bits())) {
+            return false;
+        }
+        pass.tris.clear();
+        pass.swept.clear();
+        pass.rel.clear();
+        pass.raises.clear();
+        pass.kraises.clear();
+        pass.braises.clear();
+        pass.ncols = 0;
+        pass.max_sink = 0.0;
+        let decide = mode == 2 && !pass.strides_set;
+        if decide {
+            pass.strides.clear();
+            pass.strides.resize((nr - 1) * nv * 2, 1);
+            pass.strides_set = true;
+        }
+        for (c, piece) in pieces.iter().enumerate() {
+            let src = &piece.pass;
+            let (sb, rb) = (pass.swept.len(), pass.rel.len());
+            pass.tris.extend(src.tris.iter().map(|t| TriRec { swept: (t.swept.0 + sb, t.swept.1 + sb), rel: (t.rel.0 + rb, t.rel.1 + rb), ..*t }));
+            pass.swept.extend_from_slice(&src.swept);
+            pass.rel.extend_from_slice(&src.rel);
+            pass.raises.extend_from_slice(&src.raises);
+            pass.kraises.extend_from_slice(&src.kraises);
+            pass.braises.extend_from_slice(&src.braises);
+            pass.ncols += src.ncols;
+            pass.max_sink = pass.max_sink.max(src.max_sink);
+            if decide {
+                let slots = (nr - 1) * c / PIECES * nv * 2..(nr - 1) * (c + 1) / PIECES * nv * 2;
+                pass.strides[slots.clone()].copy_from_slice(&src.strides[slots]);
+            }
+            if let Some(r) = rec.as_deref_mut() {
+                let s = &piece.rec;
+                let (lb, nb, cb, spb, frb) = (r.lower.len() as u32, r.near_tris.len() as u32, r.cols.len(), r.special.len(), r.rel.len());
+                r.lower.extend_from_slice(&s.lower);
+                r.near_tris.extend(s.near_tris.iter().map(|&t| t + lb));
+                r.cols.extend(s.cols.iter().map(|w| FCol { near: (w.near.0 + nb, w.near.1 + nb), ..*w }));
+                r.cross.extend_from_slice(&s.cross);
+                r.special.extend_from_slice(&s.special);
+                r.rel.extend_from_slice(&s.rel);
+                r.tris.extend(s.tris.iter().map(|t| FrozenTri { cols: (t.cols.0 + cb, t.cols.1 + cb), special: (t.special.0 + spb, t.special.1 + spb), rel: (t.rel.0 + frb, t.rel.1 + frb), ..*t }));
+            }
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval<T: Real>(&self, e: usize, snow: &Snow, a: &BodyState<T>, b: &BodyState<T>, h: f64, sw: &Sweep, cache: Option<&std::sync::RwLock<Pass>>, mut collect: Option<&mut Collect>) -> ElemEval<T> {
         let el = &self.elems[e];
         let pack = elem_pack(snow, sw);
         let (reload, decay) = (&self.reload[sw.snow as usize], &self.decay[sw.snow as usize]);
@@ -2719,19 +2922,7 @@ impl ColumnContact {
         let mut pv = Buf::<Vec3>::take();
         let mut rvs = Buf::<crate::math::Mat3>::take();
         let mut vv = Buf::<Vec3>::take();
-        let rel = Station::rel_log(&av, &bv);
-        for ri in el.rings.clone() {
-            let (p, r) = self.rings[ri].pose_rel(&av, &bv, rel);
-            let (p, r) = match &fr {
-                Some(f) => (f.point(p), f.rot(&r)),
-                None => (p, r),
-            };
-            for v in &self.sections[ri].verts {
-                vv.push(p + r.mul_vec(Vec3::new(0.0, v[0], v[1])));
-            }
-            pv.push(p);
-            rvs.push(r);
-        }
+        self.pose_f64(e, sw, &av, &bv, &mut pv, &mut rvs, &mut vv);
         // Over T a vertex is lifted when first read (`vert!`): the contact
         // reads a few of a ring's vertices, and these buffers are left as
         // their last user left them (`Buf::take_len`) where not lifted. In
@@ -2756,12 +2947,8 @@ impl ColumnContact {
         let rho = self.settings.crease_filter * c;
         let half = 0.5 * rho;
         let fdepth = self.settings.filter_depth;
-        let lowerf = |j: usize, k: usize| {
-            let n = self.sections[first_ring + j].normals[k];
-            rvs[j].m[2][1] * n[0] + rvs[j].m[2][2] * n[1] < 0.0
-        };
         let mut creases = Buf::<Vec<(usize, [f64; 5])>>::take();
-        creases.extend((0..nr - 1).map(|j| if rho > 0.0 { (0..nv).filter(|&k| lowerf(j, (k + nv - 1) % nv) && lowerf(j, k)).map(|k| (k, crease_geom(&vv, nv, j, k))).collect() } else { Vec::new() }));
+        self.creases_f64(e, rho, &rvs, &vv, &mut creases);
         let mut creases_t = Buf::<Option<Vec<[T; 5]>>>::filled(nr - 1, None);
         // The filter's lift at crease k* of strip js, from the strip's
         // creases at their offsets from it (the swept depth is the crease's
@@ -2784,25 +2971,16 @@ impl ColumnContact {
         let patch = |verts: &[Vec3<T>], cd: &Cand, x: f64, y: f64, zg: f64| -> T { swept_depth(&self.start[first_ring..], nv, verts, cd, x, y, zg, fr.as_ref()) };
 
         // The f64 pass: shared by every evaluation at this pose.
-        let key = {
-            let mut k = [0.0; 24];
-            for (s, o) in [(&av, 0), (&bv, 12)] {
-                k[o..o + 3].copy_from_slice(&[s.x.x, s.x.y, s.x.z]);
-                for i in 0..3 {
-                    k[o + 3 + 3 * i..o + 6 + 3 * i].copy_from_slice(&s.r.m[i]);
-                }
-            }
-            k
-        };
+        let key = pose_key(&av, &bv);
         let mut local = Pass::default();
-        let mut guard = cache.map(|m| m.lock().expect("pass cache"));
+        let mut guard = cache.map(|m| m.write().expect("pass cache"));
         let pass: &mut Pass = match guard.as_deref_mut() {
             Some(p) => p,
             None => &mut local,
         };
         // The accepted state is rebuilt from a normalized quaternion, so
         // the commit sees the last residual's pose to roundoff only.
-        let same = pass.key.is_some_and(|k| k.iter().zip(&key).all(|(p, q)| (p - q).abs() <= 1e-12 * (1.0 + q.abs())));
+        let same = pass.key.is_some_and(|k| same_pose(&k, &key));
         // The frozen lists serve every evaluation within FREEZE_MOVE of
         // their recording pose; past it, any evaluation records anew. A
         // line-search trial that records hands its pass to the Jacobian at
@@ -2813,12 +2991,13 @@ impl ColumnContact {
         // iterates until the step was retried. Every pass is thus within
         // FREEZE_MOVE of its lists, and a chord iterate sees what a full
         // iteration would.
-        let moved = |f: &Frozen| f.vv.iter().zip(vv.iter()).fold(0.0f64, |m, (a, b)| m.max((a.x - b.x).abs()).max((a.y - b.y).abs()).max((a.z - b.z).abs()));
-        let stale = pass.frozen.as_ref().is_some_and(|f| moved(f) > freeze_move());
+        let stale = pass.frozen.as_ref().is_some_and(|f| frozen_moved(f, &vv) > freeze_move());
         if !same || stale {
             match pass.frozen.take() {
                 Some(fr) if !stale => {
-                    self.frozen_pass(e, snow, h, &pv, &vv, &fr, pass, sw.frame);
+                    if !self.merge_pieces(e, &key, pass, None, nr, nv) {
+                        self.frozen_pass(e, snow, h, &pv, &vv, &fr, pass, sw.frame, 0..fr.tris.len());
+                    }
                     crate::stats::count(crate::stats::N_FROZEN, 1);
                     crate::stats::count(crate::stats::N_FROZEN_COLS, (fr.cols.len() + fr.special.len()) as u64);
                     pass.frozen = Some(fr);
@@ -2827,7 +3006,10 @@ impl ColumnContact {
                     // Record anew, into the stale lists' allocations.
                     let mut fr = old.or_else(|| pass.spare.take()).unwrap_or_default();
                     fr.clear();
-                    self.f64_pass(e, snow, h, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr));
+                    if !self.merge_pieces(e, &key, pass, Some(&mut fr), nr, nv) {
+                        self.f64_pass(e, snow, h, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr), 0..nr - 1);
+                    }
+                    pass.generation += 1;
                     crate::stats::count(crate::stats::N_RECORD, 1);
                     crate::stats::count(crate::stats::N_RECORD_COLS, pass.ncols as u64);
                     fr.vv.clone_from(&vv);
@@ -2837,7 +3019,7 @@ impl ColumnContact {
                     pass.frozen = Some(fr);
                 }
                 _ => {
-                    self.f64_pass(e, snow, h, sw, &pv, &rvs, &vv, &creases, pass, None);
+                    self.f64_pass(e, snow, h, sw, &pv, &rvs, &vv, &creases, pass, None, 0..nr - 1);
                     crate::stats::count(crate::stats::N_PLAIN, 1);
                 }
             }
@@ -3446,11 +3628,15 @@ impl ForceSystem for ColumnContact {
         let n = self.elems[i].node;
         TermBodies::two(self.nodes[n], self.nodes[n + 1])
     }
-    fn stage_tasks(&self, _stage: Stage) -> usize {
-        self.elems.len()
+    fn stage_tasks(&self, stage: Stage) -> usize {
+        match stage {
+            Stage::Eval => self.elems.len() * PIECES,
+            _ => self.elems.len(),
+        }
     }
     fn stage_task(&self, stage: Stage, e: usize, ctx: &EvalCtx, states: &[BodyState<f64>]) {
         match stage {
+            Stage::Eval => return self.piece_task(e / PIECES, e % PIECES, ctx, states),
             Stage::Begin => self.begin_task(e, ctx, states),
             Stage::Commit => {
                 let out = self.commit_task(e, ctx, states);
@@ -3471,6 +3657,7 @@ impl ForceSystem for ColumnContact {
             let p = p.get_mut().expect("pass cache");
             p.key = None;
             p.strides_set = false;
+            p.generation += 1;
             if let Some(f) = p.frozen.take() {
                 p.spare = Some(f);
             }
