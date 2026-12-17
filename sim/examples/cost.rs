@@ -151,7 +151,7 @@ fn measure(args: &[String], cell: Option<f64>) -> Result<(), String> {
     let secs = now.elapsed().as_secs_f64();
     let (iterations, trials) = r.work().unwrap();
     println!(
-        "{},{},{},{:.6},{},{:.6},{:.6},{:.6},{},{},{:.4},{:.4},{},{:.4},{},{},{},{:.8},{},{},{},{},{:016x}",
+        "{},{},{},{:.6},{},{:.6},{:.6},{:.6},{},{},{:.4},{:.4},{},{:.4},{},{},{},{:.8},{},{},{},{},{:016x},{}",
         args[0],
         args[1],
         std::env::var("EDGE_THREADS").unwrap_or_else(|_| "auto".to_owned()),
@@ -178,7 +178,8 @@ fn measure(args: &[String], cell: Option<f64>) -> Result<(), String> {
         r.deep_steps,
         r.max_depth,
         r.settle_deep,
-        r.state_digest()
+        r.state_digest(),
+        r.max_spacing_error()
     );
     if std::env::var_os("POOLSTAT").is_some() {
         let stats = edge_core::stats::snapshot().since(&start_stats);

@@ -44,6 +44,7 @@ pub(super) fn scheduled_step(
     Ok((last, pos))
 }
 fn counts(r: &Runtime) {
+    eprintln!("spacing error {} m", r.max_spacing_error());
     eprintln!(
         "whole={} extra={} deep={} max_depth={} settle_deep={}",
         r.log.len(),
@@ -100,17 +101,34 @@ fn game_preset_only_changes_velocity_tolerance() {
     assert_eq!(game.w.newton, NewtonSettings::game());
 }
 #[test]
+fn paired_geometry_and_stop() {
+    let mut r = flat(0., false);
+    let [l, h] = r.units.each_ref().map(|u| u.leg(&r.w));
+    assert_eq!(l.b, h.b);
+    assert_ne!(l.a, h.a);
+    assert_eq!(l.lean, h.lean);
+    let (b, a, c) = (l.b, l.a, h.a);
+    assert_eq!([b, a, c].map(|i| r.w.bodies[i].mass), [72., 4., 4.]);
+    r.w.bodies[b].v = Vec3::X;
+    assert!(!r.paired_stop());
+    r.w.bodies[b].v = Vec3::ZERO;
+    r.w.bodies[a].v = Vec3::X * 10.;
+    assert!(!r.paired_stop());
+    r.w.bodies[c].v = -Vec3::X * 10.;
+    assert!(r.paired_stop());
+}
+#[test]
 fn air_and_momentum() {
     {
         let mut r = flat(8., false);
         let w = &mut r.w;
-        let k = r.units[0].mount;
-        let m = w.system_mut::<Mount>(k);
+
+        let m = r.units[0].leg_mut(w);
         m.target = 0.4;
         m.drive = 45.;
         m.pitch = 15.;
         m.contact = 0.;
-        let m = w.system::<Mount>(k);
+        let m = r.units[0].leg(w);
         let a = w.bodies[m.a].state();
         let mut b = w.bodies[m.b].state();
         // Isolate the rotor from the settling pose's residual follower torque.
@@ -170,6 +188,7 @@ fn ported_mount() {
             r.edge(0).to_degrees(),
             r.edge(1).to_degrees()
         );
+        counts(&r);
         ok &= (0..2).all(|k| r.edge(k).abs().to_degrees() < 1.);
     }
     assert!(ok);
@@ -191,6 +210,7 @@ fn motion(edge: f64, rotary: f64, duration: f64) {
     let (mut spin, mut swing, mut lean, mut gap) = (0f64, 0f64, 0f64, 0f64);
     let mut furthest = (0., 0., 0., 0., 0.);
     let mut checkpoint = 1.;
+    let mut worst = (0f64, 0., 0., 0., 0.);
     while r.time < duration - 1e-10 {
         if let Err(e) = r.step(input(edge, rotary)) {
             counts(&r);
@@ -199,6 +219,19 @@ fn motion(edge: f64, rotary: f64, duration: f64) {
             );
         }
         let d = r.plate(1).x - r.plate(0).x;
+        let m = r.units[0].leg(&r.w);
+        let err = (d.norm() - 0.22).abs();
+        if err > worst.0 {
+            let delta = d + r.w.bodies[m.b].rot().col(1) * 0.22;
+            let axial = delta.dot(m.lean);
+            worst = (
+                err,
+                r.time,
+                d.norm(),
+                axial,
+                (delta - m.lean * axial).norm(),
+            );
+        }
         let lengths = (r.plate(0).v.norm(), r.plate(1).v.norm());
         if d.norm() > gap {
             gap = d.norm();
@@ -216,7 +249,7 @@ fn motion(edge: f64, rotary: f64, duration: f64) {
             checkpoint += 1.;
         }
         for i in 0..2 {
-            let m = r.w.system::<Mount>(r.units[i].mount);
+            let m = r.units[i].leg(&r.w);
             let b = &r.w.bodies[m.b];
             spin = spin.max(b.w.norm());
             swing = swing.max(
@@ -227,6 +260,7 @@ fn motion(edge: f64, rotary: f64, duration: f64) {
             actual = actual.max(r.edge(i).abs().to_degrees());
         }
     }
+    eprintln!("worst err t distance axial transverse {worst:?}");
     eprintln!("farthest (t,speeds,along,across) {furthest:?}");
     eprintln!("peak spin {spin} swing {swing} lean {lean} separation {gap}");
     counts(&r);
@@ -242,7 +276,7 @@ fn fallen() {
     // Isolated pose fixture, no solve is permitted after either change.
     for (axis, angle) in [(Vec3::Y, 66_f64), (Vec3::X, 84.)] {
         let mut r = flat(15., false);
-        let a = r.w.system::<Mount>(r.units[0].mount).a;
+        let a = r.units[0].leg(&r.w).a;
         r.w.bodies[a].q = edge_core::math::Quat::from_mat(&edge_core::math::Mat3::exp_rot(
             axis * angle.to_radians(),
         ));
@@ -266,11 +300,19 @@ fn step_rule() {
         let mut ratio = 0_f64;
         while r.time < 2. - 1e-10 {
             let target = if linked && r.time >= 0.75 { -60. } else { 60. };
-            r.step(input(target, 0.)).unwrap();
+            if let Err(e) = r.step(input(target, 0.)) {
+                counts(&r);
+                panic!(
+                    "{e} at {} edges {:?} peak {peak}",
+                    r.time,
+                    [r.edge(0).to_degrees(), r.edge(1).to_degrees()]
+                )
+            }
             peak = peak.max(r.edge(0).abs().to_degrees());
             ratio = ratio.max(r.w.h() / r.actual_limit);
             assert!(r.w.h() <= r.actual_limit);
         }
+        counts(&r);
         eprintln!(
             "linked {linked} peak {peak:.4} deg max h/limit {ratio:.6} steps {}",
             r.log.len()
@@ -302,7 +344,11 @@ fn mixed_replay(slope: f64, speed: f64, lead: f64, edge: f64, rot: f64) {
             // Replay through the rejected command as well. A fall is a
             // terminal game event, never a committed step or a skipped solve.
             assert!(r.fallen, "{e}");
-            eprintln!("terminal {e}");
+            eprintln!(
+                "terminal {e} edges {:?} speeds {:?}",
+                [r.edge(0).to_degrees(), r.edge(1).to_degrees()],
+                [r.plate(0).v.norm(), r.plate(1).v.norm()]
+            );
             terminal = Some(cmd);
             break;
         }
@@ -422,6 +468,21 @@ fn compare_origins(race: bool) {
     let mut a = fixture();
     let mut b = fixture();
     let mut c = fixture();
+    // Keep the course entirely Stuben, with both other class grids present.
+    for r in [&mut a, &mut b, &mut c] {
+        use edge_core::snow::{Snowpack, cover::SnowMap};
+        r.w.snow.set_map(
+            SnowMap::new(
+                [0., 0.],
+                4.,
+                1,
+                1,
+                vec![0],
+                vec![Snowpack::new_snow_10(), Snowpack::hard_piste()],
+            ),
+            12f64.to_radians(),
+        );
+    }
     // Manually call the same core shift at its normal trigger to bracket
     // the coordinate change itself with exact pre- and post-shift checks.
     for r in [&mut a, &mut b, &mut c] {
@@ -477,6 +538,12 @@ fn compare_origins(race: bool) {
                 if k == 0 && p.x.abs().max(p.y.abs()).max(p.z.abs()) > 256. {
                     let before: Vec<_> = r.w.bodies.iter().map(|q| q.x).collect();
                     let d = r.w.shift_origin(p);
+                    for k in 0..r.w.snow.classes() {
+                        let cell = r.w.snow.columns_of(k as u8).cell();
+                        let cells = [d.x, d.y].map(|x| (x / cell).round());
+                        eprintln!("grid {k} cell {cell} shift {cells:?}");
+                        assert_eq!(cells.map(|v| v * cell), [d.x, d.y]);
+                    }
                     count += 1;
                     for (i, (body, old)) in r.w.bodies.iter().zip(before).enumerate() {
                         assert_eq!(
@@ -539,20 +606,31 @@ fn circle(p: [Vec3; 3]) -> f64 {
 #[test]
 fn tolerance() {
     let mut pass = true;
+    let skier_position = |r: &Runtime| {
+        let b = &r.w.bodies[r.units[0].leg(&r.w).b];
+        (b.x * b.mass + r.plate(0).x * r.plate(0).mass + r.plate(1).x * r.plate(1).mass)
+            * (1. / 80.)
+            + r.w.origin
+    };
     for stop in [false, true] {
         let mut baseline = None::<[f64; 3]>;
         let mut tape = Vec::<(Input, Vec<f64>)>::new();
         let mut reference = None;
         let mut initial = None;
-        // Identical strict settlement and launch. The only change is the
-        // solver tolerance for the timed trajectory. The strict forced
+        // Identical strict settlement. Vary tolerance or B.x alone at launch. The strict forced
         // control verifies the BDF history at every recorded split.
-        for label in ["reference", "check", "game"] {
+        for label in ["reference", "check", "game", "ulp"] {
             let mut r = flat(15., false);
             let hash = digest(&r);
             assert_eq!(*initial.get_or_insert(hash), hash);
             if label == "game" {
                 r.w.newton = NewtonSettings::game();
+            }
+            if label == "ulp" {
+                let id = r.units[0].leg(&r.w).b;
+                let x = &mut r.w.bodies[id].x.x;
+                eprintln!("B.x {} -> {}", *x, x.next_up());
+                *x = x.next_up();
             }
             r.count_work();
             let mut path = [Vec3::ZERO; 3];
@@ -587,7 +665,7 @@ fn tolerance() {
                     r.forced = Some(tape[i].1.clone());
                     tape[i].0
                 };
-                let prev = r.position();
+                let prev = skier_position(&r);
                 if let Err(e) = r.step(cmd) {
                     eprintln!("FAIL {label} stop={stop} i={i} t={} {e}", r.time);
                     pass = false;
@@ -598,17 +676,17 @@ fn tolerance() {
                 } else {
                     assert_eq!(r.leaves(), tape[i].1);
                 }
-                let p = r.position();
+                let p = skier_position(&r);
                 distance += (p - prev).norm();
                 if k < 3 && r.time >= (k + 1) as f64 {
                     path[k] = p;
                     k += 1;
                 }
-                speed = (r.plate(0).v + r.plate(1).v).norm() * 0.5;
+                speed = r.skier_speed();
                 let sep = (r.plate(0).x - r.plate(1).x).norm();
                 longest = longest.max(sep);
                 let v = [r.plate(0).v.norm(), r.plate(1).v.norm()];
-                if stop && speed < 0.5 && hit.is_none() {
+                if stop && r.paired_stop() && hit.is_none() {
                     hit = Some((distance, r.time));
                     reached = Some((r.log.len(), r.retries, r.work().unwrap().0, v, sep));
                 }
@@ -627,7 +705,7 @@ fn tolerance() {
             let (its, _) = r.work().unwrap();
             let radius = if k == 3 { circle(path) } else { 0. };
             eprintln!(
-                "tol={label} stop={stop} t={:.10} speed={speed:.10} s={distance:.10} hit={hit:?} radius={radius:.10} iterations={its} trace={seq:016x}",
+                "tol={label} stop={stop} t={:.10} speed={speed:.17} s={distance:.17} hit={hit:?} radius={radius:.17} iterations={its} trace={seq:016x}",
                 r.time
             );
             counts(&r);
@@ -638,7 +716,7 @@ fn tolerance() {
             if label == "reference" {
                 baseline = Some(metrics);
             }
-            if label == "game" {
+            if label == "game" || label == "ulp" {
                 let reference = baseline.unwrap();
                 let error = |i: usize| (metrics[i] / reference[i] - 1.).abs();
                 let qualifies = if stop {

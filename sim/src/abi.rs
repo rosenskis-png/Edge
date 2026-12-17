@@ -103,7 +103,7 @@ impl Runtime {
         };
         let skis = std::array::from_fn(|i| {
             let u = &self.units[i];
-            let m = self.w.system::<Mount>(u.mount);
+            let m = u.leg(&self.w);
             let mut nodes = [Pose::default(); NODES];
             for (&id, p) in u.ski.bodies.iter().zip(&mut nodes) {
                 *p = self.pose(id);

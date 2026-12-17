@@ -177,7 +177,21 @@ fn mossner_ski(which: &str) -> SkiDesign {
 type Measured = std::sync::OnceLock<&'static [(f64, f64, f64)]>;
 static CA: Measured = Measured::new();
 static GS: Measured = Measured::new();
+// Half the skier (one plate plus half of B), also the existing plate inertia scale.
 const MASS: f64 = 40.;
+const BODY_MASS: f64 = 2. * (MASS - PLATE);
+fn body(x: Vec3, q: Quat) -> Body {
+    Body::new(
+        "body",
+        BODY_MASS,
+        Mat3::diag(Vec3::new(4.47, 3.60, 4.47)),
+        x,
+        q,
+    )
+}
+fn plate_inertia() -> Mat3 {
+    Mat3::diag(Vec3::new(0.12 * 0.12 + 0.04, 0.09 + 0.04, 0.09 + 0.12 * 0.12) * (MASS / 12.))
+}
 const PLATE: f64 = 4.;
 
 // interim, unsourced (physics, 2026-12-17)
@@ -232,15 +246,16 @@ pub(crate) fn edge<T: Real>(s: &BodyState<T>, n: Vec3<T>) -> T {
     (-s.r.col(1).dot(n)).atan2(s.r.col(2).dot(n))
 }
 
-// The sprung mass doubles as a spherical reaction inertia. The tangential
-// guide acts through the plate centre, including its moment on the slider.
+// One leg. The guide measures the moving hip, but applies both
+// forces at the plate centre. Pair owns the two terms sharing B.
 pub(crate) struct Mount {
+    side: f64,
     pub(crate) a: BodyId,
     pub(crate) b: BodyId,
     pub(crate) n: Vec3,
     // DEPARTURE (HANDOFF review item 16): lean axis, stand-in for balance (Open 2).
     pub(crate) lean: Vec3,
-    slider_weight: f64,
+    body_weight: f64,
     stance: f64,
     goal: f64,
     pub(crate) target: f64,
@@ -262,7 +277,7 @@ impl Mount {
         let y = b.r.col(0);
         n.dot(x.cross(y)).atan2(x.dot(y) - x.dot(n) * y.dot(n))
     }
-    // Torque on the plate. The slider receives the negative.
+    // Torque on the plate. The body receives the negative.
     fn rotary<T: Real>(&self, a: &BodyState<T>, b: &BodyState<T>) -> Vec3<T> {
         let za = a.r.col(2);
         let zb = b.r.col(2);
@@ -280,8 +295,9 @@ impl Mount {
     // Force on the plate. The guide axis remains fixed throughout Newton.
     fn guide<T: Real>(&self, a: &BodyState<T>, b: &BodyState<T>) -> Vec3<T> {
         let n = Vec3::cst(self.lean);
-        let d = b.x - a.x;
-        let v = b.v - a.v;
+        let hip = b.r.col(1).scale(self.side);
+        let d = b.x + hip - a.x;
+        let v = b.v + b.w.cross(hip) - a.v;
         let (z, u) = (d.dot(n), v.dot(n));
         let tangential = (d - n * z).scale(2e5) + (v - n * u).scale(1400.);
         // DEPARTURE (HANDOFF review item 4)
@@ -299,8 +315,8 @@ impl Mount {
     }
     fn follow_force(&mut self, force: Vec3, n: Vec3, h: f64) {
         let magnitude = force.norm();
-        let blend = if magnitude > 0. && self.slider_weight > 0. {
-            let w = (magnitude / self.slider_weight).clamp(0., 1.);
+        let blend = if magnitude > 0. && self.body_weight > 0. {
+            let w = (magnitude / self.body_weight).clamp(0., 1.);
             force * (w / magnitude) + n * (1. - w)
         } else {
             n
@@ -326,6 +342,7 @@ impl Mount {
     }
     fn term<T: Real>(&self, _: usize, _: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
         let (a, b) = (&s[0], &s[1]);
+        // The line of action passes through the plate, not the hip.
         let d = b.x - a.x;
         let force = self.guide(a, b);
         let pair = self.rotary(a, b);
@@ -344,6 +361,39 @@ impl Mount {
         };
     }
 }
+struct Pair {
+    legs: [Mount; 2],
+    max_error: f64,
+}
+impl Pair {
+    fn term<T: Real>(&self, i: usize, c: &EvalCtx, s: &[BodyState<T>], out: &mut [Wrench<T>]) {
+        self.legs[i].term(i, c, s, out)
+    }
+}
+impl ForceSystem for Pair {
+    fn name(&self) -> &str {
+        "two legs"
+    }
+    fn term_count(&self) -> usize {
+        2
+    }
+    fn term_bodies(&self, i: usize) -> TermBodies {
+        TermBodies::two(self.legs[i].a, self.legs[i].b)
+    }
+    fn commit(&mut self, c: &EvalCtx, s: &[BodyState<f64>]) {
+        let [l, r] = &mut self.legs;
+        let b = &s[l.b];
+        let a = &s[l.a];
+        let d = &s[r.a];
+        self.max_error = self.max_error.max(((a.x - d.x).norm() - 0.22).abs());
+        // Advance once per accepted leaf and broadcast to both terms.
+        let f = -l.guide(a, b) - r.guide(d, b);
+        l.follow_force(f, c.snow.terrain.normal(b.x.x, b.x.y), c.h);
+        r.lean = l.lean;
+    }
+    forward_terms!();
+}
+#[cfg(test)]
 impl ForceSystem for Mount {
     fn name(&self) -> &str {
         "suspended mount"
@@ -369,6 +419,7 @@ pub(crate) struct Unit {
     pub drag: SystemId,
     pub ski: SkiModel,
     pub mount: SystemId,
+    index: usize,
     pub contact: SystemId,
     pub target: f64,
     pub radius: f64,
@@ -381,122 +432,132 @@ pub(crate) fn build(
     w: &mut World,
     c: Start,
     p: Vec3,
-    side: f64,
     initial: f64,
     race: bool,
     obs: &mut ObstacleContact,
-) -> Unit {
+) -> [Unit; 2] {
     let n = w.snow.terrain.normal(p.x, p.y);
     let f = Vec3::new(det::cos(c.heading), det::sin(c.heading), 0.);
     let x = (f - n * f.dot(n)).normalized();
     let y = n.cross(x);
     let r = Mat3::from_cols(x, y, n).mul(&Mat3::exp_rot(Vec3::new(-initial, 0., 0.)));
-    let design = mossner_ski(if race { "gs" } else { "ca" });
-    let radius = design.edge.radius;
-    let profile = SkiProfile::new(design);
-    let sm = profile.s_mount();
-    let origin = p + y * side - x * sm;
-    let ski = SkiModel::build(
-        w,
-        profile,
-        Discretization {
-            element_length: 0.3,
-            max_turn: 0.08,
-            station_spacing: 0.04,
-        },
-        Placement { origin, rot: r },
-        Some(BOOT_SOLE),
-    );
-    let contact = ColumnContact::new(&ski, ColumnSettings::default());
-    let st = w.states();
-    let mut gap = f64::INFINITY;
-    for (i, k) in contact.stations().iter().enumerate() {
-        let (q, m) = k.pose(&st[ski.bodies[k.node]], &st[ski.bodies[k.node + 1]]);
-        for v in &contact.sections()[i].verts {
-            let a = q + m.mul_vec(Vec3::new(0., v[0], v[1]));
-            gap = gap.min(a.z - w.snow.terrain.height(a.x, a.y));
-        }
-    }
-    let shift = Vec3::Z * (1e-5 - gap);
-    for &id in &ski.bodies {
-        w.bodies[id].x += shift;
-    }
-    let ends = [ski.toe.unwrap(), ski.heel.unwrap()].map(|k| {
-        let id = ski.bodies[k.node];
-        (id, w.bodies[id].point(k.local))
-    });
-    let centre = (ends[0].1 + ends[1].1) * 0.5 + r.col(2) * 0.1;
-    let q = Quat::from_mat(&r);
-    let i = Vec3::new(0.12 * 0.12 + 0.04, 0.09 + 0.04, 0.09 + 0.12 * 0.12) * (MASS / 12.);
-    let a = w.add_body(Body::new("plate", PLATE, Mat3::diag(i), centre, q));
-    let b = w.add_body(Body::new(
-        "slider",
-        MASS - PLATE,
-        Mat3::diag(Vec3::new(1.8, 1.8, 1.8)),
-        centre,
-        q,
-    ));
-    let st = w.states();
-    // DEPARTURE (HANDOFF review item 5)
+    let b = w.add_body(body(p, Quat::from_mat(&Mat3::from_cols(x, y, n))));
+    // Preserve the two former 0.115 drag contributions on B.
     let drag = w.add_system(Box::new(AirDrag {
         body: b,
-        k: 0.115,
+        k: 0.23,
         counts: None,
         committed: Vec::new(),
     }));
-    let joints = ends
-        .iter()
-        .enumerate()
-        .map(|(j, &(id, pos))| {
-            let k = [
-                if j == 0 { BINDING_K } else { HEEL_K_LONG },
-                BINDING_K,
-                BINDING_K,
-                BINDING_KR,
-                BINDING_KR,
-                BINDING_KR,
-            ];
-            Joint6::at_rest(
-                a,
-                &st[a],
-                id,
-                &st[id],
-                pos,
-                &r,
-                k,
-                k.map(|v| v * BINDING_BETA),
-            )
-        })
-        .collect();
-    w.add_system(Box::new(Joints::new("binding", joints)));
-    let contact = w.add_system(Box::new(contact));
-    let mount = w.add_system(Box::new(Mount {
-        a,
-        b,
-        n,
-        lean: n,
-        slider_weight: 0.,
-        stance: 0.,
-        goal: 0.,
-        target: initial,
-        contact: 0.,
-        pitch: 0.,
-        drive: 0.,
-    }));
-    obs.add_ski(&ski, SkiSampling::default());
-    Unit {
-        drag,
-        mount,
-        contact,
-        radius,
-        history: VecDeque::new(),
-        mass: MASS + ski.mass(w),
-        ski,
-        last: Vec3::ZERO,
-        accel: Vec3::ZERO,
+    let [(mut left, l), (mut right, r)] = [0.11, -0.11].map(|side| {
+        let design = mossner_ski(if race { "gs" } else { "ca" });
+        let radius = design.edge.radius;
+        let profile = SkiProfile::new(design);
+        let sm = profile.s_mount();
+        let origin = p + y * side - x * sm;
+        let ski = SkiModel::build(
+            w,
+            profile,
+            Discretization {
+                element_length: 0.3,
+                max_turn: 0.08,
+                station_spacing: 0.04,
+            },
+            Placement { origin, rot: r },
+            Some(BOOT_SOLE),
+        );
+        let contact = ColumnContact::new(&ski, ColumnSettings::default());
+        let st = w.states();
+        let mut gap = f64::INFINITY;
+        for (i, k) in contact.stations().iter().enumerate() {
+            let (q, m) = k.pose(&st[ski.bodies[k.node]], &st[ski.bodies[k.node + 1]]);
+            for v in &contact.sections()[i].verts {
+                let a = q + m.mul_vec(Vec3::new(0., v[0], v[1]));
+                gap = gap.min(a.z - w.snow.terrain.height(a.x, a.y));
+            }
+        }
+        let shift = Vec3::Z * (1e-5 - gap);
+        for &id in &ski.bodies {
+            w.bodies[id].x += shift;
+        }
+        let ends = [ski.toe.unwrap(), ski.heel.unwrap()].map(|k| {
+            let id = ski.bodies[k.node];
+            (id, w.bodies[id].point(k.local))
+        });
+        let centre = (ends[0].1 + ends[1].1) * 0.5 + r.col(2) * 0.1;
+        let q = Quat::from_mat(&r);
 
-        target: initial,
-    }
+        let a = w.add_body(Body::new("plate", PLATE, plate_inertia(), centre, q));
+        let st = w.states();
+        let joints = ends
+            .iter()
+            .enumerate()
+            .map(|(j, &(id, pos))| {
+                let k = [
+                    if j == 0 { BINDING_K } else { HEEL_K_LONG },
+                    BINDING_K,
+                    BINDING_K,
+                    BINDING_KR,
+                    BINDING_KR,
+                    BINDING_KR,
+                ];
+                Joint6::at_rest(
+                    a,
+                    &st[a],
+                    id,
+                    &st[id],
+                    pos,
+                    &r,
+                    k,
+                    k.map(|v| v * BINDING_BETA),
+                )
+            })
+            .collect();
+        w.add_system(Box::new(Joints::new("binding", joints)));
+        let contact = w.add_system(Box::new(contact));
+        let leg = Mount {
+            side,
+            a,
+            b,
+            n,
+            lean: n,
+            body_weight: 0.,
+            stance: 0.,
+            goal: 0.,
+            target: initial,
+            contact: 0.,
+            pitch: 0.,
+            drive: 0.,
+        };
+        obs.add_ski(&ski, SkiSampling::default());
+        (
+            Unit {
+                drag,
+                index: 0,
+                mount: 0,
+                contact,
+                radius,
+                history: VecDeque::new(),
+                mass: MASS + ski.mass(w),
+                ski,
+                last: Vec3::ZERO,
+                accel: Vec3::ZERO,
+
+                target: initial,
+            },
+            leg,
+        )
+    });
+    w.bodies[b].x = (w.bodies[l.a].x + w.bodies[r.a].x) * 0.5;
+    w.bodies[b].reset_history();
+    let id = w.add_system(Box::new(Pair {
+        legs: [l, r],
+        max_error: 0.,
+    }));
+    left.mount = id;
+    right.mount = id;
+    right.index = 1;
+    [left, right]
 }
 pub(crate) fn slip(a: &BodyState<f64>, n: Vec3) -> f64 {
     let x = a.r.col(0);
@@ -507,14 +568,23 @@ fn velocity(w: &World, m: &Mount) -> Vec3 {
 }
 
 impl Unit {
+    pub fn gap(&self, w: &World) -> f64 {
+        w.system::<Pair>(self.mount).max_error
+    }
+    pub fn leg<'a>(&self, w: &'a World) -> &'a Mount {
+        &w.system::<Pair>(self.mount).legs[self.index]
+    }
+    pub fn leg_mut<'a>(&self, w: &'a mut World) -> &'a mut Mount {
+        &mut w.system_mut::<Pair>(self.mount).legs[self.index]
+    }
     pub fn measurements(&self, w: &World) -> (f64, f64) {
-        let m = w.system::<Mount>(self.mount);
+        let m = self.leg(w);
         let a = w.bodies[m.a].state();
         let n = w.snow.terrain.normal(a.x.x, a.x.y);
         (edge(&a, n), slip(&a, n))
     }
     pub fn phi(&self, w: &World) -> f64 {
-        let m = w.system::<Mount>(self.mount);
+        let m = self.leg(w);
         m.relative(&w.bodies[m.a].state(), &w.bodies[m.b].state())
     }
     pub fn prime(&mut self, v: Vec3) {
@@ -523,25 +593,17 @@ impl Unit {
         self.history.clear();
     }
     pub fn update(&mut self, w: &World, h: f64) {
-        let v = velocity(w, w.system::<Mount>(self.mount));
+        let v = velocity(w, self.leg(w));
         self.accel += ((v - self.last) * (1. / h) - self.accel) * (h / (0.15 + h));
         self.last = v;
     }
-    pub fn request(
-        &mut self,
-        w: &mut World,
-        k: usize,
-        input: Input,
-        settle: bool,
-        pitch: f64,
-        delay: f64,
-    ) {
+    pub fn request(&mut self, w: &mut World, input: Input, settle: bool, pitch: f64, delay: f64) {
         let h = w.h();
         let stick = input.edge;
         let trigger = input.rotary;
         let u = self;
         let now = w.t;
-        let id = w.system::<Mount>(u.mount).a;
+        let id = u.leg(w).a;
         let a = w.bodies[id].state();
         let n = w.snow.terrain.normal(a.x.x, a.x.y);
         let load: f64 = w
@@ -551,10 +613,10 @@ impl Unit {
             .map(|r| r.load)
             .sum();
         let g = -w.gravity.dot(n);
-        let velocity_now = velocity(w, w.system::<Mount>(u.mount));
+        let velocity_now = velocity(w, u.leg(w));
         let weight = (MASS - PLATE) * w.gravity.norm();
-        let m = w.system_mut::<Mount>(u.mount);
-        m.slider_weight = weight;
+        let m = u.leg_mut(w);
+        m.body_weight = 2. * weight;
         m.contact = if load == 0. {
             0.
         } else {
@@ -568,9 +630,7 @@ impl Unit {
             u.target += (wanted - u.target).clamp(-3. * h, 3. * h);
         }
         m.target = u.target;
-        // Equal and opposite changes in goal pressure, left ski inside on positive edge.
-        let bias = 0.4 * u.target / 45_f64.to_radians() * if k == 0 { -1. } else { 1. };
-        m.goal = (MASS - PLATE) * g * (1. + bias);
+        m.goal = weight;
         m.pitch = if settle { 0. } else { pitch.clamp(-80., 80.) };
         let tr = trigger.clamp(-1., 1.);
         // Feed back slip and its rate through the internal actuator only.
@@ -599,11 +659,12 @@ mod tests {
     use edge_core::snow::{Snow, Terrain};
     fn mount() -> Mount {
         Mount {
+            side: 0.,
             a: 0,
             b: 1,
             n: Vec3::Z,
             lean: Vec3::Z,
-            slider_weight: 0.,
+            body_weight: 0.,
             stance: 0.,
             goal: 0.,
             target: 0.,
@@ -768,9 +829,9 @@ mod tests {
         let mut w = World::new(1. / 500.);
         w.gravity = Vec3::ZERO;
         let mut m = mount();
-        let i = Vec3::new(0.12 * 0.12 + 0.04, 0.09 + 0.04, 0.09 + 0.12 * 0.12) * (MASS / 12.);
+
         let qa = Quat::exp(Vec3::X * bank);
-        m.a = w.add_body(Body::new("plate", PLATE, Mat3::diag(i), Vec3::ZERO, qa));
+        m.a = w.add_body(Body::new("plate", PLATE, plate_inertia(), Vec3::ZERO, qa));
         m.b = w.add_body(Body::new(
             "slider",
             MASS - PLATE,
@@ -858,9 +919,68 @@ mod tests {
         }
     }
     #[test]
+    fn rotating_hip() {
+        let mut b = rest();
+        b.r = Mat3::exp_rot(Vec3::new(0.4, 0.1, -0.3));
+        b.w = Vec3::new(0.2, -1., 2.);
+        for side in [0.11, -0.11] {
+            let mut m = mount();
+            m.side = side;
+            let mut a = rest();
+            let arm = b.r.col(1) * side;
+            a.x = b.x + arm;
+            a.v = b.v + b.w.cross(arm);
+            assert_eq!(m.guide(&a, &b), Vec3::ZERO);
+        }
+    }
+    #[test]
+    fn paired_air() {
+        for bank in [0f64, 30.] {
+            for sign in [-1., 1.] {
+                let mut w = World::new(1. / 500.);
+                w.gravity = Vec3::ZERO;
+                let q = Quat::exp(Vec3::X * bank.to_radians());
+                let b = w.add_body(body(Vec3::ZERO, q));
+                let legs = [0.11, -0.11].map(|side| {
+                    let mut m = mount();
+                    m.side = side;
+                    m.b = b;
+                    m.a = w.add_body(Body::new(
+                        "plate",
+                        PLATE,
+                        plate_inertia(),
+                        q.rotate(Vec3::Y * side),
+                        q,
+                    ));
+                    m.drive = 40. * sign;
+                    m
+                });
+                let id = w.add_system(Box::new(Pair {
+                    legs,
+                    max_error: 0.,
+                }));
+                let mut peak = 0f64;
+                for _ in 0..1500 {
+                    w.step_retry(8).unwrap();
+                    let mut l = Vec3::ZERO;
+                    for a in &w.bodies {
+                        let (p, h) = a.momentum();
+                        l += h + a.x.cross(p);
+                    }
+                    peak = peak.max(l.norm());
+                }
+                eprintln!(
+                    "paired bank {bank} drive {sign} max delta L {peak:e} spacing {}",
+                    w.system::<Pair>(id).max_error
+                );
+                assert!(peak.is_finite());
+            }
+        }
+    }
+    #[test]
     fn lean_filter() {
         let mut m = mount();
-        m.slider_weight = 360.;
+        m.body_weight = 360.;
         let step = 0.002;
         m.follow_force(Vec3::ZERO, Vec3::Z, step);
         assert_eq!(m.lean, Vec3::Z);

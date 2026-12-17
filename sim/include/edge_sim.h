@@ -30,6 +30,7 @@ typedef struct {
     double xyz[3], quat_wxyz[4], velocity[3], angular[3]; /* absolute ENU, m/s, rad/s */
 } EdgeSimPose;
 typedef struct {
+    /* Both legacy slider fields now report the same shared body pose. */
     EdgeSimPose plate, slider, nodes[EDGE_SIM_NODES];
     uint32_t node_count, reserved;
     double edge, slip, load, tip, tail, relative_yaw; /* radians and N */

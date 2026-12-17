@@ -15,7 +15,7 @@ use edge_core::{
     snow::{Columns, Snow, Snowpack, Terrain},
     world::{NewtonSettings, SystemId, World},
 };
-use mount::{Mount, Unit, build};
+use mount::{Unit, build};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -142,8 +142,7 @@ impl Runtime {
         w.snow = snow;
         let p = Vec3::new(start.x, start.y, w.snow.terrain.height(start.x, start.y));
         let mut obs = ObstacleContact::new("both skis", ObstacleLaw::default());
-        let units =
-            [0.11, -0.11].map(|side| build(&mut w, start, p, side, initial, config.race, &mut obs));
+        let units = build(&mut w, start, p, initial, config.race, &mut obs);
         let obs = w.add_system(Box::new(obs));
         let n = w.snow.terrain.normal(p.x, p.y);
         let g = Vec3::new(0., 0., -9.81);
@@ -195,10 +194,10 @@ impl Runtime {
             self.w
                 .system_mut::<ColumnContact>(u.contact)
                 .reset_history();
-            let a = self.w.system::<Mount>(u.mount).a;
-            let x = self.w.bodies[a].x;
+            let b = u.leg(&self.w).b;
+            let x = self.w.bodies[b].x;
             let normal = self.w.snow.terrain.normal(x.x, x.y);
-            self.w.system_mut::<Mount>(u.mount).lean = normal;
+            u.leg_mut(&mut self.w).lean = normal;
             u.prime(v);
         }
         self.time = 0.;
@@ -224,11 +223,25 @@ impl Runtime {
         }
         self.w.step_retry(8)
     }
+    /// Magnitude of the velocity of the 80 kg skier including both plates.
+    pub fn skier_speed(&self) -> f64 {
+        let b = &self.w.bodies[self.units[0].leg(&self.w).b];
+        let l = self.plate(0);
+        let r = self.plate(1);
+        (b.v * b.mass + l.v * l.mass + r.v * r.mass).norm() / (b.mass + l.mass + r.mass)
+    }
+    pub fn paired_stop(&self) -> bool {
+        self.skier_speed() < 0.5
+    }
+    /// Maximum absolute error in metres across accepted leaves including settlement.
+    pub fn max_spacing_error(&self) -> f64 {
+        self.units[0].gap(&self.w)
+    }
     pub fn position(&self) -> Vec3 {
         self.w.mass_centre() + self.w.origin
     }
     pub fn plate(&self, i: usize) -> &edge_core::body::Body {
-        &self.w.bodies[self.w.system::<Mount>(self.units[i].mount).a]
+        &self.w.bodies[self.units[i].leg(&self.w).a]
     }
     pub fn edge(&self, i: usize) -> f64 {
         self.units[i].measurements(&self.w).0
@@ -242,10 +255,9 @@ impl Runtime {
     fn advance(&mut self, input: Input, settle: bool) -> Result<(), String> {
         let h = self.choose(input, settle)?;
         self.stream()?;
-        for (k, u) in self.units.iter_mut().enumerate() {
+        for u in &mut self.units {
             u.request(
                 &mut self.w,
-                k,
                 input,
                 settle,
                 self.config.pitch,
@@ -263,12 +275,10 @@ impl Runtime {
         // The core only subdivides failed solves. A deeper fallback leaves
         // all already-converging steps and both tolerances unchanged.
         let all = self.narrow_tracks();
-        for u in &self.units {
-            self.w
-                .system_mut::<mount::AirDrag>(u.drag)
-                .committed
-                .clear();
-        }
+        self.w
+            .system_mut::<mount::AirDrag>(self.units[0].drag)
+            .committed
+            .clear();
         let result = self.solve();
         self.restore_tracks(all);
         #[cfg(test)]

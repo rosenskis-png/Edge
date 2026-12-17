@@ -19,7 +19,7 @@ impl Runtime {
         let mut choices = [true; RATES.len()];
         let mut actual = f64::INFINITY;
         for u in &self.units {
-            let m = w.system::<crate::mount::Mount>(u.mount);
+            let m = u.leg(w);
             let plate = &w.bodies[m.a];
             let n = w.snow.terrain.normal(plate.x.x, plate.x.y);
             if plate.rot().col(0).dot(n).abs() >= edge_core::math::det::cos(FALL_ANGLE) {
