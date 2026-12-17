@@ -1,6 +1,6 @@
 # 0030: Continuous snow: a state by place and by time, set by sliders
 
-**Status:** proposed 2026-12-17, not built. Once built it takes over 0028 stage 2's palette (0028 then gets a Standing line). The values below are the laws' existing ones. Every new choice is marked as a judgment call or an open question.
+**Status:** proposed 2026-12-17, not built. The user chose the four sliders below as the first set (2026-12-17). Once built it takes over 0028 stage 2's palette (0028 then gets a Standing line). The values below are the laws' existing ones. Every new choice is marked as a judgment call or an open question.
 
 ## Context
 - **The user (2026-12-17):** the end goal is smooth, natural transitions between snow states set by sliders, not snow presets. Asked whether snow should vary across the map or over time, the user answered both.
@@ -28,7 +28,7 @@
    - A blend is nonlinear. The linear law's fast path is left only on bare piste, so fresh snow's cost is the normal case (HANDOFF Cost: the commit is creep).
    - An element whose state changed builds its own law: a 145-entry table, an exp and a ln each, a few µs. Cache it by exact state. Measure.
 
-## Sliders: proposed first set (the user to choose)
+## Sliders: the first set (chosen by the user, 2026-12-17)
 Each is a physical variable within a measured range.
 
 | Slider | Variable | Range | Note |
