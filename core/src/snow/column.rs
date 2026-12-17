@@ -21,6 +21,8 @@
 //! column, safeguarded Newton iteration otherwise. Unloading and reloading below the previous maximum are elastic
 //! with stiffness k_e (see [`Snowpack::ke`]).
 
+use std::sync::Arc;
+
 use crate::math::{Real, det};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,15 +74,20 @@ const TABLE_PER_DECADE: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnLaw {
-    layers: Vec<Layer>,
+    layers: Arc<[Layer]>,
     /// The envelope term, with its σ_y and the stress at which it reaches ice.
     envelope: Option<(Envelope, f64, f64)>,
+    /// The envelope's depth over its own D (decision 0028, two layers: a top
+    /// layer whose depth varies by location): 1 as built.
+    scale: f64,
     /// [`ColumnLaw::linear_hardness`], kept: the pressure asks it per call.
     linear: Option<f64>,
-    /// A nonlinear law's (δ(σ), σ) at σ = 10^(k/16) Pa, 1 Pa to 1 GPa:
-    /// each inversion starts inside its bracket, so Newton takes a few
-    /// steps where a cold start took tens (numerical only: the same root).
-    table: Vec<(f64, f64)>,
+    /// A nonlinear law's layers' and (unscaled) envelope's sinkage and σ,
+    /// (δ_l, δ_e, σ), at σ = 10^(k/16) Pa, 1 Pa to 1 GPa; δ(σ) = δ_l +
+    /// scale·δ_e. Each inversion starts inside its bracket, so Newton takes
+    /// a few steps where a cold start took tens (numerical only: the same
+    /// root). Shared by every scale of the law.
+    table: Arc<[(f64, f64, f64)]>,
 }
 
 impl ColumnLaw {
@@ -101,12 +108,63 @@ impl ColumnLaw {
             let onset = e.onset();
             (e, onset, e.full(onset))
         });
-        let mut law = Self { layers, envelope, linear: None, table: Vec::new() };
+        let mut law = Self { layers: layers.into(), envelope, scale: 1.0, linear: None, table: Arc::new([]) };
         law.linear = (law.envelope.is_none() && law.layers.iter().all(|l| l.capacity.is_infinite())).then(|| law.max_slope());
         if law.linear.is_none() {
-            law.table = (0..=TABLE_DECADES * TABLE_PER_DECADE).map(|k| det::exp(k as f64 * (std::f64::consts::LN_10 / TABLE_PER_DECADE as f64))).map(|s| (law.sinkage(s).0, s)).collect();
+            law.table = (0..=TABLE_DECADES * TABLE_PER_DECADE).map(|k| det::exp(k as f64 * (std::f64::consts::LN_10 / TABLE_PER_DECADE as f64))).map(|s| {
+                let (dl, de) = law.parts(s);
+                (dl, de, s)
+            }).collect();
         }
         law
+    }
+    /// The same law with its envelope `scale` times as deep (decision
+    /// 0028, two layers). Scale 1 is the law as built, bit for bit.
+    pub fn scaled(&self, scale: f64) -> Self {
+        assert!(scale >= 0.0 && self.envelope.is_some(), "only an envelope scales");
+        Self { scale, ..self.clone() }
+    }
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+    /// The envelope's thickness left over a column compacted at virgin
+    /// stress σ past its onset: D·ρ₀/ρ_f(σ), D the scaled depth (0 without
+    /// an envelope).
+    pub fn remaining(&self, sigma: f64) -> f64 {
+        self.envelope.map_or(0.0, |(e, onset, full)| {
+            let s = sigma.clamp(0.0, full);
+            self.scale * (e.depth * e.density / (e.density + det::ln(1.0 + s / onset) / e.rate))
+        })
+    }
+    /// Table entry k's sinkage at this scale.
+    #[inline]
+    fn td(&self, k: usize) -> (f64, f64) {
+        let (dl, de, s) = self.table[k];
+        (dl + self.scale * de, s)
+    }
+    /// The first table entry k at which `pred` (of δ and σ) fails, as
+    /// `partition_point` (the predicate holds on a prefix).
+    #[inline]
+    fn tpart(&self, pred: impl Fn(f64, f64) -> bool) -> usize {
+        self.table.partition_point(|&(dl, de, s)| pred(dl + self.scale * de, s))
+    }
+    /// The layers' sinkage and the unscaled envelope's at virgin stress σ.
+    fn parts(&self, sigma: f64) -> (f64, f64) {
+        let mut d = 0.0;
+        for l in self.layers.iter() {
+            if l.capacity.is_infinite() {
+                d += sigma / l.hardness;
+            } else {
+                let e = det::exp(-sigma / (l.hardness * l.capacity));
+                d += l.capacity * (1.0 - e);
+            }
+        }
+        let de = self.envelope.map_or(0.0, |(e, onset, full)| {
+            let s = sigma.clamp(0.0, full);
+            let rho = e.density + det::ln(1.0 + s / onset) / e.rate;
+            e.depth * (1.0 - e.density / rho)
+        });
+        (d, de)
     }
 
     pub fn layers(&self) -> &[Layer] {
@@ -120,7 +178,7 @@ impl ColumnLaw {
     pub fn sinkage(&self, sigma: f64) -> (f64, f64) {
         let mut d = 0.0;
         let mut dd = 0.0;
-        for l in &self.layers {
+        for l in self.layers.iter() {
             if l.capacity.is_infinite() {
                 d += sigma / l.hardness;
                 dd += 1.0 / l.hardness;
@@ -134,9 +192,9 @@ impl ColumnLaw {
             // ρ_f = ρ₀ + ln(σ/σ_y)/k; dδ/dσ = D·ρ₀/(ρ_f²·k·σ).
             let s = sigma.clamp(0.0, full);
             let rho = e.density + det::ln(1.0 + s / onset) / e.rate;
-            d += e.depth * (1.0 - e.density / rho);
+            d += self.scale * (e.depth * (1.0 - e.density / rho));
             if sigma < full {
-                dd += e.depth * e.density / (rho * rho * e.rate * (onset + s));
+                dd += self.scale * (e.depth * e.density / (rho * rho * e.rate * (onset + s)));
             }
         }
         (d, dd)
@@ -145,7 +203,7 @@ impl ColumnLaw {
     /// Small-sinkage stiffness of the whole column: 1 / Σ(1/Hᵢ), with the
     /// envelope's D/(k·ρ₀·σ_y) in series.
     pub fn initial_hardness(&self) -> f64 {
-        let env = self.envelope.map_or(0.0, |(e, onset, _)| e.depth / (e.rate * e.density * onset));
+        let env = self.envelope.map_or(0.0, |(e, onset, _)| self.scale * (e.depth / (e.rate * e.density * onset)));
         1.0 / (self.layers.iter().map(|l| 1.0 / l.hardness).sum::<f64>() + env)
     }
 
@@ -178,8 +236,8 @@ impl ColumnLaw {
         }
         // From the table's last σ below the root (h is increasing, so the
         // start stays below it and Newton still rises monotonically).
-        let k = self.table.partition_point(|&(d, s)| ke * d - s - ke * dp < 0.0);
-        let mut s = if k == 0 { 0.0 } else { self.table[k - 1].1 };
+        let k = self.tpart(|d, s| ke * d - s - ke * dp < 0.0);
+        let mut s = if k == 0 { 0.0 } else { self.table[k - 1].2 };
         for _ in 0..100 {
             let (d, dd) = self.sinkage(s);
             let next = s - (ke * d - s - ke * dp) / (ke * dd - 1.0);
@@ -210,9 +268,9 @@ impl ColumnLaw {
         if d > delta {
             s = (s - (d - delta) / dd).max(0.0);
         }
-        let k = self.table.partition_point(|&(d, _)| d < delta);
+        let k = self.tpart(|d, _| d < delta);
         if k > 0 {
-            s = s.max(self.table[k - 1].1);
+            s = s.max(self.table[k - 1].2);
         }
         for _ in 0..100 {
             let (d, dd) = self.sinkage(s);
@@ -234,9 +292,9 @@ impl ColumnLaw {
             return (target / (1.0 / h - c), 1.0 / h);
         }
         let mut s = s0.max(0.0);
-        let k = self.table.partition_point(|&(d, sg)| d - c * sg < target);
+        let k = self.tpart(|d, sg| d - c * sg < target);
         if k > 0 {
-            s = s.max(self.table[k - 1].1);
+            s = s.max(self.table[k - 1].2);
         }
         for _ in 0..100 {
             let (d, dd) = self.sinkage(s);
@@ -252,7 +310,7 @@ impl ColumnLaw {
     /// ∫₀^σ δ(σ') dσ'.
     fn complementary(&self, sigma: f64) -> f64 {
         let mut c = 0.0;
-        for l in &self.layers {
+        for l in self.layers.iter() {
             if l.capacity.is_infinite() {
                 c += 0.5 * sigma * sigma / l.hardness;
             } else {
@@ -279,10 +337,10 @@ impl ColumnLaw {
                     }
                 }
             }
-            c += e.depth * onset * 0.5 * h * sum;
+            c += self.scale * (e.depth * onset * 0.5 * h * sum);
             // Past ice the strain stays at 1 − ρ₀/ρ_ice.
             if sigma > full {
-                c += e.depth * (1.0 - e.density / RHO_ICE) * (sigma - full);
+                c += self.scale * (e.depth * (1.0 - e.density / RHO_ICE) * (sigma - full));
             }
         }
         c
@@ -322,14 +380,14 @@ impl ColumnLaw {
         }
         // δ(σ) is increasing and concave; bracket and Newton. The table
         // brackets δ where it reaches.
-        let k = self.table.partition_point(|&(d, _)| d < delta);
+        let k = self.tpart(|d, _| d < delta);
         let (mut lo, mut hi) = if k > 0 && k < self.table.len() {
-            (self.table[k - 1].1, self.table[k].1)
+            (self.table[k - 1].2, self.table[k].2)
         } else {
             (0.0, delta * self.layers.iter().map(|l| l.hardness).fold(0.0, f64::max).max(1.0))
         };
         if k == self.table.len() && k > 0 {
-            lo = self.table[k - 1].1;
+            lo = self.table[k - 1].2;
             hi = hi.max(lo * 2.0);
         }
         // Grow `hi` until it brackets (saturating layers can need more).
@@ -339,7 +397,7 @@ impl ColumnLaw {
         }
         let mut s = if k > 0 && k < self.table.len() {
             // Linear in δ across the bracket.
-            let ((d0, s0), (d1, s1)) = (self.table[k - 1], self.table[k]);
+            let ((d0, s0), (d1, s1)) = (self.td(k - 1), self.td(k));
             s0 + (s1 - s0) * (delta - d0) / (d1 - d0)
         } else {
             delta * self.initial_hardness()
@@ -426,5 +484,43 @@ mod tests {
         let lin = ColumnLaw::new(vec![Layer { hardness: 1.0e9, capacity: f64::INFINITY }]);
         let d = lin.crossing(ke, 1e-3);
         assert!((ke * (d - 1e-3) - lin.pressure_f64(d)).abs() < 1e-6);
+    }
+
+    /// A top whose depth varies (0028, two layers): scale 1 is the law as built
+    /// bit for bit; a scaled law is the law built at the scaled depth (to
+    /// round-off), its table shared.
+    #[test]
+    fn scaled_envelope_is_the_law_at_that_depth() {
+        let env = |d: f64| Envelope { depth: d, density: 100.0, sigma_ref: 0.05e6, rate: 0.0154, rho_ref: 500.0 };
+        let base = vec![Layer { hardness: 90.0e9, capacity: f64::INFINITY }];
+        let built = ColumnLaw::with_envelope(base.clone(), env(0.10));
+        let one = built.scaled(1.0);
+        let ke = 9.0e11;
+        for &d in &[1e-5, 1e-3, 0.02, 0.05, 0.0905] {
+            assert_eq!(one.pressure_f64(d).to_bits(), built.pressure_f64(d).to_bits());
+            assert_eq!(one.crossing_state(ke, d).1.to_bits(), built.crossing_state(ke, d).1.to_bits());
+        }
+        for &(depth, scale) in &[(0.03, 0.3), (0.005, 0.05), (0.2, 2.0)] {
+            let s = built.scaled(scale);
+            let own = ColumnLaw::with_envelope(base.clone(), env(depth));
+            for &sg in &[10.0, 1e3, 1e5, 1e7] {
+                let (a, b) = (s.sinkage(sg), own.sinkage(sg));
+                assert!((a.0 - b.0).abs() <= 1e-12 * b.0.max(1e-9) && (a.1 - b.1).abs() <= 1e-12 * b.1, "sinkage at σ {sg}, D {depth}");
+                assert!((s.remaining(sg) - own.remaining(sg)).abs() < 1e-15);
+            }
+            for &d in &[1e-4, 0.5 * depth, 0.9 * depth] {
+                let (p, q) = (s.pressure_f64(d), own.pressure_f64(d));
+                assert!((p - q).abs() <= 1e-9 * q, "pressure at δ {d}, D {depth}: {p} vs {q}");
+                let (c, o) = (s.crossing_state(ke, d), own.crossing_state(ke, d));
+                assert!((c.0 - o.0).abs() <= 1e-9 * o.0, "crossing at δp {d}");
+            }
+        }
+        // The top's thickness left: D·ρ₀/ρ_f, from D to D·ρ₀/ρ_ice.
+        let s = built.scaled(0.1);
+        assert!((s.remaining(0.0) - 0.01).abs() < 1e-15);
+        assert!((s.remaining(1e12) - 0.01 * 100.0 / RHO_ICE).abs() < 1e-15);
+        // Scale 0: the base alone.
+        let z = built.scaled(0.0);
+        assert!((z.pressure_f64(1e-6) - 90.0e9 * 1e-6).abs() < 1e-3);
     }
 }

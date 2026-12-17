@@ -100,6 +100,11 @@ This is the single list of sources. The detail lives where each source is used: 
 | Hunt K.H., Crossley F.R.E. (1975). Coefficient of restitution interpreted as damping in vibroimpact. *J. Appl. Mech.* 42(2):440–445 | C | **form.** Damping proportional to penetration times its rate, (1 + 1.5·α·ẋ): continuous at first touch, restitution ≈ 1 − α·v | provenance (Obstacles); `obstacle.rs` |
 | Patton D.A. et al. (2020). Review of ski and snowboard injury mechanisms, *MLTJ* (nih.brage.unit.no) | W | **lead.** Collision speeds and outcomes for trees | 0027 |
 
+## Ski friction by snow type: decision 0028 (two layers)
+| Source | Access | What we take | Where |
+|---|---|---|---|
+| Wolfsperger F., Meyer F., Gilgien M. (2021). The snow-friction of freestyle skis and snowboards predicted from snow physical quantities. *Front. Mech. Eng.* 7:728722, doi:10.3389/fmech.2021.728722 (open access) | F | **data.** Table 5, 214 runs on groomed tracks at Davos, two winters: skis on new dry snow 0.060 ± 0.008 (−1…0 °C) and 0.079 ± 0.007 (falling snow, −7 °C); groomed winter snow 0.042–0.059; dry spring snow 0.026–0.037; wet snow to 0.138. A multivariate model (R²adj 0.77) explains the spread mostly by specific surface area and liquid water content. The abstract's range, 0.023–0.139, is the behaviour catalogue's D.2. | constants (Snow cover); 0028 |
+
 ## Park features (rails, boxes): decision 0029
 | Source | Access | What we take | Where |
 |---|---|---|---|

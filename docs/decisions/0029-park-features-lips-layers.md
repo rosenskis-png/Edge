@@ -45,6 +45,7 @@ Every first run failed (NoConvergence or Singular) as the ski tips passed the li
 - **The column law is a stack of layers** (`ColumnLaw::with_envelope`). The new-snow preset of 0021 is 10 cm of new snow over a groomed base: the envelope of Abele and Gow's compaction over the base's hardness.
 - **New: `Snowpack::new_snow_on(name, density, depth, base)`** puts new snow of any density and depth over a base of any hardness. Its preset `new_snow_10_on_ice` is 10 cm at 100 kg/m³ over a base of 9·10¹⁰ Pa/m, the ice preset's hardness.
 - **The friction stays the new snow's.** When the ski presses through to the base, the base's own friction is not represented: one μ per snowpack.
+  - **Standing (2026-12-17, branch `claude/snow-cover` only):** a top whose depth varies by location, with the friction going over to the base's where the ski presses the top thin, is built there: 0028, "Two layers".
 
 ## Values (constants.md)
 | Value | Used | Basis |

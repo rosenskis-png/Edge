@@ -97,6 +97,10 @@ For every model, law and numerical method in the code: what it rests on. Numbers
 | Snow by location: a class per node of a plan grid (nearest node) over a palette of snowpacks; class 0 the world's own | design (0028 stage 2) | The generator's (later the snow-cover model's) output. Boundaries are sharp; a transition is another palette snow. |
 | Each ski element takes one snow per step, from its centre at the guess | numerical (0028) | Elements are ≤ 9 cm, so a boundary is sharp to within one |
 | A column grid per snow at its own cell (powers of two of the world's); memory does not cross a boundary | numerical (0028) | One grid at the finest cell cost new snow more than 40× (0028). A track entering another snow starts fresh there. |
+| Two layers: a top of loose snow (Abele & Gow's envelope, 0021) in series with a layered base, with the base's reload, bristle and crushing friction (`Snowpack::with_top`) | design (0028, two layers) from 0021 and 0029 | The column law already stacks layers (0029). Taking the base's k_e makes the law the base's as the top's depth goes to 0. |
+| The top's depth by location: the envelope's depth scaled per element, read at its centre at the step's guess (`ColumnLaw::scaled`, `Snow::top_depth`, `Snow::pack_at`); the base itself where it is 0 | numerical (0028, two layers) | As an element's snow class (stage 2). The table is shared across scales; scale 1 is the law as built, bit for bit. |
+| Friction under a top: per column, the base's share 2^(−t/2 mm), t = D·ρ₀/ρ_f(σ) the top left (σ the larger of the virgin stress now and at its memory); the element's μ = μ_top + (μ_base − μ_top)·b, b the load-weighted share from the last commit | judgment call (0028, two layers) | The ski reaches the base where the compacted top thins to a film. Right at both ends; the form, the 2 mm and the one-step lag are unmeasured. |
+| A top of new snow glides at μ_k 0.06 | judgment call (0028, two layers) from Wolfsperger et al. 2021 | Measured on groomed new snow. The other snows keep 0.04 (their winter band). |
 
 ## Skier (core/src/skier.rs, decision 0017)
 | Mechanism | Status | Basis / note |

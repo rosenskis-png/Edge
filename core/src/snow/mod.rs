@@ -81,13 +81,79 @@ pub struct Snowpack {
     /// ([`Snowpack::front_density`]). ρ₀ = 0: no inertia.
     pub density: f64,
     pub crushed_density: f64,
+    /// A top layer of loose snow over a base (decision 0028, two layers):
+    /// [`Snowpack::with_top`]. None: one snow, as before.
+    pub top: Option<std::sync::Arc<Top>>,
+}
+
+/// The base under a top layer of loose snow, and the top's depth as built
+/// (decision 0028, two layers). The top's envelope may be scaled to the depth
+/// a location holds ([`Snowpack::at_depth`]); the friction goes over to the
+/// base's as the compacted top thins under a column
+/// ([`Snowpack::base_weight`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Top {
+    pub base: Snowpack,
+    pub depth: f64,
 }
 
 impl Snowpack {
     pub fn new(name: &'static str, column: ColumnLaw, ke: f64, mu_static: f64, mu_kinetic: f64, z_ref: f64) -> Self {
         assert!(ke > column.max_slope(), "elastic reload stiffness must exceed the virgin stiffness (k_e > sup p_col')");
         assert!(mu_static >= mu_kinetic && mu_kinetic >= 0.0 && z_ref > 0.0);
-        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref, mu_crush: MU_CRUSH, reload_instant: KE_INSTANT_RATIO, reload_tau: RELOAD_TAU, series: true, density: PISTE_DENSITY, crushed_density: PISTE_CRUSHED }
+        Self { name, column, onset: 0.0, ke, mu_static, mu_kinetic, z_ref, mu_crush: MU_CRUSH, reload_instant: KE_INSTANT_RATIO, reload_tau: RELOAD_TAU, series: true, density: PISTE_DENSITY, crushed_density: PISTE_CRUSHED, top: None }
+    }
+
+    /// Loose snow of density ρ₀ (kg/m³), `depth` (m) deep as built, over
+    /// `base` (decision 0028, two layers): the base's layers in series with
+    /// the top's envelope ([`Self::new_snow_on`]'s law), with the friction
+    /// of the top (`mu_static`, `mu_kinetic`) going over to the base's
+    /// where a column's compacted top thins to a film
+    /// ([`Self::base_weight`]). Everything else is the base's: the reload
+    /// k_e (so the law turns into the base's as the top's depth goes to
+    /// zero), the bristle, the crushing friction and Theile's element.
+    /// The top's inertia (its ρ₀ and the ρ₁ of [`NEW_SNOW_PRESSURE`]) is
+    /// the whole column's. The base is a layered law without an onset or
+    /// an envelope of its own (Mössner's snows).
+    pub fn with_top(name: &'static str, base: &Snowpack, density: f64, depth: f64, mu_static: f64, mu_kinetic: f64) -> Self {
+        assert!(base.onset == 0.0 && base.column.envelope().is_none() && base.top.is_none(), "a top goes over a layered base without an onset or an envelope");
+        assert!(density > 0.0 && density < AG_RHO && depth > 0.0 && mu_static >= mu_kinetic && mu_kinetic >= 0.0);
+        let envelope = Envelope { depth, density, sigma_ref: AG_SIGMA, rate: AG_RATE, rho_ref: AG_RHO };
+        let column = ColumnLaw::with_envelope(base.column.layers().to_vec(), envelope);
+        let rho1 = (AG_RHO + det::ln(NEW_SNOW_PRESSURE / AG_SIGMA) / AG_RATE).max(density);
+        let top = Some(std::sync::Arc::new(Top { base: base.clone(), depth }));
+        Self { name, column, onset: envelope.onset(), mu_static, mu_kinetic, top, ..base.clone() }.with_density(density, rho1)
+    }
+    /// A pack with a top ([`Self::with_top`]) at a location where the top
+    /// is `d` (m) deep: its envelope scaled to d, the base itself where
+    /// there is none (d ≤ 0). A pack without a top is returned as it is.
+    pub fn at_depth(&self, d: f64) -> Snowpack {
+        match &self.top {
+            None => self.clone(),
+            Some(t) if d <= 0.0 => t.base.clone(),
+            Some(t) => Self { column: self.column.scaled(d / t.depth), ..self.clone() },
+        }
+    }
+    /// The weight of the base's friction under a column whose top was
+    /// compacted at virgin stress σ (Pa, past the onset): 2^(−t/t_f), t the
+    /// top's thickness left ([`ColumnLaw::remaining`]) and t_f
+    /// [`crate::obstacle::GROUND_FILM`], the film over which the ground's
+    /// friction takes over in 0028 (judgment call). 0 without a top.
+    #[inline]
+    pub fn base_weight(&self, sigma: f64) -> f64 {
+        if self.top.is_none() {
+            return 0.0;
+        }
+        det::exp(-self.column.remaining(sigma) * std::f64::consts::LN_2 / crate::obstacle::GROUND_FILM)
+    }
+    /// (μ_s, μ_k) with the base's taking a share `b` (0 … 1) under a top:
+    /// μ + (μ_base − μ)·b. Without a top, the pack's own, whatever `b`.
+    #[inline]
+    pub fn friction_with(&self, b: f64) -> (f64, f64) {
+        match &self.top {
+            None => (self.mu_static, self.mu_kinetic),
+            Some(t) => (self.mu_static + (t.base.mu_static - self.mu_static) * b, self.mu_kinetic + (t.base.mu_kinetic - self.mu_kinetic) * b),
+        }
     }
 
     /// The same snow with undisturbed density ρ₀ and crushed density ρ₁
@@ -258,6 +324,13 @@ impl Snowpack {
         let slope = column.max_slope();
         let ke = if slope < NEW_SNOW_KE { NEW_SNOW_KE } else { KE_FACTOR * slope };
         Self { onset: envelope.onset(), ..Self::new(name, column, ke, MU_STATIC, MU_KINETIC, Z_REF) }.with_density(density, rho1)
+    }
+    /// New snow of density ρ₀ (kg/m³), `depth` (m) deep as built, as a top
+    /// over `base` ([`Self::with_top`], 0028, two layers): its kinetic friction
+    /// [`NEW_SNOW_MU_KINETIC`], going over to the base's where the ski
+    /// presses its top thin; μ_s is [`MU_STATIC`], as every snow's.
+    pub fn new_snow_over(name: &'static str, base: &Snowpack, density: f64, depth: f64) -> Self {
+        Self::with_top(name, base, density, depth, MU_STATIC, NEW_SNOW_MU_KINETIC)
     }
     /// 10 cm of new snow at 100 kg/m³ on a groomed base: [`Self::new_snow`].
     pub fn new_snow_10() -> Self {
@@ -511,6 +584,18 @@ pub struct Kel {
 }
 
 impl ColumnEval<'_> {
+    /// Whether the snow has a top over a base (0028, two layers).
+    #[inline]
+    pub fn has_top(&self) -> bool {
+        self.pack.top.is_some()
+    }
+    /// The base's share of a column's friction under a top at pressure p,
+    /// from its crossing c: its top compacted at the larger of its virgin
+    /// stress now and at its memory ([`Snowpack::base_weight`]).
+    #[inline]
+    pub fn base_weight(&self, p: f64, c: &Cross) -> f64 {
+        self.pack.base_weight((p - self.onset).max(c.sig))
+    }
     /// Virgin pressure p_v(δ) and its slope, for δ at or past the
     /// crossing `c` (a nonlinear law's solve starts at σ*).
     #[inline]
@@ -1038,6 +1123,12 @@ pub const NEW_SNOW_BASE: f64 = 0.05e9;
 pub const NEW_SNOW_KE: f64 = 3e8;
 pub const MU_STATIC: f64 = 0.12;
 pub const MU_KINETIC: f64 = 0.04;
+/// A top of new snow's kinetic friction ([`Snowpack::new_snow_over`],
+/// 0028, two layers; judgment call): Wolfsperger, Meyer & Gilgien (2021)
+/// Table 5, skis on groomed new dry snow at −1…0 °C, 0.060 ± 0.008 (0.079
+/// in falling snow at −7 °C), against 0.042–0.059 on groomed winter snow
+/// and 0.026–0.037 on dry spring snow.
+pub const NEW_SNOW_MU_KINETIC: f64 = 0.06;
 pub const Z_REF: f64 = 0.2e-3;
 /// Crushing friction μ_c (Tada 2014; see [`Snowpack::mu_crush`]): the
 /// measured excess 0.19 less the face friction μ_k already in the model.
@@ -1064,17 +1155,21 @@ pub struct Snow {
     /// The column grids of the map's palette, one per entry (class k ≥ 1
     /// in `grids[k − 1]`), each at its snow's cell ([`Snow::set_map`]).
     pub grids: Vec<Columns>,
+    /// How deep the top layer lies where a snow has one (decision 0028,
+    /// two layers; [`Snowpack::with_top`]); none: each such snow at its own
+    /// depth as built.
+    pub top_depth: Option<cover::Cover>,
 }
 
 impl Snow {
     /// No snow: contact is disabled.
     pub fn none() -> Self {
-        Self { terrain: Terrain::None, relief: Relief::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None, map: None, grids: Vec::new() }
+        Self { terrain: Terrain::None, relief: Relief::None, pack: Snowpack::groomed(), columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None, map: None, grids: Vec::new(), top_depth: None }
     }
     /// Columns at the reference cell [`COLUMN_CELL`] (0.25 mm). At play,
     /// set the cell from the snow: `columns = Columns::new(pack.column_cell())`.
     pub fn new(terrain: Terrain, pack: Snowpack) -> Self {
-        Self { terrain, relief: Relief::None, pack, columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None, map: None, grids: Vec::new() }
+        Self { terrain, relief: Relief::None, pack, columns: Columns::new(COLUMN_CELL), obstacles: Default::default(), cover: None, map: None, grids: Vec::new(), top_depth: None }
     }
     /// The undisturbed surface's height at plan point (x, y), terrain and
     /// relief, for vertical columns (along the normal in the snow's frame,
@@ -1095,6 +1190,9 @@ impl Snow {
         }
         if let Some(m) = &mut self.map {
             m.shift(s.d);
+        }
+        if let Some(c) = &mut self.top_depth {
+            c.shift(s.d);
         }
         for g in self.grids.iter_mut() {
             let sk = s.at_cell(g.cell());
@@ -1146,6 +1244,16 @@ impl Snow {
     pub fn pack_of(&self, k: u8) -> &Snowpack {
         if k == 0 { &self.pack } else { &self.map.as_ref().expect("a class without a snow map").palette[k as usize - 1] }
     }
+    /// The snowpack of class k at plan point (x, y) where it differs from
+    /// [`Self::pack_of`]: a snow with a top, at the depth the top-depth
+    /// field gives there ([`Snowpack::at_depth`], 0028, two layers).
+    #[inline]
+    pub fn pack_at(&self, k: u8, x: f64, y: f64) -> Option<Snowpack> {
+        match (&self.top_depth, self.pack_of(k)) {
+            (Some(f), p) if p.top.is_some() => Some(p.at_depth(f.depth(x, y))),
+            _ => None,
+        }
+    }
     /// How many snowpacks the world holds: its own and the map's palette.
     pub fn classes(&self) -> usize {
         1 + self.map.as_ref().map_or(0, |m| m.palette.len())
@@ -1154,15 +1262,31 @@ impl Snow {
     /// work ([`Columns::finish`]), each patch written with the plastic
     /// sinkage the snow keeps under it.
     pub fn finish_step(&mut self) {
-        let Snow { columns, terrain, relief, pack, map, grids, .. } = self;
+        let Snow { columns, terrain, relief, pack, map, grids, top_depth, .. } = self;
         let depth = |x: f64, y: f64, z: f64| if relief.is_none() { terrain.height(x, y) } else { terrain.height(x, y) + relief.height(x, y) } - z;
-        let law = pack.column_eval_at(0.0, columns.last_step());
-        columns.finish(&|x: f64, y: f64, z: f64| law.swept_memory(depth(x, y, z)));
+        // A snow with a top under a top-depth field (0028, two layers) keeps the
+        // sinkage of its law at each column's own depth.
+        let memory = |p: &Snowpack, h: f64, x: f64, y: f64, b: f64| match top_depth.as_ref().filter(|_| p.top.is_some()) {
+            Some(f) => p.at_depth(f.depth(x, y)).column_eval_at(0.0, h).swept_memory(b),
+            None => p.column_eval_at(0.0, h).swept_memory(b),
+        };
+        let h = columns.last_step();
+        if pack.top.is_some() && top_depth.is_some() {
+            columns.finish(&|x: f64, y: f64, z: f64| memory(pack, h, x, y, depth(x, y, z)));
+        } else {
+            let law = pack.column_eval_at(0.0, h);
+            columns.finish(&|x: f64, y: f64, z: f64| law.swept_memory(depth(x, y, z)));
+        }
         // Each palette grid keeps the sinkage of its own snow.
         if let Some(m) = map {
             for (p, g) in m.palette.iter().zip(grids.iter_mut()) {
-                let law = p.column_eval_at(0.0, g.last_step());
-                g.finish(&|x: f64, y: f64, z: f64| law.swept_memory(depth(x, y, z)));
+                let h = g.last_step();
+                if p.top.is_some() && top_depth.is_some() {
+                    g.finish(&|x: f64, y: f64, z: f64| memory(p, h, x, y, depth(x, y, z)));
+                } else {
+                    let law = p.column_eval_at(0.0, h);
+                    g.finish(&|x: f64, y: f64, z: f64| law.swept_memory(depth(x, y, z)));
+                }
             }
         }
     }
@@ -1172,6 +1296,35 @@ impl Snow {
 mod tests {
     use super::*;
     use crate::math::Dual;
+
+    /// A top over a base (0028, two layers): none deep is the base itself;
+    /// the friction goes over to the base's as the compacted top thins,
+    /// and a snow without a top keeps its own whatever the share.
+    #[test]
+    fn top_over_base() {
+        let ice = Snowpack::glacier();
+        let top = Snowpack::new_snow_over("top", &ice, 100.0, 0.10);
+        assert_eq!(top.at_depth(0.0), ice);
+        assert_eq!(top.at_depth(0.10).column.scale(), 1.0);
+        assert_eq!(top.ke, ice.ke);
+        // The cell and step of a top as built are its own; where it thins
+        // they go to the base's (the world sets them from its thinnest).
+        assert!(top.column_cell() > ice.column_cell());
+        assert_eq!(top.at_depth(0.0).column_cell(), ice.column_cell());
+        assert_eq!(top.friction_with(0.0), (MU_STATIC, NEW_SNOW_MU_KINETIC));
+        assert_eq!(top.friction_with(1.0), (ice.mu_static, ice.mu_kinetic));
+        assert_eq!(ice.friction_with(0.7), (ice.mu_static, ice.mu_kinetic));
+        assert_eq!(ice.base_weight(1e6), 0.0);
+        // 10 cm compacts to ≥ 1.09 cm: the ski stays on snow. 2 mm to
+        // ≥ 0.22 mm: on the base, through a film.
+        let deep = top.at_depth(0.10);
+        assert!(deep.base_weight(1e9) < 0.025 && deep.base_weight(0.0) < 1e-10);
+        let dust = top.at_depth(0.002);
+        assert!(dust.base_weight(1e6) > 0.9 && dust.base_weight(0.0) < 0.51);
+        // More stress, a thinner top: more of the base.
+        let cm = top.at_depth(0.01);
+        assert!(cm.base_weight(1e3) < cm.base_weight(1e4) && cm.base_weight(1e4) < cm.base_weight(1e6));
+    }
 
     /// Snow by location (0028): each palette snow gets a grid at the world
     /// grid's cell times a power of two, at or below its own; a recentring

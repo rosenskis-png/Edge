@@ -39,7 +39,7 @@
 //! POOLSTAT=1 prints per-step phase times and the serial / pool split
 //! (`edge_core::stats`). STATIONLOG=1 prints per-station means (load,
 //! sideways and vertical force); PREDLOG=1 how far each accepted step lay
-//! from the solver's guess (`StepStats::guess_dev`). LOADTRACE=1 prints the summed load of every
+//! from the solver's guess (`StepStats::guess_dev`). TOPTRACE=1 the distance, speed and base share under a top every 10 ms. LOADTRACE=1 prints the summed load of every
 //! sampled step (second half) to stderr; STEPTRACE=1 the carriage's x, y,
 //! z, v_z and ω_z after every step, to stderr (to find where two builds part);
 //! MARK=path touches path when a scenario's settle ends, or at run step
@@ -57,6 +57,8 @@
 //! `obstacles`), and the ground's force reads with the obstacles'.
 //! SNOWMAP=name,at[,len,width,dy] puts another snow ahead (0028 stage 2;
 //! `snow_map`), on a grid of its own cell; the step takes the shorter.
+//! TOP=d0[,d1,at,len] sets the depth (cm) of a top layer of new snow by
+//! location ("topice", "topstuben"; 0028, two layers; `top_depth`).
 //!
 //! SET=free runs the free-running scenarios instead (`free_scenarios`:
 //! gravity and the edge hold alone, each for its own time), SET=all both.
@@ -194,6 +196,10 @@ fn snowpack(k: &str) -> Snowpack {
         "fhard" => Snowpack::federolf_hard(),
         "new10" => Snowpack::new_snow_10(),
         "new10ice" => Snowpack::new_snow_10_on_ice(),
+        // New snow as a top over a base (0028, two layers), 10 cm as built;
+        // TOP sets its depth by location.
+        "topice" => Snowpack::new_snow_over("New snow over ice (top)", &Snowpack::glacier(), 100.0, 0.10),
+        "topstuben" => Snowpack::new_snow_over("New snow over Stuben (top)", &snowpack("stuben"), 100.0, 0.10),
         _ => panic!("snow {k}"),
     }
 }
@@ -509,6 +515,40 @@ fn snow_map(c: &mut Corner) {
     println!("  snow map: {name} on a {} mm grid (the world's {} mm)", c.world.snow.grids[0].cell() * 1e3, c.world.snow.columns.cell() * 1e3);
 }
 
+/// A snow with a top at the least depth TOP gives it (0028, two layers); the
+/// snow itself without a top or without TOP.
+fn top_thinnest(pack: &Snowpack) -> Snowpack {
+    match envs("TOP") {
+        Some(v) if pack.top.is_some() => pack.at_depth(v.iter().take(2).fold(f64::INFINITY, |m, &d| m.min(d)) * 1e-2),
+        _ => pack.clone(),
+    }
+}
+
+/// TOP=d0[,d1,at,len] (cm; 0028, two layers): the depth of a snow's top layer
+/// ("topice", "topstuben"): d0 everywhere, or d0 to `at` m ahead of the
+/// skis' middle and from there in a straight ramp to d1 over `len` m (5),
+/// d1 beyond, on a field 0.1 m apart.
+fn top_depth(c: &mut Corner) {
+    let Some(v) = envs("TOP") else { return };
+    let d0 = v[0] * 1e-2;
+    c.world.snow.top_depth = Some(match v.get(1) {
+        None => edge_core::snow::cover::Cover::uniform(d0),
+        Some(&d1) => {
+            let d1 = d1 * 1e-2;
+            let (at, len) = (v.get(2).copied().unwrap_or(3.0), v.get(3).copied().unwrap_or(5.0));
+            let nodes: Vec<usize> = skis(c).iter().flat_map(|(m, _)| m.bodies.iter().copied()).collect();
+            let p = nodes.iter().fold(Vec3::ZERO, |a, &b| a + c.world.bodies[b].x) * (1.0 / nodes.len() as f64);
+            let (sp, x0, y0, nx, ny) = (0.1, p.x - 5.0, p.y - 15.0, 1251, 301);
+            let z = (0..nx * ny).map(|k| {
+                let x = x0 + (k % nx) as f64 * sp - p.x;
+                d0 + (d1 - d0) * ((x - at) / len).clamp(0.0, 1.0)
+            });
+            edge_core::snow::cover::Cover::new([x0, y0], std::sync::Arc::new(edge_core::snow::HeightField::new(nx, ny, sp, z.collect())))
+        }
+    });
+    println!("  top depth: {}", std::env::var("TOP").unwrap_or_default());
+}
+
 /// A skier's body against rigid obstacles, per collider sphere: stiffness
 /// (N/m) and Hunt–Crossley damping (s/m). Estimates (0027).
 const BODY_K: f64 = 5.0e4;
@@ -710,8 +750,11 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     // resolve (`Snowpack::step_limit`, 0010).
     // And split a step wherever the solve strays more than STRAY (κ; 4,
     // 0: never) contact widths from its guess (`World::max_stray`).
-    let stray = Some(env("STRAY").unwrap_or(STRAY_WIDTHS)).filter(|&k| k > 0.0).map(|k| k * pack.contact_width(ski.edge.radius, sc.edge.to_radians()));
-    let mut h_snow = pack.step_limit(ski.edge.radius, sc.edge.to_radians());
+    // A top whose depth varies (TOP, 0028, two layers): the step, cell and
+    // stray its thinnest place needs.
+    let thin = top_thinnest(&pack);
+    let stray = Some(env("STRAY").unwrap_or(STRAY_WIDTHS)).filter(|&k| k > 0.0).map(|k| k * thin.contact_width(ski.edge.radius, sc.edge.to_radians()));
+    let mut h_snow = thin.step_limit(ski.edge.radius, sc.edge.to_radians());
     // SNOWMAP: the step its other snow needs too (0028).
     if let Some(name) = std::env::var("SNOWMAP").ok().and_then(|v| v.split(',').next().map(String::from)) {
         h_snow = h_snow.min(snowpack(&name).step_limit(ski.edge.radius, sc.edge.to_radians()));
@@ -801,10 +844,11 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         // A cornice's wall holds no snow anyone skis: its landing slope
         // sets the cell (0024 stage 4).
         let steepest = corn.as_ref().map_or(c.world.snow.terrain.max_slope(), |v| v[1].to_radians());
-        let cell = c.world.snow.pack.plan_cell(steepest);
+        let cell = top_thinnest(&c.world.snow.pack).plan_cell(steepest);
         c.world.snow.columns = Columns::new(cell);
     }
     snow_map(&mut c);
+    top_depth(&mut c);
     // An old track across the path (the coarse blocks' memory test, 0024):
     // a band 70 mm wide of memory TRACK mm deep, at 30° to the launch
     // heading (+x), crossing the line TRACK_AT m (1.2) ahead of the body,
@@ -999,6 +1043,10 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         c.world.retry_log = Some(Vec::new());
     }
     let load_trace = std::env::var("LOADTRACE").is_ok();
+    // TOPTRACE=1: every 10 ms, the distance from the start (m), the speed
+    // (m/s) and the base's share of the friction under a top (0028, two
+    // layers), to stderr.
+    let top_trace = std::env::var("TOPTRACE").is_ok();
     let n = (t_run / h).round() as usize;
     let stats0 = edge_core::stats::snapshot();
     let per_frame = ((1.0 / 60.0) / h).round() as usize;
@@ -1018,6 +1066,9 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     let mut devs: Vec<f64> = Vec::new();
     let (mut st_acc, mut st_n): (Vec<[f64; 6]>, f64) = (Vec::new(), 0.0);
     let (mut l1, mut l2, mut nl) = (0.0, 0.0, 0.0);
+    // Second half: the load, and the part of it on the base's friction
+    // under a top (0028, two layers).
+    let mut base_load = (0.0, 0.0);
     let mut path_f = [0.0; 3];
     let (mut frame_wall, mut frame_n) = (0.0, 0);
     // RECORD: frames at 60 Hz from launch, and the path's plan bounds.
@@ -1239,6 +1290,17 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         if c.drive_mut().fallen.is_some() {
             break;
         }
+        if top_trace && i % ((0.01 / h).round() as usize).max(1) == 0 {
+            let (mut a, mut b) = (0.0, 0.0);
+            for (_, cid) in skis(&c) {
+                let l = c.world.system::<ColumnContact>(cid).last_load;
+                a += l.0;
+                b += l.1;
+            }
+            let bd = &c.world.bodies[c.carriage];
+            let d = c.world.origin + bd.x - start;
+            eprintln!("TOP {:.3} {:.3} {:.3} {:.3}", c.world.t, (d.x * d.x + d.y * d.y).sqrt(), bd.v.norm(), if a > 0.0 { b / a } else { f64::NAN });
+        }
         if i > n / 2 {
             let reps = c.contact().reports();
             let load: f64 = reps.iter().map(|r| r.load).sum();
@@ -1248,6 +1310,11 @@ fn run(sc: &Sc, t_run: f64) -> Out {
             l1 += load;
             l2 += load * load;
             nl += 1.0;
+            for (_, cid) in skis(&c) {
+                let (a, b) = c.world.system::<ColumnContact>(cid).last_load;
+                base_load.0 += a;
+                base_load.1 += b;
+            }
             let v = c.world.bodies[c.carriage].v;
             let vh = (v.x * v.x + v.y * v.y).sqrt();
             if vh > 0.1 {
@@ -1320,6 +1387,9 @@ fn run(sc: &Sc, t_run: f64) -> Out {
         for l in log.iter().take(3) {
             println!("  retry: {l}");
         }
+    }
+    if c.world.snow.pack.top.is_some() && base_load.0 > 0.0 {
+        println!("  base's share of the friction (second half, load-weighted): {:.3}", base_load.1 / base_load.0);
     }
     if pred_log && !devs.is_empty() {
         let n = devs.len();

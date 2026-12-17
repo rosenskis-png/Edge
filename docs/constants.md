@@ -163,6 +163,11 @@ Tuning these toward an outcome is forbidden (README principles). They change onl
 | Ground contact law and μ on rock | as obstacles | from 0027 | The ski's stiffness, damping and the rock pairs' μ in the table above |
 | A palette snow's grid cell (`Snow::set_map`) | its `plan_cell`, rounded down to the world grid's cell × 2ⁿ | numerical | Powers of two keep a recentring whole tiles in every grid |
 | Class grid in the bench (perfsuite `SNOWMAP`) | 0.5 m | bench | Places an edge precisely; a generator's would be 5–10 m |
+| A top of new snow's μ_k (`NEW_SNOW_MU_KINETIC`, two layers) | 0.06 | judgment call from data | Wolfsperger, Meyer & Gilgien 2021, Table 5: skis on groomed new dry snow 0.060 ± 0.008 (−1…0 °C), 0.079 ± 0.007 in falling snow (−7 °C); groomed winter snow 0.042–0.059, dry spring snow 0.026–0.037. Their coefficient includes compaction, which the columns add again: possibly counted twice in part. |
+| A top's μ_s | 0.12 (`MU_STATIC`) | provisional | As every snow's; unsourced |
+| Film over which the base's friction takes over under a top (two layers) | 2 mm (`GROUND_FILM`) | judgment call | The same film as the ground's (stage 1): w = 2^(−t/2 mm), t the top left under a column |
+| A top's reload, bristle, crushing friction, Theile element (`Snowpack::with_top`) | the base's | judgment call | The law turns into the base's as the top's depth goes to 0 |
+| Top-depth field in the bench (perfsuite `TOP`) | 0.1 m apart | bench | Uniform, or a straight ramp |
 
 ## Test rig (bench/src/rig.rs)
 Fixture properties of the testing machine, not of the ski or the snow. No source: chosen stiff enough not to dominate the ski's response.
