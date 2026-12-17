@@ -239,15 +239,34 @@ impl Snowpack {
     /// (depth ≳ the ski's width) is not modelled. The front leaves ρ₁ =
     /// ρ_f at [`NEW_SNOW_PRESSURE`].
     pub fn new_snow(name: &'static str, density: f64, depth: f64) -> Self {
-        assert!(density > 0.0 && density < AG_RHO && depth > 0.0);
+        Self::new_snow_on(name, density, depth, NEW_SNOW_BASE)
+    }
+    /// [`Self::new_snow`] over a base of hardening `base` (Pa/m): two
+    /// layers, the loose snow's envelope over the old snow or ice (0029).
+    /// The friction stays the snow's; the base's own friction, once the
+    /// ski presses through, is not represented.
+    pub fn new_snow_on(name: &'static str, density: f64, depth: f64, base: f64) -> Self {
+        assert!(density > 0.0 && density < AG_RHO && depth > 0.0 && base > 0.0);
         let envelope = Envelope { depth, density, sigma_ref: AG_SIGMA, rate: AG_RATE, rho_ref: AG_RHO };
-        let column = ColumnLaw::with_envelope(vec![Layer { hardness: NEW_SNOW_BASE, capacity: f64::INFINITY }], envelope);
+        let column = ColumnLaw::with_envelope(vec![Layer { hardness: base, capacity: f64::INFINITY }], envelope);
         let rho1 = (AG_RHO + det::ln(NEW_SNOW_PRESSURE / AG_SIGMA) / AG_RATE).max(density);
-        Self { onset: envelope.onset(), ..Self::new(name, column, NEW_SNOW_KE, MU_STATIC, MU_KINETIC, Z_REF) }.with_density(density, rho1)
+        // The reload must be stiffer than every virgin slope (`new`): the
+        // compacted snow's own, or over a base stiffer than that, the
+        // base's (KE_FACTOR, as Mössner's snows). Over ice the real reload
+        // is the compacted layer's, far softer; the law's form cannot hold
+        // a reload softer than the loading under it (0029).
+        let slope = column.max_slope();
+        let ke = if slope < NEW_SNOW_KE { NEW_SNOW_KE } else { KE_FACTOR * slope };
+        Self { onset: envelope.onset(), ..Self::new(name, column, ke, MU_STATIC, MU_KINETIC, Z_REF) }.with_density(density, rho1)
     }
     /// 10 cm of new snow at 100 kg/m³ on a groomed base: [`Self::new_snow`].
     pub fn new_snow_10() -> Self {
         Self::new_snow("New snow 10 cm, 100 kg/m³", 100.0, 0.10)
+    }
+    /// 10 cm of new snow at 100 kg/m³ on ice: Mössner's hardest snow,
+    /// the late-summer glacier (90 N/mm³), as the base (0029).
+    pub fn new_snow_10_on_ice() -> Self {
+        Self::new_snow_on("New snow 10 cm on ice", 100.0, 0.10, 90.0e9)
     }
     pub fn groomed() -> Self {
         Self::mossner("Groomed", 1.0e9)

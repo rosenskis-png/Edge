@@ -571,6 +571,13 @@ impl Moments {
 }
 
 
+/// How far (m) the frame point of a face's edge midpoint's anchor may lie
+/// from the edge's own midpoint before the face counts as folded (0029):
+/// far above the anchor map's departure from affine on smooth terrain
+/// (about sin φ·κ·L²/8, 2 mm at a 60° frame, κ 2 /m, L 10 cm), far below
+/// a lip's (tens of centimetres).
+const FOLD: f64 = 0.01;
+
 /// One element's sweep candidates, by row from `row0`: each row's runs of
 /// consecutive columns (first, last, offset of the first in `cands`).
 #[derive(Clone, Debug, Default)]
@@ -967,6 +974,23 @@ fn inside_cw(q: &[[f64; 2]; 3], x: f64, y: f64) -> bool {
         }
     }
     true
+}
+
+/// Is (x, y) within `tol` of triangle `t` (either orientation)? Each
+/// edge's line moved out by `tol`, and the bounding box grown by it (a
+/// degenerate triangle would otherwise take its whole line).
+fn near_tri(t: &[[f64; 2]; 3], x: f64, y: f64, tol: f64) -> bool {
+    let (lo, hi) = t.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+    if x < lo[0] - tol || x > hi[0] + tol || y < lo[1] - tol || y > hi[1] + tol {
+        return false;
+    }
+    let s = if cross2(t[1][0] - t[0][0], t[1][1] - t[0][1], t[2][0] - t[0][0], t[2][1] - t[0][1]) < 0.0 { -1.0 } else { 1.0 };
+    (0..3).all(|k| {
+        let (p, r) = (t[k], t[(k + 1) % 3]);
+        let (ex, ey) = (r[0] - p[0], r[1] - p[1]);
+        let l = (ex * ex + ey * ey).sqrt();
+        l == 0.0 || s * cross2(ex, ey, x - p[0], y - p[1]) >= -tol * l
+    })
 }
 
 /// Lower crease k of strip j (between faces k−1 and k): a point on it and
@@ -2039,6 +2063,31 @@ impl ColumnContact {
                     });
                     let floor = -(law.eps + 0.5 * slack * lmax * lmax + 1e-9);
                     let clip = !all_dual && gx.is_finite() && gy.is_finite();
+                    // A folded face (decision 0029): on curved terrain the
+                    // anchors' plan triangle stands for the face only while
+                    // the map from anchor to frame is near affine across
+                    // it. Over a lip one vertex's axis can pass the edge and
+                    // meet the wall far below, and the plan triangle then
+                    // holds columns whose axes miss the face by up to a
+                    // metre, read through its plane extrapolated (438 m
+                    // deep). Tested at the edges' midpoints; a fold takes
+                    // each column only within a cell of the face, in the
+                    // frame, and no blocks.
+                    let fold: Option<[[f64; 2]; 3]> = match &fr {
+                        Some(_) if !affine => {
+                            let tq = [[q[0].x, q[0].y], [q[1].x, q[1].y], [q[2].x, q[2].y]];
+                            (0..3)
+                                .any(|m| {
+                                    let n = (m + 1) % 3;
+                                    let (u, v, _) = col_pos(fr.as_ref(), 0.5 * (plan[m][0] + plan[n][0]), 0.5 * (plan[m][1] + plan[n][1]), snow);
+                                    let (du, dw) = (u - 0.5 * (tq[m][0] + tq[n][0]), v - 0.5 * (tq[m][1] + tq[n][1]));
+                                    let e2 = du * du + dw * dw;
+                                    e2.is_nan() || e2 > FOLD * FOLD
+                                })
+                                .then_some(tq)
+                        }
+                        _ => None,
+                    };
                     // Per edge, dx/dy (used only where the edge is not
                     // along a row), so that a row's span and range cost no
                     // division: thin faces along the ski cross many rows
@@ -2119,6 +2168,9 @@ impl ColumnContact {
                                     // On a slope, from here on the column is at
                                     // its anchor in the frame, at the surface.
                                     let (x, y, zg) = col_pos(fr.as_ref(), x, y, snow);
+                                    if fold.as_ref().is_some_and(|t| !near_tri(t, x, y, c)) {
+                                        continue;
+                                    }
                                     let (xr, yr) = (x - o_x, y - o_y);
                                     let (m, kr) = Self::column_state(&mut reader, &law, reload, decay, ii, jj);
                                     // Contact onset: the memory, or under the series
@@ -2220,12 +2272,14 @@ impl ColumnContact {
                     let slot = (j * nv + k) * 2 + t;
                     let ks = if coarse_ok {
                         let g = (gx * gx + gy * gy).sqrt();
-                        let mut ks = kmax;
+                        let mut ks = if fold.is_some() { 1 } else { kmax };
                         while ks > 1 && (g.is_nan() || g * ks as f64 * c > tol) {
                             ks -= 2;
                         }
                         out.strides[slot] = ks;
                         ks
+                    } else if fold.is_some() {
+                        1
                     } else {
                         out.strides[slot]
                     };

@@ -100,6 +100,16 @@ This is the single list of sources. The detail lives where each source is used: 
 | Hunt K.H., Crossley F.R.E. (1975). Coefficient of restitution interpreted as damping in vibroimpact. *J. Appl. Mech.* 42(2):440–445 | C | **form.** Damping proportional to penetration times its rate, (1 + 1.5·α·ẋ): continuous at first touch, restitution ≈ 1 − α·v | provenance (Obstacles); `obstacle.rs` |
 | Patton D.A. et al. (2020). Review of ski and snowboard injury mechanisms, *MLTJ* (nih.brage.unit.no) | W | **lead.** Collision speeds and outcomes for trees | 0027 |
 
+## Park features (rails, boxes): decision 0029
+| Source | Access | What we take | Where |
+|---|---|---|---|
+| Interstate Advanced Materials, UHMW spec sheet (interstateam.com/materialspecs/uhmw-specs-rev4.pdf) | F | **data (manufacturer).** UHMW on steel: dynamic 0.10–0.20, static 0.15–0.20 | constants (Obstacles) |
+| Röchling, Polystone M Slide (roechling.com, PE-UHMW 1000 pages) | F | **data (manufacturer).** Dynamic 0.07–0.10 on steel | constants (Obstacles) |
+| Mitsubishi Chemical Advanced Materials, TIVAR DrySlide data sheet (via polymershapes.com) | F | **data (manufacturer).** Dynamic 0.080 | constants (Obstacles) |
+| Artek, Duravar UHMW-PE technical guideline (via polymershapes.com; a copy on scribd.com) | F | **data (manufacturer).** UHMW on UHMW 0.20–0.30: the base on a box's top sheet | constants (Obstacles) |
+| Curbell Plastics, Friction and Wear white paper (curbellplastics.com) | F | **ctx.** Self-mated plastics run high | constants (Obstacles) |
+| Park-building FAQs: paskiandride.com, newschoolers.com, kitesurfingmag.com | F | **ctx (anecdotal).** Box tops of UHMW or HDPE, steel pipe coping, rails of about 2" pipe: the shapes only | 0029 |
+
 ## Expected behaviour (specification)
 | Source | Access | What we take | Where |
 |---|---|---|---|

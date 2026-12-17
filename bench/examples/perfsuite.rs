@@ -24,7 +24,7 @@
 //! step may stray from its guess before it is split; 4, 0: never), CELL (mm, the plan cell; default `Snowpack::plan_cell` at the terrain's steepest, 0024 stage 4), RING (mm), ROUND (µm), TOL, CHORD (0/1),
 //! FILTER (crease filter, cells), FDEPTH, INERTIA=0 (no crush-front momentum, 0021), NORMAL=0 (vertical columns on real slopes and curved terrain, as before 0024), KI (the reload's instantaneous ratio, 0019), SERIES=0 (the age rule, 0019, in place of Theile's series element per column, 0022), MUC and MUK (crushing and kinetic friction), V (m/s, overrides the speed; `bal` sets the speed
 //! whose centripetal demand the snow carries alone, v² = DEMAND·g·tan θ·R_e, after the settle),
-//! DEMAND (a carve's lateral demand as a share of g·tan θ; 0.5), EDGE (deg), LOAD (kg per ski), ERAD (µm, edge radius), FREE (no lateral drive force: the snow alone turns the ski), CN (N·s/m, a vertical damper
+//! DEMAND (a carve's lateral demand as a share of g·tan θ; 0.5), EDGE (deg), SLOPE (deg), LOAD (kg per ski), ERAD (µm, edge radius), FREE (no lateral drive force: the snow alone turns the ski), CN (N·s/m, a vertical damper
 //! on the carriage), DY (µm lateral offset of the
 //! rig against the grid), TRACK (mm: an old track's memory, a band 70 mm
 //! wide at 30° across the launch line, TRACK_AT m ahead; 1.2), CORD and LINE
@@ -49,7 +49,8 @@
 //! fall (the body's up axis past `corner::FALL_TILT` from the snow normal)
 //! ends a run: the drive lets go and the line reads "fell at".
 //! ROCK=height,length,width[,at,dy,yaw,round], JAG=height,len[,at,width,size,tilt,seed] (a strip of
-//! jagged rock: tilted blocks) and TREE=radius[,at,dy] add
+//! jagged rock: tilted blocks), CORNICE=drop,angle[,at] (a lip over a steep face, 0029), RAIL=radius,len,height[,at,dy,yaw,height2] (a round steel rail, 0029),
+//! BOX=len,width,height[,at,dy,steel] (a park box) and TREE=radius[,at,dy] add
 //! rigid obstacles (0027; `obstacles`), and the line then reads the
 //! contact; OBSTTRACE=1 prints it every 5 steps to stderr. COVER=mm and
 //! BAND=depth,at,len[,width,dy] give the snow a depth over rock (0028;
@@ -192,6 +193,7 @@ fn snowpack(k: &str) -> Snowpack {
         "favg" => Snowpack::federolf_average(),
         "fhard" => Snowpack::federolf_hard(),
         "new10" => Snowpack::new_snow_10(),
+        "new10ice" => Snowpack::new_snow_10_on_ice(),
         _ => panic!("snow {k}"),
     }
 }
@@ -211,6 +213,27 @@ fn roller(a: f64) -> Terrain {
             let u = (x0 + (k % nx) as f64 * d - xc) / w;
             let b = (1.0 - u * u).max(0.0);
             a * b * b * b
+        })
+        .collect();
+    Terrain::field(Vec3::new(x0, y0, 0.0), std::sync::Arc::new(HeightField::new(nx, ny, d, z)))
+}
+
+/// A cornice over a steep face (0029): flat snow to the lip `at` m ahead,
+/// an 80° wall down `drop` m below it (a height field holds no overhang;
+/// the skier leaves from the top, so only the lip and the landing count),
+/// then a slope of `angle` (rad) down. Control heights every `d` m over
+/// x −10…80 m, y −5…5 m: the spline rounds the lip over about 2d.
+fn cornice(drop: f64, angle: f64, at: f64, d: f64) -> Terrain {
+    use edge_core::snow::HeightField;
+    let (x0, y0) = (-10.0, -5.0);
+    let (nx, ny) = ((90.0 / d) as usize + 1, (10.0 / d) as usize + 1);
+    let tw = det::tan(80f64.to_radians());
+    let wall = drop / tw;
+    let ta = det::tan(angle);
+    let z: Vec<f64> = (0..nx * ny)
+        .map(|k| {
+            let x = x0 + (k % nx) as f64 * d;
+            if x <= at { 0.0 } else if x <= at + wall { -(x - at) * tw } else { -drop - (x - at - wall) * ta }
         })
         .collect();
     Terrain::field(Vec3::new(x0, y0, 0.0), std::sync::Arc::new(HeightField::new(nx, ny, d, z)))
@@ -388,6 +411,30 @@ fn obstacles(c: &mut Corner) -> Option<SystemId> {
             let top = c.world.snow.surface(x, y) + h * (0.4 + 0.6 * u());
             c.world.snow.obstacles.push(Obstacle::rock(Shape::RoundedBox { c: Vec3::new(x, y, top - up), rot, half, r }));
         }
+    }
+    // Park features (0029). RAIL=radius,len,height[,at,dy,yaw,height2]
+    // (mm; m; mm of its top above the snow; m along its axis from the skis'
+    // middle to its near end, 0.3; mm across, 0; degrees from +x, 0; mm at
+    // its far end, the same): a round steel rail, rising if height2 > height
+    // (a ride-on rail starts below the snow). BOX=len,width,height[,at,dy,steel] (m; m; mm; m ahead to its
+    // near end, 2; mm across, 0; 1 for a steel top): a box, polyethylene
+    // topped, rounded 10 mm.
+    if let Some(v) = envs("RAIL") {
+        let (r, len, h) = (v[0] * 1e-3, v[1], v[2] * 1e-3);
+        let (at, dy, yaw) = (v.get(3).copied().unwrap_or(0.3), v.get(4).copied().unwrap_or(0.0) * 1e-3, v.get(5).copied().unwrap_or(0.0).to_radians());
+        let (u, w) = (Vec3::new(edge_core::math::det::cos(yaw), edge_core::math::det::sin(yaw), 0.0), Vec3::new(-edge_core::math::det::sin(yaw), edge_core::math::det::cos(yaw), 0.0));
+        let h2 = v.get(6).copied().map_or(h, |x| x * 1e-3);
+        let (a, b) = (p + u * (at + r) + w * dy, p + u * (at + len - r) + w * dy);
+        let (za, zb) = (c.world.snow.surface(a.x, a.y) + h - r, c.world.snow.surface(b.x, b.y) + h2 - r);
+        c.world.snow.obstacles.push(Obstacle::rail(Vec3::new(a.x, a.y, za), Vec3::new(b.x, b.y, zb), r));
+    }
+    if let Some(v) = envs("BOX") {
+        let (len, wid, h) = (v[0], v[1], v[2] * 1e-3);
+        let (at, dy, steel) = (v.get(3).copied().unwrap_or(2.0), v.get(4).copied().unwrap_or(0.0) * 1e-3, v.get(5).copied().unwrap_or(0.0) > 0.0);
+        let (x, y) = (p.x + at + 0.5 * len, p.y + dy);
+        let r = 10e-3;
+        let sh = Shape::RoundedBox { c: Vec3::new(x, y, c.world.snow.surface(x, y) + h - 0.25), rot: Mat3::identity(), half: Vec3::new(0.5 * len - r, 0.5 * wid - r, 0.25 - r), r };
+        c.world.snow.obstacles.push(if steel { Obstacle::steel(sh) } else { Obstacle::park_box(sh) });
     }
     if let Some(v) = envs("TREE") {
         let (x, y) = (p.x + v.get(1).copied().unwrap_or(4.0), p.y + v.get(2).copied().unwrap_or(0.0) * 1e-3);
@@ -624,7 +671,7 @@ fn fit_slope(s: &[(f64, f64)], ta: f64, tb: f64) -> f64 {
 fn run(sc: &Sc, t_run: f64) -> Out {
     // V (m/s) overrides the scenario's speed (the time step stays its own).
     let h_speed: f64 = if sc.v > 20.0 { 1e-3 } else { 2e-3 };
-    let sc = &Sc { v: env("V").unwrap_or(sc.v), edge: env("EDGE").unwrap_or(sc.edge), load: env("LOAD").unwrap_or(sc.load), mode: match (sc.mode, env("DEMAND")) { (Mode::Carve(_), Some(k)) => Mode::Carve(k), (m, _) => m }, ..sc.clone() };
+    let sc = &Sc { v: env("V").unwrap_or(sc.v), edge: env("EDGE").unwrap_or(sc.edge), slope: env("SLOPE").unwrap_or(sc.slope), load: env("LOAD").unwrap_or(sc.load), mode: match (sc.mode, env("DEMAND")) { (Mode::Carve(_), Some(k)) => Mode::Carve(k), (m, _) => m }, ..sc.clone() };
     let ski = {
         // ERAD (µm): the edge radius, for the edge-sharpness study (0010).
         let mut d = mossner_ski("gs");
@@ -721,6 +768,13 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     if sc.roller != 0.0 {
         c.world.snow.terrain = roller(sc.roller * 1e-3);
     }
+    // CORNICE=drop,angle[,at,spacing] (m, degrees, m ahead: 4, m between
+    // control heights: 0.1, which rounds the lip over about 2×): a lip over a steep
+    // face (`cornice`), on level snow (SLOPE=0).
+    let corn = envs("CORNICE");
+    if let Some(v) = &corn {
+        c.world.snow.terrain = cornice(v[0], v[1].to_radians(), v.get(2).copied().unwrap_or(4.0), v.get(3).copied().unwrap_or(0.1));
+    }
     // A lateral offset (µm) of the whole rig against the column grid: at
     // launch the ski lies along the grid's rows, so this probes how its
     // edge line meets the cells.
@@ -744,7 +798,10 @@ fn run(sc: &Sc, t_run: f64) -> Out {
     if let Some(cell) = env("CELL") {
         c.world.snow.columns = Columns::new(cell * 1e-3);
     } else {
-        let cell = c.world.snow.pack.plan_cell(c.world.snow.terrain.max_slope());
+        // A cornice's wall holds no snow anyone skis: its landing slope
+        // sets the cell (0024 stage 4).
+        let steepest = corn.as_ref().map_or(c.world.snow.terrain.max_slope(), |v| v[1].to_radians());
+        let cell = c.world.snow.pack.plan_cell(steepest);
         c.world.snow.columns = Columns::new(cell);
     }
     snow_map(&mut c);
