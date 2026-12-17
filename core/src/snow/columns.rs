@@ -407,36 +407,47 @@ impl Columns {
             self.tiles.entry(k).or_default();
         }
         let (tiles, s) = (&self.tiles, self.step);
-        crate::world::par_map(lists.len(), |l| {
+        // In pieces of at most RAISE_PIECE entries, not one task per list:
+        // a ski's busiest element raises most of its columns, and one task
+        // for it would set the phase's time on any number of threads. Each
+        // write is an atomic max, so the pieces' order does not matter.
+        const RAISE_PIECE: usize = 4096;
+        let pieces: Vec<(usize, bool, usize)> = lists
+            .iter()
+            .enumerate()
+            .flat_map(|(l, list)| {
+                let (a, b) = (list.0.len().div_ceil(RAISE_PIECE), list.2.len().div_ceil(RAISE_PIECE));
+                (0..a).map(move |p| (l, false, p * RAISE_PIECE)).chain((0..b).map(move |p| (l, true, p * RAISE_PIECE)))
+            })
+            .collect();
+        crate::world::par_map(pieces.len(), |p| {
+            let (l, strains, start) = pieces[p];
             let mut cur: Option<((i64, i64), &Tile)> = None;
-            for &(i, j, v) in &lists[l].0 {
-                if v <= 0.0 {
-                    continue;
+            let mut tile_at = |ti: i64, tj: i64| match cur {
+                Some((k, t)) if k == (ti, tj) => t,
+                _ => {
+                    let t = &tiles[&(ti, tj)];
+                    cur = Some(((ti, tj), t));
+                    t
                 }
-                let ((ti, ii), (tj, jj)) = (split(i), split(j));
-                let tile = match cur {
-                    Some((k, t)) if k == (ti, tj) => t,
-                    _ => {
-                        let t = &tiles[&(ti, tj)];
-                        cur = Some(((ti, tj), t));
-                        t
+            };
+            if !strains {
+                let list = &lists[l].0;
+                for &(i, j, v) in &list[start..(start + RAISE_PIECE).min(list.len())] {
+                    if v <= 0.0 {
+                        continue;
                     }
-                };
-                tile.raise(jj * TILE as usize + ii, v, s);
-            }
-            // The series element's strains (decision 0022): every column in
-            // contact, crushed or not.
-            for &(i, j, x) in &lists[l].2 {
-                let ((ti, ii), (tj, jj)) = (split(i), split(j));
-                let tile = match cur {
-                    Some((k, t)) if k == (ti, tj) => t,
-                    _ => {
-                        let t = &tiles[&(ti, tj)];
-                        cur = Some(((ti, tj), t));
-                        t
-                    }
-                };
-                tile.write_x(jj * TILE as usize + ii, x, s);
+                    let ((ti, ii), (tj, jj)) = (split(i), split(j));
+                    tile_at(ti, tj).raise(jj * TILE as usize + ii, v, s);
+                }
+            } else {
+                // The series element's strains (decision 0022): every column
+                // in contact, crushed or not.
+                let list = &lists[l].2;
+                for &(i, j, x) in &list[start..(start + RAISE_PIECE).min(list.len())] {
+                    let ((ti, ii), (tj, jj)) = (split(i), split(j));
+                    tile_at(ti, tj).write_x(jj * TILE as usize + ii, x, s);
+                }
             }
         });
     }

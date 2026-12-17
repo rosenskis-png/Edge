@@ -122,6 +122,22 @@ impl Default for NewtonSettings {
     }
 }
 
+impl NewtonSettings {
+    /// The game's settings (Cottonwood, 2026-12-17): the default's, with
+    /// the velocity tolerance at 1e-8 m/s. The default's 1e-12 sits at the
+    /// round-off floor, which a skier on the interim mount (two skis, stiff
+    /// suspension and stops) does not reach: measured on a two-ski Stuben
+    /// glide, 65% of iterations corrected the velocity by less than 1e-8
+    /// m/s, and 42% of steps ran out of iterations and were halved. At
+    /// 1e-8 (a step's position to ~1e-11 m) no step is halved, iterations
+    /// per step fall from ~17 to 3.7, and 1e-7, 1e-8 and 1e-9 agree on the
+    /// glide's speed and position to 7 digits. The default stays the
+    /// reference (bench, goldens).
+    pub fn game() -> Self {
+        Self { tol_velocity: 1e-8, ..Self::default() }
+    }
+}
+
 struct Topology {
     var_of_body: Vec<Option<usize>>,
     body_of_var: Vec<BodyId>,
@@ -658,6 +674,7 @@ impl World {
         let states = self.states();
         let ctx = EvalCtx { t: self.t, h, snow: &self.snow };
         let tq = crate::stats::mark();
+        crate::system::run_stage(&self.systems, crate::system::Stage::Raise, &ctx, &states);
         crate::system::run_stage(&self.systems, crate::system::Stage::Commit, &ctx, &states);
         for s in self.systems.iter_mut() {
             s.commit(&ctx, &states);
@@ -842,6 +859,7 @@ impl World {
             let lin = Vec3::new(u[k][0], u[k][1], u[k][2]) * b.mass - p.ph - self.gravity * (b.mass * gh);
             g[k] = [lin.x, lin.y, lin.z, l.x - p.lh.x, l.y - p.lh.y, l.z - p.lh.z];
         }
+        crate::system::run_stage(&self.systems, crate::system::Stage::Eval, ctx, states);
         let terms = term_list(&self.systems);
         // In place on the workers, into outputs kept from call to call.
         let mut outs = F64_OUT.with(|b| b.take());
@@ -1099,6 +1117,7 @@ fn assemble_forces(
     mat: Option<&mut BlockMatrix>,
     first: Option<(usize, &FirstOut)>,
 ) {
+    crate::system::run_stage(systems, crate::system::Stage::Eval, ctx, states);
     let terms = term_list(systems);
     // Outputs: `first`'s (each sets its variable's G entry), then the terms'.
     let n0 = first.map_or(0, |f| f.0);

@@ -32,6 +32,13 @@ pub enum Stage {
     Begin,
     /// After it, ahead of [`ForceSystem::commit`].
     Commit,
+    /// After the solve, ahead of [`Stage::Commit`], at the accepted
+    /// states: work the commit's tasks share, in more pieces than they are.
+    Raise,
+    /// Before each evaluation of the terms (residual, or residual and
+    /// Jacobian), at the states they are evaluated at: work the terms
+    /// share, in more pieces than there are terms.
+    Eval,
 }
 
 /// Runs every system's tasks for `stage` in one pool job: a system's
