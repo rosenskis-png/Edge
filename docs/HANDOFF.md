@@ -117,7 +117,25 @@ docs/      this file, decisions, constants, provenance, references, validation;
 - **Crush-front momentum on** (0021, 2026-12-15, same suite and tool, off → on): summed ms/step +6 % (the contact evaluation +8 %, untouched phases +2 %), Newton iterations unchanged, model mean 0.77 → 0.80 of real time, worst 2.98 → 2.96, 12 → 10 scenarios above real time. (The off run reads above the 2026-12-10 numbers; the suite's scenarios and the VM's speed have moved since, so compare within a run pair.)
 - **The game's skier on the user's PC (2026-12-17; the edge-sim runtime's two skis on the interim mount; 16 cores, 8 threads):**
   - **Tolerance:** the default's 1e-12 is unreachable there: 65% of iterations corrected the velocity by under 1e-8 m/s, and 42% of steps ran out of iterations and were halved. `NewtonSettings::game()` (1e-8 m/s) removes the halving and cuts iterations from ~17 to 3.7 per step, about 3× cheaper. It agrees with 1e-7 and 1e-9 to 7 digits. The default stays the reference.
-  - **Pieces, same results bit for bit:** a ski's two long spans under the boot carried about 82% of the contact work, so four tasks set every evaluation's time. Each element's f64 pass now runs in 4 pieces on the pool (`Stage::Eval`: frozen passes by triangles, recordings by strips) and is merged exactly. The commit's raise lists run in pieces of 4096. Measured on a Stuben glide with the profiler on, 8.1 → 4.4 ms/step: residual and Jacobian 2.6 → 1.6, imprint 1.6 → 0.4. The goldens are identical at 1, 4, 16 and default threads, and so is the native identity digest. A clean timing waits for an idle PC (the game's own timing was running at the same time).
+  - **Pieces, same results bit for bit:**
+    - **Split heavy elements only.** A ski's two long spans under the boot can carry most of the contact, and then their tasks set every evaluation's time. An element whose last pass held at least `SPLIT_COLS` (8000) columns runs its f64 passes in 4 pieces on the pool (`Stage::Eval`: frozen passes by triangles, recordings by strips). An element whose last commit had at least `SPLIT_RAISE_COLS` (2000) series and block columns has its commit raises worked out in 4 pieces (`Stage::Raise`). The pieces are merged exactly. The imprint's raise lists also run in pieces of 4096 entries.
+    - **Why only heavy ones.** Splitting every element cost more than it saved on light ones: the 35° carve ran 35% slower, because each piece poses the whole element and the merge copies its lists.
+    - **Measured** (`TOLV=1e-8`, the PC idle, before → after, ms/step):
+
+      | Case | 8 threads | 16 threads |
+      |---|---|---|
+      | Stuben glide | 4.24 → 2.71 | 5.01 → 3.11 |
+      | 35° carve | 1.84 → 1.65 | 2.06 → 2.20 |
+      | 55° carve | 1.58 → 1.43 | 2.04 → 2.05 |
+      | Stop | 3.64 → 3.06 | 4.09 → 3.49 |
+      | Fresh-snow glide | 7.72 → 7.44 | 6.44 → 5.02 |
+      | Fresh-snow 35° carve | 8.51 → 8.44 | 7.14 → 6.04 |
+
+      Run to run the times vary by about 10%; compare within a pair.
+    - **Checks.** The digests are identical before and after. So are the goldens at 1, 2, 4, 16 and default threads, and the native identity digest.
+    - **Threads.** On Stuben, 8 threads beat 16. Fresh snow gains from 16.
+  - **Fresh snow's cost is the commit.** About 2.5 of 6 ms per step at 8 threads, 18 ms of task time. Nearly all of its ~53k block columns per step are loaded past their memory. Each needs the nonlinear law's crossing solve (Newton on exp/ln layers, ~0.35 µs). Next: keep each column's crossing with its memory, so an unchanged memory is not solved again.
+  - **Chord Newton** (`chord: true`) at 1e-8 needs a third more iterations for about the same time: no gain.
 - **The sweep's candidate store** (0010, 2026-12-15): candidates in a dense band of rows instead of a hashed and sorted map, same results bit for bit. Summed ms/step 229.8 → 182.0, desktop mean 0.80 → 0.65 of real time, worst 2.96 → 1.75 (the 45 m/s skid), 5 scenarios above real time (fast skids, the wave landings, ice, the 65° carve).
 - **A nonlinear column law** (0021, 2026-12-15; only `new_snow` has one): a column's crossing is solved once per recording and carries p_v(δ*) and its slope, and the frozen passes reuse it. A standing ski on new snow went 149 → 19.9 ms per step single-threaded, with the same roots. The piste presets are linear and untouched: golden identical, and the 43-scenario suite moved +4 % summed with every phase +2–8 %, the untouched ones (imprint, raise, factor) included, and iterations identical in 43 of 43, which is the VM's drift.
 - **Theile's series element on** (0022, 2026-12-15, same suite and tool, run back to back): summed ms/step 203.5 → 211.8 (+4.1 %), Newton iterations +3.0 %, model mean 0.72 → 0.74 of real time, worst 2.43 → 2.20, 8 → 9 scenarios above it. The age-rule run read 0.72 mean against the 0.65 above: the VM, between sessions.

@@ -726,6 +726,19 @@ struct Pass {
 /// threads. A recording splits by strips, a frozen pass by its triangles.
 const PIECES: usize = 4;
 
+/// The columns an element's last pass held for its f64 passes to run in
+/// pieces in the next step, and the columns of its last commit's series
+/// columns and blocks for its raises to: below these, splitting costs
+/// more than it saves (each piece poses the whole element and the merge
+/// copies the lists). Measured 2026-12-17 on the edge-sim runtime's two
+/// skis, 8 threads: the Stuben glide's two spans under the boot (18 and
+/// 32 thousand columns) ran 25% faster in pieces, while splitting every
+/// element of the 35° carve (3–4 thousand each) made it 35% slower. With
+/// these bounds every case measured ran as fast as unsplit or faster.
+/// Numerical, not physics: every path gives the same results bit for bit.
+const SPLIT_COLS: usize = 8000;
+const SPLIT_RAISE_COLS: usize = 2000;
+
 /// One piece of an element's f64 pass, computed by [`Stage::Eval`] ahead
 /// of the terms at the evaluation's pose (`key`), from the pass cache's
 /// lists of generation `generation`: a frozen pass over a run of the frozen
@@ -734,6 +747,22 @@ const PIECES: usize = 4;
 /// pieces, shifting their indices, into exactly the lists one pass over
 /// the whole element makes (every triangle's columns and sums are its
 /// own), or makes that pass itself where they do not match.
+/// One piece of an element's commit-time raises ([`Stage::Raise`]): from
+/// the pass cache's lists (`pass_key`, `generation`) at the commit's pose
+/// (`key`), the raises and Kelvin strains of a run of its series columns
+/// and blocks (`ColumnContact::expand_raises`). The commit appends the
+/// pieces in order, which is the list one run over them all makes, or
+/// makes that run itself where they do not match.
+#[derive(Default)]
+struct RaisePiece {
+    ok: bool,
+    key: [f64; 24],
+    pass_key: [f64; 24],
+    generation: u64,
+    raises: Vec<(i64, i64, f64)>,
+    xs: Vec<(i64, i64, f32)>,
+}
+
 #[derive(Default)]
 struct Piece {
     key: [f64; 24],
@@ -914,23 +943,28 @@ fn frozen_moved(f: &Frozen, vv: &[Vec3]) -> f64 {
     f.vv.iter().zip(vv.iter()).fold(0.0f64, |m, (a, b)| m.max((a.x - b.x).abs()).max((a.y - b.y).abs()).max((a.z - b.z).abs()))
 }
 
-/// Piece `c` of `f`'s triangles ([`PIECES`] runs of about equal columns).
-fn frozen_piece(f: &Frozen, c: usize) -> std::ops::Range<usize> {
-    let w = |t: &FrozenTri| (t.cols.1 - t.cols.0) + (t.special.1 - t.special.0) + 1;
-    let total: usize = f.tris.iter().map(w).sum();
+/// Piece `c` of `n` items of weights `w` ([`PIECES`] consecutive runs of
+/// about equal weight, together exactly 0..n).
+fn weighted_piece(n: usize, w: impl Fn(usize) -> usize, c: usize) -> std::ops::Range<usize> {
+    let total: usize = (0..n).map(&w).sum();
     let (lo, hi) = (total * c / PIECES, total * (c + 1) / PIECES);
-    let (mut start, mut end, mut acc) = (f.tris.len(), f.tris.len(), 0usize);
-    for (i, t) in f.tris.iter().enumerate() {
-        if start == f.tris.len() && acc >= lo {
+    let (mut start, mut end, mut acc) = (n, n, 0usize);
+    for i in 0..n {
+        if start == n && acc >= lo {
             start = i;
         }
         if acc >= hi {
             end = i;
             break;
         }
-        acc += w(t);
+        acc += w(i);
     }
     start.min(end)..end
+}
+
+/// Piece `c` of `f`'s triangles ([`PIECES`] runs of about equal columns).
+fn frozen_piece(f: &Frozen, c: usize) -> std::ops::Range<usize> {
+    weighted_piece(f.tris.len(), |i| (f.tris[i].cols.1 - f.tris[i].cols.0) + (f.tris[i].special.1 - f.tris[i].special.0) + 1, c)
 }
 
 /// Depth margin (m) of the frozen column lists: columns this far above
@@ -1011,6 +1045,15 @@ pub struct ColumnContact {
     /// Per element, [`PIECES`] pieces of its next f64 pass, computed ahead
     /// of the terms by [`Stage::Eval`] (see [`Piece`]).
     pieces: Vec<Vec<Mutex<Piece>>>,
+    /// Per element, [`PIECES`] pieces of its commit's column raises,
+    /// computed by [`Stage::Raise`] (see [`RaisePiece`]).
+    raise_pieces: Vec<Vec<Mutex<RaisePiece>>>,
+    /// Per element, this step: bit 1 if its f64 passes run in pieces,
+    /// bit 2 if its commit's raises do ([`SPLIT_COLS`]); and the elements
+    /// of each, in order, for the stages' tasks.
+    split: Vec<u8>,
+    split_eval: Vec<usize>,
+    split_raise: Vec<usize>,
     /// `begin_step` has run since the last commit: the commit evaluates on
     /// the sweeps and pass caches it sets up.
     begun: bool,
@@ -1188,6 +1231,10 @@ impl ColumnContact {
             staged: [AtomicBool::new(false), AtomicBool::new(false)],
             passes: (0..ne).map(|_| std::sync::RwLock::new(Pass::default())).collect(),
             pieces: (0..ne).map(|_| (0..PIECES).map(|_| Mutex::new(Piece::default())).collect()).collect(),
+            raise_pieces: (0..ne).map(|_| (0..PIECES).map(|_| Mutex::new(RaisePiece::default())).collect()).collect(),
+            split: vec![0; ne],
+            split_eval: Vec::new(),
+            split_raise: Vec::new(),
             begun: false,
             t: 0.0,
             reload: vec![Default::default()],
@@ -2842,6 +2889,104 @@ impl ColumnContact {
         (piece.key, piece.generation) = (key, pass.generation);
     }
 
+    /// The commit's raises and Kelvin strains (into `raises`, `xs`) of the
+    /// items `range` of the series columns `kraises` followed by the
+    /// blocks `braises`, in that order. Under the series element: each
+    /// column's state at the end of the step (0022), its strain where it
+    /// bears load. A block's columns, each as a plain column: its own
+    /// state and its own depth under the block's face, so the memory stays
+    /// that of the grid; only the pressure was sampled.
+    #[allow(clippy::too_many_arguments)]
+    fn expand_raises(&self, snow: &Snow, sw: &Sweep, kraises: &[KCol], braises: &[BRaise], range: std::ops::Range<usize>, raises: &mut Vec<(i64, i64, f64)>, xs: &mut Vec<(i64, i64, f32)>) {
+        let pack = elem_pack(snow, sw);
+        let (reload, decay) = (&self.reload[sw.snow as usize], &self.decay[sw.snow as usize]);
+        let law = pack.column_eval_at(self.settings.round, self.step_h);
+        let series = law.is_series();
+        let fr = sw.frame;
+        let nk = kraises.len();
+        for &KCol { ii, jj, dv, m, xe, c, load } in &kraises[range.start.min(nk)..range.end.min(nk)] {
+            let (v, x) = law.kel_commit(dv, m, xe, &c);
+            if v > m {
+                raises.push((ii, jj, v));
+            }
+            if load && dv > m + xe {
+                xs.push((ii, jj, x as f32));
+            }
+        }
+        let blocks = &braises[range.start.max(nk) - nk..range.end.max(nk) - nk];
+        if !blocks.is_empty() {
+            let mem = |x: f64, y: f64, z: f64| law.swept_memory(snow.surface(x, y) - z);
+            let (pressed, memory) = (|x: f64, y: f64| snow.relief.pressed(x, y), |b: f64| law.swept_memory(b));
+            let mut reader = snow.columns_of(sw.snow).reader_base(&mem, old_tracks(snow, &pressed, &memory));
+            let c = snow.columns_of(sw.snow).cell();
+            for &BRaise { ii, jj, b, x, y, zf, be, ga } in blocks {
+                b.each(ii, jj, |i, j| {
+                    let (xi, yi, zg) = col_pos(fr.as_ref(), (i as f64 + 0.5) * c, (j as f64 + 0.5) * c, snow);
+                    let dv = zg - (zf + be * (xi - x) + ga * (yi - y));
+                    let (m, kr) = Self::column_state(&mut reader, &law, reload, decay, i, j);
+                    let a0 = if series { m + kr } else { m };
+                    if dv <= a0 - law.eps {
+                        return;
+                    }
+                    if series {
+                        let (v, xk) = law.kel_commit(dv, m, kr, &law.cross(m));
+                        if v > m {
+                            raises.push((i, j, v));
+                        }
+                        if dv > m + kr {
+                            xs.push((i, j, xk as f32));
+                        }
+                    } else {
+                        let v = plastic(pack, dv);
+                        if v > m {
+                            raises.push((i, j, v));
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    /// [`Stage::Raise`], piece `c` of element `e` at the commit's `states`:
+    /// where the pass cache holds this pose, its run of the commit's
+    /// raises (`expand_raises`) into the piece. Reads the pass cache only.
+    fn raise_task(&self, e: usize, c: usize, ctx: &EvalCtx, states: &[BodyState<f64>]) {
+        let (a, b) = self.elem_states(e, states);
+        let key = pose_key(&a, &b);
+        let pass = self.passes[e].read().expect("pass cache");
+        let mut piece = self.raise_pieces[e][c].lock().expect("raise piece");
+        let piece = &mut *piece;
+        piece.ok = false;
+        let Some(pk) = pass.key.filter(|k| same_pose(k, &key)) else {
+            return;
+        };
+        let (nk, kr, br) = (pass.kraises.len(), &pass.kraises, &pass.braises);
+        let range = weighted_piece(nk + br.len(), |i| if i < nk { 1 } else { br[i - nk].b.n() as usize }, c);
+        piece.raises.clear();
+        piece.xs.clear();
+        self.expand_raises(ctx.snow, &self.sweeps[e], kr, br, range, &mut piece.raises, &mut piece.xs);
+        (piece.ok, piece.key, piece.pass_key, piece.generation) = (true, key, pk, pass.generation);
+    }
+
+    /// Where every raise piece of element `e` was made at this pose `key`
+    /// from the pass cache's lists as they are (`pass_now`: its key and
+    /// generation), their raises and strains appended to `col` in order.
+    fn take_raise_pieces(&self, e: usize, key: &[f64; 24], pass_now: (Option<[f64; 24]>, u64), col: &mut Collect) -> bool {
+        let Some(pk) = pass_now.0 else {
+            return false;
+        };
+        let bits = |a: &[f64; 24], b: &[f64; 24]| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits());
+        let pieces: Vec<_> = self.raise_pieces[e].iter().map(|m| m.lock().expect("raise piece")).collect();
+        if !pieces.iter().all(|p| p.ok && p.generation == pass_now.1 && bits(&p.key, key) && bits(&p.pass_key, &pk)) {
+            return false;
+        }
+        for p in &pieces {
+            col.raises.extend_from_slice(&p.raises);
+            col.xs.extend_from_slice(&p.xs);
+        }
+        true
+    }
+
     /// Where every piece of element `e` holds this pose's pass from the
     /// cache's lists (a frozen pass, or with `rec` a recording into it),
     /// the pieces merged into `pass` (and `rec`) in order, their indices
@@ -2901,7 +3046,6 @@ impl ColumnContact {
     fn eval<T: Real>(&self, e: usize, snow: &Snow, a: &BodyState<T>, b: &BodyState<T>, h: f64, sw: &Sweep, cache: Option<&std::sync::RwLock<Pass>>, mut collect: Option<&mut Collect>) -> ElemEval<T> {
         let el = &self.elems[e];
         let pack = elem_pack(snow, sw);
-        let (reload, decay) = (&self.reload[sw.snow as usize], &self.decay[sw.snow as usize]);
         let law = pack.column_eval_at(self.settings.round, self.step_h);
         let series = law.is_series();
         let topw = law.has_top();
@@ -2995,7 +3139,7 @@ impl ColumnContact {
         if !same || stale {
             match pass.frozen.take() {
                 Some(fr) if !stale => {
-                    if !self.merge_pieces(e, &key, pass, None, nr, nv) {
+                    if self.split[e] & 1 == 0 || !self.merge_pieces(e, &key, pass, None, nr, nv) {
                         self.frozen_pass(e, snow, h, &pv, &vv, &fr, pass, sw.frame, 0..fr.tris.len());
                     }
                     crate::stats::count(crate::stats::N_FROZEN, 1);
@@ -3006,7 +3150,7 @@ impl ColumnContact {
                     // Record anew, into the stale lists' allocations.
                     let mut fr = old.or_else(|| pass.spare.take()).unwrap_or_default();
                     fr.clear();
-                    if !self.merge_pieces(e, &key, pass, Some(&mut fr), nr, nv) {
+                    if self.split[e] & 1 == 0 || !self.merge_pieces(e, &key, pass, Some(&mut fr), nr, nv) {
                         self.f64_pass(e, snow, h, sw, &pv, &rvs, &vv, &creases, pass, Some(&mut fr), 0..nr - 1);
                     }
                     pass.generation += 1;
@@ -3028,6 +3172,7 @@ impl ColumnContact {
             pass.jac.resize(nr, None);
             pass.seeds = None;
         }
+        let pass_now = (pass.key, pass.generation);
         let Pass { tris, swept: sweptv, rel: relv, raises: praises, kraises: pkraises, braises: pbraises, ncols: pncols, max_sink: pmax, jac, seeds, .. } = pass;
         // A ring's pose Jacobian, computed once per pose.
         macro_rules! jac_of {
@@ -3115,49 +3260,10 @@ impl ColumnContact {
             // holds the max): only those pushed past it are raised.
             col.raises.extend(praises.iter().map(|&(ii, jj, dv, m)| (ii, jj, plastic(pack, dv), m)).filter(|r| r.2 > r.3).map(|(ii, jj, v, _)| (ii, jj, v)));
             // Under the series element: each column's state at the end of
-            // the step (0022), its strain where it bears load.
-            for &KCol { ii, jj, dv, m, xe, c, load } in pkraises.iter() {
-                let (v, x) = law.kel_commit(dv, m, xe, &c);
-                if v > m {
-                    col.raises.push((ii, jj, v));
-                }
-                if load && dv > m + xe {
-                    col.xs.push((ii, jj, x as f32));
-                }
-            }
-            // A block's columns, each as a plain column: its own state and
-            // its own depth under the block's face, so the memory stays
-            // that of the grid; only the pressure was sampled.
-            if !pbraises.is_empty() {
-                let mem = |x: f64, y: f64, z: f64| law.swept_memory(snow.surface(x, y) - z);
-                let (pressed, memory) = (|x: f64, y: f64| snow.relief.pressed(x, y), |b: f64| law.swept_memory(b));
-                let mut reader = snow.columns_of(sw.snow).reader_base(&mem, old_tracks(snow, &pressed, &memory));
-                let c = snow.columns_of(sw.snow).cell();
-                for &BRaise { ii, jj, b, x, y, zf, be, ga } in pbraises.iter() {
-                    b.each(ii, jj, |i, j| {
-                        let (xi, yi, zg) = col_pos(fr.as_ref(), (i as f64 + 0.5) * c, (j as f64 + 0.5) * c, snow);
-                        let dv = zg - (zf + be * (xi - x) + ga * (yi - y));
-                        let (m, kr) = Self::column_state(&mut reader, &law, reload, decay, i, j);
-                        let a0 = if series { m + kr } else { m };
-                        if dv <= a0 - law.eps {
-                            return;
-                        }
-                        if series {
-                            let (v, xk) = law.kel_commit(dv, m, kr, &law.cross(m));
-                            if v > m {
-                                col.raises.push((i, j, v));
-                            }
-                            if dv > m + kr {
-                                col.xs.push((i, j, xk as f32));
-                            }
-                        } else {
-                            let v = plastic(pack, dv);
-                            if v > m {
-                                col.raises.push((i, j, v));
-                            }
-                        }
-                    });
-                }
+            // the step (0022), its strain where it bears load; a block's
+            // columns, each as a plain column (`expand_raises`).
+            if self.split[e] & 2 == 0 || !self.take_raise_pieces(e, &key, pass_now, col) {
+                self.expand_raises(snow, sw, pkraises, pbraises, 0..pkraises.len() + pbraises.len(), &mut col.raises, &mut col.xs);
             }
         }
         for rec in tris.iter() {
@@ -3630,13 +3736,15 @@ impl ForceSystem for ColumnContact {
     }
     fn stage_tasks(&self, stage: Stage) -> usize {
         match stage {
-            Stage::Eval => self.elems.len() * PIECES,
+            Stage::Eval => self.split_eval.len() * PIECES,
+            Stage::Raise => self.split_raise.len() * PIECES,
             _ => self.elems.len(),
         }
     }
     fn stage_task(&self, stage: Stage, e: usize, ctx: &EvalCtx, states: &[BodyState<f64>]) {
         match stage {
-            Stage::Eval => return self.piece_task(e / PIECES, e % PIECES, ctx, states),
+            Stage::Eval => return self.piece_task(self.split_eval[e / PIECES], e % PIECES, ctx, states),
+            Stage::Raise => return self.raise_task(self.split_raise[e / PIECES], e % PIECES, ctx, states),
             Stage::Begin => self.begin_task(e, ctx, states),
             Stage::Commit => {
                 let out = self.commit_task(e, ctx, states);
@@ -3652,6 +3760,20 @@ impl ForceSystem for ColumnContact {
         // The new sweeps in; the old kept for their allocations.
         for (sw, buf) in self.sweeps.iter_mut().zip(self.sweep_buf.iter_mut()) {
             std::mem::swap(sw, buf.get_mut().expect("sweep"));
+        }
+        // Which elements run in pieces this step, from their last pass.
+        self.split_eval.clear();
+        self.split_raise.clear();
+        for (e, p) in self.passes.iter_mut().enumerate() {
+            let p = p.get_mut().expect("pass cache");
+            let raise_cols = p.kraises.len() + p.braises.iter().map(|b| b.b.n() as usize).sum::<usize>();
+            self.split[e] = u8::from(p.ncols >= SPLIT_COLS) | (u8::from(raise_cols >= SPLIT_RAISE_COLS) << 1);
+            if self.split[e] & 1 != 0 {
+                self.split_eval.push(e);
+            }
+            if self.split[e] & 2 != 0 {
+                self.split_raise.push(e);
+            }
         }
         for p in self.passes.iter_mut() {
             let p = p.get_mut().expect("pass cache");

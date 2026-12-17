@@ -674,6 +674,7 @@ impl World {
         let states = self.states();
         let ctx = EvalCtx { t: self.t, h, snow: &self.snow };
         let tq = crate::stats::mark();
+        crate::system::run_stage(&self.systems, crate::system::Stage::Raise, &ctx, &states);
         crate::system::run_stage(&self.systems, crate::system::Stage::Commit, &ctx, &states);
         for s in self.systems.iter_mut() {
             s.commit(&ctx, &states);
