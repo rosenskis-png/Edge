@@ -26,3 +26,7 @@ The physics review resolved the initial four requests. The loader omits groom ri
 ## Survey findings
 
 The unmodified direct control net fails the existing 20 cm route threshold by 25.2 mm on North Light. Please review that section as an authoring issue. The bivariate control net also produces stationary points absent from the immediate authored neighbourhood. The measurements and classification appear in [the survey audit](CLIFF-REVIEW.md). No core or snow law was changed.
+
+## Two-ski runtime review, 2026-12-17
+
+The [6c results](SIM-6C-REVIEW.md) show the two plate centres separating by metres on a held edge and during a stop. Please specify the shared body or stance model and a paired stop criterion. The release, linked reversal, sustained input and carver recentring ratio also need review. The approved game preset is active. On the strict recorded step sequence, game differs from strict by 2.34% in 35° end speed and 3.70% in radius, with both runs already far outside a plausible stance. The game side has left the physics and original test thresholds intact.
