@@ -44,6 +44,10 @@ use crate::system::{EvalCtx, ForceSystem, Shift, TermBodies};
 pub enum Material {
     Rock,
     Wood,
+    /// A park rail or a box's coping: steel tube or flat bar (0029).
+    Steel,
+    /// A park box's top sheet: UHMW or HDPE (0029).
+    Polyethylene,
 }
 
 /// What touches it.
@@ -65,6 +69,8 @@ pub enum Surface {
 ///   soft base is abraded.
 /// - Steel on steel, dry, 0.4–0.6 (handbook tables).
 /// - Granite on granite ≈ 0.95, corundum on granite ≈ 0.7, measured.
+/// - UHMWPE on steel, dynamic 0.07–0.20, and on UHMWPE 0.20–0.30
+///   (manufacturers' data, 0029).
 pub fn friction(s: Surface, m: Material) -> f64 {
     match (s, m) {
         (Surface::Base, Material::Rock) => 0.30,
@@ -75,6 +81,14 @@ pub fn friction(s: Surface, m: Material) -> f64 {
         (Surface::Steel, Material::Wood) => 0.35,
         (Surface::Plastic, Material::Wood) => 0.30,
         (Surface::Body, Material::Wood) => 0.40,
+        (Surface::Base, Material::Steel) => 0.10,
+        (Surface::Steel, Material::Steel) => 0.45,
+        (Surface::Plastic, Material::Steel) => 0.30,
+        (Surface::Body, Material::Steel) => 0.25,
+        (Surface::Base, Material::Polyethylene) => 0.25,
+        (Surface::Steel, Material::Polyethylene) => 0.20,
+        (Surface::Plastic, Material::Polyethylene) => 0.25,
+        (Surface::Body, Material::Polyethylene) => 0.25,
     }
 }
 
@@ -181,6 +195,20 @@ impl Obstacle {
     /// below the snow) up `height`.
     pub fn tree(foot: Vec3, height: f64, r: f64) -> Self {
         Self { shape: Shape::Capsule { a: foot, b: foot + Vec3::new(0.0, 0.0, height), r }, material: Material::Wood }
+    }
+    /// A round steel rail from a to b, of tube radius r (0029). A kinked
+    /// or curved rail is several, end to end: the capsules' round ends
+    /// meet without a step.
+    pub fn rail(a: Vec3, b: Vec3, r: f64) -> Self {
+        Self { shape: Shape::Capsule { a, b, r }, material: Material::Steel }
+    }
+    /// A steel flat-bar rail or a metal-topped box: a rounded box.
+    pub fn steel(shape: Shape) -> Self {
+        Self { shape, material: Material::Steel }
+    }
+    /// A park box with a polyethylene top: a rounded box (0029).
+    pub fn park_box(shape: Shape) -> Self {
+        Self { shape, material: Material::Polyethylene }
     }
 }
 

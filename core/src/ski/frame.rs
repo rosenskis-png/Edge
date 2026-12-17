@@ -5,6 +5,10 @@
 use crate::math::{Mat3, Real, Vec3};
 use crate::snow::terrain::Terrain;
 
+/// The depth [`Frame::plan_depth`] gives a point it cannot place (0029):
+/// 1 m above the surface, out of every contact's reach.
+pub const NO_DEPTH: f64 = -1.0;
+
 /// A rotation R taking the terrain's unit normal n to z, about a point o
 /// of the surface. A column keeps its place on the world's plan grid
 /// (anchor s = (x, y, z₀(x, y))), and its axis is n: in the frame the
@@ -167,6 +171,7 @@ impl Frame {
         let w = self.point_back(q);
         let n = self.n;
         let mut t = t0;
+        let mut last = f64::INFINITY;
         for _ in 0..16 {
             let (px, py) = (w.x + t * n.x, w.y + t * n.y);
             let (h, gx, gy) = terrain.height_gradient(px, py);
@@ -177,9 +182,18 @@ impl Frame {
             }
             let dt = -g / dg;
             t += dt;
-            if dt.abs() <= 1e-9 {
+            last = dt.abs();
+            if last <= 1e-9 {
                 break;
             }
+        }
+        // No answer (the last correction still over 10 µm: the axis grazes
+        // or misses the surface, a frame far from the surface's own normal
+        // past a lip, 0029: there it fires only on points in the air): the
+        // point reads as far above the snow, out of contact, never as deep
+        // in it.
+        if last > 1e-5 || !t.is_finite() {
+            return ([w.x, w.y], NO_DEPTH);
         }
         ([w.x + t * n.x, w.y + t * n.y], t)
     }
