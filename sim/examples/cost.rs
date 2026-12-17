@@ -1,3 +1,4 @@
+// Game solver preset, from world-sim 69eab36 and core 4cf8f0e (2026-12-17).
 // Brief 6c, physics draft 2026-12-17, from 98676e2 and HANDOFF 1866b57.
 // Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
@@ -6,7 +7,14 @@ use edge_core::snow::Snowpack;
 use edge_sim::{Config, Input, Runtime, Start};
 fn run() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if args == ["cells"] {
+    if args.first().is_some_and(|s| s == "cells") {
+        if args.len() > 2 {
+            return Err("usage: cost cells [default|game]".into());
+        }
+        let preset = args.get(1).map(String::as_str).unwrap_or("default");
+        if !matches!(preset, "default" | "game") {
+            return Err("use default or game".into());
+        }
         let package = edge_world::World::open(
             std::env::var("EDGE_WORLD_PACKAGE").map_err(|_| "set EDGE_WORLD_PACKAGE")?,
         )?;
@@ -30,7 +38,12 @@ fn run() -> Result<(), String> {
                     let d = region.snow.columns_of(k as u8).cell();
                     print!("{label},");
                     if let Err(e) = measure(
-                        &[snow.to_string(), case.to_string(), "4".to_string()],
+                        &[
+                            snow.to_string(),
+                            case.to_string(),
+                            "4".to_string(),
+                            preset.to_string(),
+                        ],
                         Some(d),
                     ) {
                         eprintln!("{label} {snow} {case} {e}");
@@ -50,7 +63,7 @@ fn run() -> Result<(), String> {
 fn measure(args: &[String], cell: Option<f64>) -> Result<(), String> {
     if !(3..=4).contains(&args.len()) {
         return Err(
-            "usage: cost stuben|new_snow_10 glide|carve35|carve55|stop|mirror|across|band seconds [default|1e-6]"
+            "usage: cost stuben|new_snow_10 glide|carve35|carve55|stop|mirror|across|band seconds [default|game]"
                 .into(),
         );
     }
@@ -64,11 +77,11 @@ fn measure(args: &[String], cell: Option<f64>) -> Result<(), String> {
         return Err("expected a positive duration".into());
     }
     let tol = args.get(3).map(String::as_str).unwrap_or("default");
-    if !matches!(tol, "default" | "1e-6") {
-        return Err("use default or 1e-6".into());
+    if !matches!(tol, "default" | "game") {
+        return Err("use default or game".into());
     }
     let config = Config {
-        trial_1e6: tol == "1e-6",
+        play: tol == "game",
         ..Config::default()
     };
     let mut r = if let Some(c) = cell {
@@ -138,7 +151,7 @@ fn measure(args: &[String], cell: Option<f64>) -> Result<(), String> {
     let secs = now.elapsed().as_secs_f64();
     let (iterations, trials) = r.work().unwrap();
     println!(
-        "{},{},{},{:.6},{},{:.6},{:.6},{:.6},{},{},{:.4},{:.4},{},{:.4},{},{},{},{:.8},{},{},{},{}",
+        "{},{},{},{:.6},{},{:.6},{:.6},{:.6},{},{},{:.4},{:.4},{},{:.4},{},{},{},{:.8},{},{},{},{},{:016x}",
         args[0],
         args[1],
         std::env::var("EDGE_THREADS").unwrap_or_else(|_| "auto".to_owned()),
@@ -164,7 +177,8 @@ fn measure(args: &[String], cell: Option<f64>) -> Result<(), String> {
         tol,
         r.deep_steps,
         r.max_depth,
-        r.settle_deep
+        r.settle_deep,
+        r.state_digest()
     );
     if std::env::var_os("POOLSTAT").is_some() {
         let stats = edge_core::stats::snapshot().since(&start_stats);

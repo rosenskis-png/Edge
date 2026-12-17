@@ -1,3 +1,4 @@
+// Game solver preset, from world-sim 69eab36 and core 4cf8f0e (2026-12-17).
 // Brief 6c, physics draft 2026-12-17, from 98676e2 and HANDOFF 1866b57.
 // Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
@@ -86,30 +87,17 @@ fn ramp(deg: f64, speed: f64, config: Config) -> Runtime {
     Runtime::spawn(snow, vec![], config, start(speed), 0.).unwrap()
 }
 fn digest(r: &Runtime) -> u64 {
-    let mut h = 14695981039346656037u64;
-    let mut add = |x: f64| {
-        h = (h ^ x.to_bits()).wrapping_mul(1099511628211);
-    };
-    add(r.time);
-    add(r.w.h());
-    for b in &r.w.bodies {
-        for v in [b.x + r.w.origin, b.v, b.w] {
-            for x in v.to_array() {
-                add(x)
-            }
-        }
-        for x in [b.q.w, b.q.x, b.q.y, b.q.z] {
-            add(x)
-        }
-    }
-    for u in &r.units {
-        add(u.target);
-        for a in r.w.system::<ColumnContact>(u.contact).reports() {
-            add(a.load);
-            add(a.max_sinkage);
-        }
-    }
-    h
+    r.state_digest()
+}
+#[test]
+fn game_preset_only_changes_velocity_tolerance() {
+    let reference = flat(15., false);
+    let mut expected = NewtonSettings::default();
+    assert_eq!(reference.w.newton, expected);
+    expected.tol_velocity = 1e-8;
+    let game = flat(15., true);
+    assert_eq!(game.w.newton, expected);
+    assert_eq!(game.w.newton, NewtonSettings::game());
 }
 #[test]
 fn air_and_momentum() {
@@ -559,13 +547,12 @@ fn tolerance() {
         // Identical strict settlement and launch. The only change is the
         // solver tolerance for the timed trajectory. The strict forced
         // control verifies the BDF history at every recorded split.
-        for label in ["reference", "check", "1e-6"] {
+        for label in ["reference", "check", "game"] {
             let mut r = flat(15., false);
             let hash = digest(&r);
             assert_eq!(*initial.get_or_insert(hash), hash);
-            if label == "1e-6" {
-                r.w.newton.tol_velocity = TRIAL;
-                r.w.newton.tol_residual = TRIAL;
+            if label == "game" {
+                r.w.newton = NewtonSettings::game();
             }
             r.count_work();
             let mut path = [Vec3::ZERO; 3];
@@ -651,7 +638,7 @@ fn tolerance() {
             if label == "reference" {
                 baseline = Some(metrics);
             }
-            if label == "1e-6" {
+            if label == "game" {
                 let reference = baseline.unwrap();
                 let error = |i: usize| (metrics[i] / reference[i] - 1.).abs();
                 let qualifies = if stop {
@@ -659,7 +646,7 @@ fn tolerance() {
                 } else {
                     error(0) <= 0.001 && error(1) <= 0.001
                 };
-                eprintln!("stop={stop} measured accuracy gate {qualifies}");
+                eprintln!("stop={stop} historical 6c comparison {qualifies}");
             }
             if stop && hit.is_none() {
                 pass = false;

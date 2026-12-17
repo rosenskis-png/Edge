@@ -1,3 +1,4 @@
+// Game solver preset, from world-sim 69eab36 and core 4cf8f0e (2026-12-17).
 // Brief 6c, physics draft 2026-12-17, from 98676e2 and HANDOFF 1866b57.
 // Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
@@ -12,7 +13,7 @@ use edge_core::{
     obstacle::{ObstacleContact, ObstacleLaw},
     ski::ColumnContact,
     snow::{Columns, Snow, Snowpack, Terrain},
-    world::{SystemId, World},
+    world::{NewtonSettings, SystemId, World},
 };
 use mount::{Mount, Unit, build};
 #[repr(C)]
@@ -34,15 +35,10 @@ pub struct Start {
 #[derive(Clone, Copy, Default)]
 pub struct Config {
     pub play: bool,
-    /// Brief 6c measurement only. Never selected by edge_sim_create.
-    #[doc(hidden)]
-    pub trial_1e6: bool,
-
     pub race: bool,
     pub delay: f64,
     pub pitch: f64,
 }
-const TRIAL: f64 = 1e-6; // interim, unsourced (physics, 2026-12-17)
 pub struct Runtime {
     scene: Option<stream::Scene>,
     track_ids: Vec<u32>,
@@ -66,6 +62,34 @@ pub struct Runtime {
     pub ids: Vec<u64>,
 }
 impl Runtime {
+    /// End-state parity check for the timing example and replay tests.
+    /// Includes body kinematics, targets and contact reports, not private solver storage.
+    pub fn state_digest(&self) -> u64 {
+        let mut h = 14695981039346656037u64;
+        let mut add = |x: f64| {
+            h = (h ^ x.to_bits()).wrapping_mul(1099511628211);
+        };
+        add(self.time);
+        add(self.w.h());
+        for b in &self.w.bodies {
+            for v in [b.x + self.w.origin, b.v, b.w] {
+                for x in v.to_array() {
+                    add(x)
+                }
+            }
+            for x in [b.q.w, b.q.x, b.q.y, b.q.z] {
+                add(x)
+            }
+        }
+        for u in &self.units {
+            add(u.target);
+            for a in self.w.system::<ColumnContact>(u.contact).reports() {
+                add(a.load);
+                add(a.max_sinkage);
+            }
+        }
+        h
+    }
     /// For an untraced, full Newton benchmark only. This counter observes
     /// the first slider drag evaluation. No forces or solver inputs change.
     pub fn count_work(&mut self) {
@@ -111,13 +135,8 @@ impl Runtime {
         initial: f64,
     ) -> Result<Self, String> {
         let mut w = World::new(1. / 750.);
-        if config.trial_1e6 {
-            w.newton.tol_velocity = TRIAL;
-            w.newton.tol_residual = TRIAL;
-        } else if config.play {
-            // Retain the prior opt-in until the matched-step gate passes.
-            w.newton.tol_velocity = 1e-3;
-            w.newton.tol_residual = 1e-3;
+        if config.play {
+            w.newton = NewtonSettings::game();
         }
         w.recentre = Some(256.);
         w.snow = snow;

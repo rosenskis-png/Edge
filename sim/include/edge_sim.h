@@ -1,3 +1,4 @@
+// Game solver preset, from world-sim 69eab36 and core 4cf8f0e (2026-12-17).
 // Brief 6b (physics, 2026-12-17), ported from bce9054 per HANDOFF 75f08f5.
 // Physics review draft, Brief 6 (2026-12-17). Interim mount from descent/src/single.rs 7071c29.
 // Runtime against edge-core cf01b4e and edge-world 15d993d. No solver changes.
@@ -18,7 +19,7 @@ enum { EDGE_SIM_OK=0, EDGE_SIM_INVALID=1, EDGE_SIM_HANDLE=2,
 enum { EDGE_SIM_HIGH_EDGE=1, EDGE_SIM_STALLED=2, EDGE_SIM_OBSTACLE=4, EDGE_SIM_FALLEN=8 };
 enum { EDGE_SIM_NODES=64, EDGE_SIM_CONTACTS=128, EDGE_SIM_TILE_SIDE=16 };
 typedef struct {
-    uint32_t version, play, race, reserved; /* 1, tolerance 1e-3 vs core (1/0), GS vs CA (1/0), 0 */
+    uint32_t version, play, race, reserved; /* 1, game vs default (1/0), game sets velocity 1e-8 and keeps the core residual, GS vs CA (1/0), 0 */
     double delay_s, pitch_nm;
 } EdgeSimConfig;
 typedef struct {
