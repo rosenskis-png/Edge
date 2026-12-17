@@ -10,7 +10,11 @@ The user is opening a new thread to give Claude access to the game codebase (the
 - **The Cottonwood runtime (later, 2026-12-17).**
   - The game's edge-sim crate is on `codex/world-sim`, reviewed through Brief 6c below.
   - Main has the core speed work: pieces gated to heavy elements, and `NewtonSettings::game()`.
-  - **Next: Brief 6d (item 17), one body on two legs.** Today's two skis are two independent skiers.
+  - **Brief 6d (item 17), one body on two legs: done and reviewed.** Brief 6e (diagnostics) traces the falls on quick edge changes.
+  - **Brief 7, skiing Cottonwood in Unreal: started 2026-12-17 (the user: start it now, alongside 6e).** An `FEdgeLive`-style thread drives `edge_sim.dll` (one library with `edge_world_*` and `edge_sim_*`), behind a launch switch beside the old `edge_descent` path.
+    - **The game decides the request; the physics decides what it does.** No forces, corrections, resets or assists in game code. Requests for physics changes go to `descent/REQUESTS.md`.
+    - **The display never runs ahead of the physics.** When the simulation is slower than real time, game time slows, and the game shows the physics speed.
+    - A fall is the `FALLEN` flag, then a reset. What happens on a reset is the game's call.
   - The user's goal for snow is sliders with smooth transitions, not presets, across the map and over time. Proposed in [0030](decisions/0030-continuous-snow.md), not built. The user chose its four sliders: firmness, new snow depth, new snow weight and glide.
 - **The game code review is done** (2026-12-17, "The game: physics review" below, `codex/pc-launch` at 7071c29). Fourteen departures are recorded. The Cottonwood integration takes none of the game's snow, cell or collision choices. `descent/CORE-DELTA.md` (requested from the game agent) will list the game branch's own core edits for possible ports.
 - **What the game still needs from the physics,** ranked under "Open" below. The big ones:
