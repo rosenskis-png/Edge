@@ -10,7 +10,11 @@ The user is opening a new thread to give Claude access to the game codebase (the
 - **The Cottonwood runtime (later, 2026-12-17).**
   - The game's edge-sim crate is on `codex/world-sim`, reviewed through Brief 6c below.
   - Main has the core speed work: pieces gated to heavy elements, and `NewtonSettings::game()`.
-  - **Next: Brief 6d (item 17), one body on two legs.** Today's two skis are two independent skiers.
+  - **Brief 6d (item 17), one body on two legs: done and reviewed.** Brief 6e (diagnostics) traces the falls on quick edge changes.
+  - **Brief 7, skiing Cottonwood in Unreal: started 2026-12-17 (the user: start it now, alongside 6e).** An `FEdgeLive`-style thread drives `edge_sim.dll` (one library with `edge_world_*` and `edge_sim_*`), behind a launch switch beside the old `edge_descent` path.
+    - **The game decides the request; the physics decides what it does.** No forces, corrections, resets or assists in game code. Requests for physics changes go to `descent/REQUESTS.md`.
+    - **The display never runs ahead of the physics.** When the simulation is slower than real time, game time slows, and the game shows the physics speed.
+    - A fall is the `FALLEN` flag, then a reset. What happens on a reset is the game's call.
   - The user's goal for snow is sliders with smooth transitions, not presets, across the map and over time ([0030](decisions/0030-continuous-snow.md)). The user chose its four sliders: firmness, new snow depth, new snow weight and glide.
     - **Stage A (state by place) is built and measured on `claude/continuous-snow`** (2026-12-17, not merged: merging is the user's call). It has state fields, a law per element, and grids by band with memory carried across. It is off without fields.
     - Stages B (over time) and C (weather) are not built.
@@ -309,6 +313,22 @@ Play (`NewtonSettings::game()`) is in. It saves 43% of wall time on Stuben at 8 
   - Decision 0028's grid per class, each at its own cell, does not carry over to continuous snow. That needs one grid fine enough for the stiffest snow present, or a grid that varies, with parameters by place. A track pressed before the snow changes keeps its memory.
   - Across the map and over time (the user, asked: both). Proposed in [0030](decisions/0030-continuous-snow.md).
   - **Stage A built on `claude/continuous-snow`** (2026-12-17). The game sets state fields (`Snow::set_state`) and calls `StateFields::step_limit_near` with its reach for the step. It never builds a law itself.
+
+### Brief 6d review (2026-12-17, `codex/world-sim` 98a9b82 / 42e2832)
+One body on two legs works. The skis stay together, and the play tolerance is settled.
+- **Stance holds.** Across the lean axis, the legs' relative displacement peaks at 1.99 mm.
+  - The 361 mm plate spacing in the strict 55° hold is the legs' length difference along ℓ: 287 mm, with both legs near their ±150 mm stops. That is the long leg and short leg of a deep lean, not drift.
+  - My 1 cm criterion on the 3D spacing was wrong. **The criterion is 10 mm across ℓ.** Leg travel is reported against the stops.
+- **Play is settled.** On matched steps, play differs from strict by 2.5·10⁻¹² m/s in carve speed, 1.3·10⁻¹¹ m in radius and 2.7·10⁻¹² m in stop distance.
+  - The 6c differences (2.3%) were the separating fixture.
+  - The one-ulp control at B.x = 2.9·10⁻⁶ m was absorbed, since its ulp is about 4·10⁻²² m. It was inconclusive, and is not needed.
+- **Paired stop:** 34.2 m in 4.44 s from 15 m/s, a mean of 0.35 g. Plausible for a skidded stop, and the first paired stop measured.
+- **The origin ratio of 21.8 is the strict tolerance's floor.** The shifted arm split 702 steps against 309 and 292. The floor grows with |x|, so a run shifted back near the origin must meet 10⁻¹² where the unshifted one, far out, need not, and it takes another step history. **Rerun at play,** where the floor does not bind.
+- **The falls are unchanged from 6c:** the 8° rotary at 2.70 s, the reversal at 1.53 s and the 20 s run at 18.57 s. In each, both skis end near 78° of edge with no legal step.
+  - Hypothesis, not checked: the swing coupling (2 × 4500 N·m/rad) is stronger than the roll PD (capped at 120·contact N·m), so B's tilt sets the edge, and nothing balances B's tilt (ℓ only directs the legs' push).
+  - Trace before changing anything.
+- **Releases end near 4.7° at step 101,** against the 1° criterion. Report the edge over time.
+- **Cost, play, 8 threads on Stuben:** 1.05–1.5× real time; the 55° carve 2.1× (its step is shorter at high edge). Fresh snow on 16 threads: 2.1–8.3×.
 
 ## Next
 **The snow cover (2026-12-16, [0028](decisions/0028-snow-cover-and-ground.md), on `main` since 2026-12-16).** It departs from validated physics with marked judgment calls; the user chose to build the game integration on it. - **Stage 1, the ground under the snow:** a depth field over an implied ground, which is rigid where the crush front meets it, with friction from rock to snow through the crushed layer. The hard piste never reaches the ground under 20 mm. 5 cm of new snow rides on the ground with snow friction. A bare rock band in powder hits at 2.7 kN.
