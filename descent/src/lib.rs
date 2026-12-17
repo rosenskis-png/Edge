@@ -1,4 +1,8 @@
 pub mod single;
+#[cfg(not(target_arch="wasm32"))]
+mod bridge;
+#[cfg(not(target_arch="wasm32"))]
+mod course;
 use single::{Config, Single, Yaw};
 pub const SIZE: usize = 37+4*15;
 pub struct Run {
@@ -13,6 +17,20 @@ impl Run {
             ..Config::default()
         })?;
         Ok(Self {sim, assist:true, frame: [0.; SIZE]})
+    }
+    /// Willow's mean fall line. The Unreal course transform maps this fixed plane
+    /// into the glade. Use the shorter carver and a rolling, traversing start.
+    pub fn willow() -> Result<Self, String> {
+        let sim = Single::new(Config {
+            race_ski: false,
+            slope: 0.137_f64.atan(),
+            speed: 5.65,
+            traverse: (-32_f64).to_radians(),
+            yaw: Yaw::Player,
+            spring: 45.,
+            ..Config::default()
+        })?;
+        Ok(Self {sim, assist: true, frame: [0.; SIZE]})
     }
     pub fn tick(&mut self, steps: usize, edge: f64, rotary: f64, stance: f64) -> Result<(),String> {
         self.sim.cfg.stance = stance.clamp(-1.,1.);

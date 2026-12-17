@@ -303,12 +303,16 @@ fn velocity(w: &World, m: &Mount) -> Vec3 {
 }
 impl Single {
     pub fn new(cfg: Config) -> Result<Self, String> {
+        Self::on_terrain(cfg, Terrain::slope(Vec3::ZERO, 0., vec![]))
+    }
+    /// Build on an existing snow surface. For elevations in world metres
+    /// use a zero gravity tilt so the downhill force is counted once.
+    pub fn on_terrain(cfg: Config, terrain: Terrain) -> Result<Self, String> {
         let mut w = World::new(H);
         w.newton.tol_velocity = cfg.tol;
         w.newton.tol_residual = cfg.tol;
         w.newton.chord = true;
-        let p = Vec3::ZERO;
-        let terrain = Terrain::slope(p, 0., vec![]);
+        let p = Vec3::new(0., 0., terrain.height(0., 0.));
         let pack = edge_core::snow::Snowpack::crush("Soft 1 cm", 1.5e3, 2.0e5, edge_core::snow::KE_SURFACE);
         w.snow = Snow::new(terrain, pack);
         w.snow.columns = Columns::new(if cfg.fine { 0.005 } else { 0.01 });
