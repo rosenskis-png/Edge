@@ -11,7 +11,7 @@ The user is opening a new thread to give Claude access to the game codebase (the
   - The game's edge-sim crate is on `codex/world-sim`, reviewed through Brief 6c below.
   - Main has the core speed work: pieces gated to heavy elements, and `NewtonSettings::game()`.
   - **Next: Brief 6d (item 17), one body on two legs.** Today's two skis are two independent skiers.
-  - The user's goal for snow is sliders with smooth transitions, not presets. It needs a decision on continuous snow.
+  - The user's goal for snow is sliders with smooth transitions, not presets, across the map and over time. Proposed in [0030](decisions/0030-continuous-snow.md), not built. The user is to choose the sliders.
 - **The game code review is done** (2026-12-17, "The game: physics review" below, `codex/pc-launch` at 7071c29). Fourteen departures are recorded. The Cottonwood integration takes none of the game's snow, cell or collision choices. `descent/CORE-DELTA.md` (requested from the game agent) will list the game branch's own core edits for possible ports.
 - **What the game still needs from the physics,** ranked under "Open" below. The big ones:
   - balance and crashing (today a fall only ends a run);
@@ -292,7 +292,7 @@ Play (`NewtonSettings::game()`) is in. It saves 43% of wall time on Stuben at 8 
 - **Snow by sliders (the user, 2026-12-17):** the goal is smooth transitions between snow states driven by sliders, not presets.
   - A blend is generally nonlinear, so fresh snow's cost is the norm, and the linear law's fast path is the exception.
   - Decision 0028's grid per class, each at its own cell, does not carry over to continuous snow. That needs one grid fine enough for the stiffest snow present, or a grid that varies, with parameters by place. A track pressed before the snow changes keeps its memory.
-  - Open: a decision on continuous snow.
+  - Across the map and over time (the user, asked: both). Proposed in [0030](decisions/0030-continuous-snow.md).
 
 ## Next
 **The snow cover (2026-12-16, [0028](decisions/0028-snow-cover-and-ground.md), on `main` since 2026-12-16).** It departs from validated physics with marked judgment calls; the user chose to build the game integration on it. - **Stage 1, the ground under the snow:** a depth field over an implied ground, which is rigid where the crush front meets it, with friction from rock to snow through the crushed layer. The hard piste never reaches the ground under 20 mm. 5 cm of new snow rides on the ground with snow friction. A bare rock band in powder hits at 2.7 kN.
