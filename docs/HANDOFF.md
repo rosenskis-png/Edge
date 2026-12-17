@@ -1,8 +1,25 @@
-# Handoff: state at 2026-12-16
+# Handoff: state at 2026-12-17
 
 Edge is a ski game built on real ski–snow physics ([README](../README.md): the vision and the rules). The physics core runs on test benches. The game is built by a second agent (Codex) on `codex/*` branches, on a pinned `main` ([AGENTS.md](../AGENTS.md) sets the division, 2026-12-15). This file is the physics state. The game's state lives in `descent/HANDOFF.md` on the game branch.
 
 This file is the current state only. History lives in the decision records ([index](decisions/README.md)) and in git. Earlier versions of this file were a running log; it was rewritten on 2026-12-09 when the replaced station contact was removed from the code.
+
+## Next thread: start here (2026-12-17)
+The user is opening a new thread to give Claude access to the game codebase (the Unreal project, so far off-repo and on the Windows machine). Where things stand:
+- **Branches.** `main` = `claude/column-contact` = f7b7594 (decision 0029, validated physics). `claude/snow-cover` = ea442e1: decisions 0028 stages 1–2 and its "Two layers" section, built on top of `main` with marked judgment calls. It is not merged, and waits for the user's decision. The game's pushed branch is `codex/edge-replay` at cfe0a07, reviewed below ("The game: physics review"). The Windows machine is ahead on the unpushed `codex/pc-launch`.
+- **The first job with the game code** is the review AGENTS.md asks for: find every place the game turns a request into force (mount, roll couple, yaw rotor, suspension, air drag, the step and tolerance, snow and ski parameters), compare it with `main`, and record the departures here under "The game: physics review". Physics that lives in game code is rewritten or moved here, with provenance. Nothing merges from a game branch into `main`.
+- **What the game still needs from the physics,** ranked under "Open" below. The big ones:
+  - balance and crashing (today a fall only ends a run);
+  - the cost of new snow and thin tops on ice for real time (0028, "Two layers", Cost);
+  - one surface function shared by physics and renderer (0028).
+  - The snow-cover model is the snow-by-location generator (0028, plan item 2). Its references are not checked yet.
+- **Open decisions for the user:**
+  - merge `claude/snow-cover` into `main`?
+  - move `main`'s one-friction new-snow presets from μ_k 0.04 to 0.06 (Wolfsperger et al. 2021, 0028)?
+- **GitHub housekeeping.** The proxy refuses branch deletion, so the user deletes these on GitHub. Every one is preserved on `archive` (checked 2026-12-17, each tip an ancestor of `archive`):
+  - `claude/archive-2026-12-09-before-cleanup`, `claude/bold-faraday-88cxv9`, `claude/confident-carson-fyu2wi`, `claude/flight-game`, `claude/functional-game`, `claude/funny-hawking-405hoz`, `claude/funny-planck-msb690`, `claude/stoic-allen-7311eq`, `claude/youthful-mayer-q9rsw9`, `codex/first-descent`, `codex/single-ski-lab`;
+  - the session branch `claude/bold-babbage-kv457v`, equal to `main`.
+- **Checks before any physics push:** `bench/golden.sh`, `cargo clippy --workspace --all-targets`, `cargo test --release --workspace`, `wasm/identity.sh 1000` (88c73c2d810970c2). `cargo build --release` does not rebuild the bench examples: use `cargo build --release --example perfsuite`.
 
 ## Read first
 - [decisions/README.md](decisions/README.md): every decision and where it stands today.
@@ -18,7 +35,7 @@ Branches retired on 2026-12-15 are kept on the branch `archive`. Its one commit 
 - `claude/bold-faraday-88cxv9` and `claude/functional-game`: the playable prototype (0013), built in another session as an iPhone browser game. It departs from main on purpose (an upright assist, coarse fidelity, early Newton acceptance); its `docs/functional-branch.md` lists each departure. Don't merge it into main. Its snow and ski lessons moved to main in [0014](decisions/0014-curved-terrain-and-airtime.md).
 - `claude/flight-game` (the flight build, 0018's first pass), `claude/funny-hawking-405hoz` (0018 rider, work in progress), `claude/stoic-allen-7311eq` (0018's ski-first build and client; `gh-pages` still serves it under `/ski/`), `codex/single-ski-lab` (the game agent's single-ski lab on top of it, whose own `0019-single-ski.md` is not physics 0019), and `codex/first-descent` (contained in `codex/edge-replay`).
 
-Live branches: `main` (physics), `claude/column-contact` (day-to-day physics work, pushed to `main` as well), `codex/edge-replay` (the game), `gh-pages` (web builds) and `archive`. The game is on `codex/edge-replay`, First Descent and then Larkspur GS, on `ab4189f`. The Windows machine is ahead of it on `codex/pc-launch`, which is not pushed. Each Claude session also gets a branch of its own. Delete it once its work is on `main`.
+Live branches: `main` (physics), `claude/column-contact` (day-to-day physics work, pushed to `main` as well), `codex/edge-replay` (the game), `gh-pages` (web builds) and `archive`. The game is on `codex/edge-replay` (cfe0a07: First Descent, then Larkspur GS), pinned to physics `ab4189f`. The Windows machine is ahead of it on `codex/pc-launch`, which is not pushed. Each Claude session also gets a branch of its own. Delete it once its work is on `main`.
 
 ## Repository map
 ```
