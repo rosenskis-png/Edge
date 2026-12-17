@@ -134,6 +134,7 @@ impl World {
         let mut objects = None;
         let mut features = None;
         let mut map = None;
+        let mut package_zero = false;
         for (name, s) in files {
             let one = || -> R<Vec<u8>> {
                 let raw = read(&root, name, s)?;
@@ -210,20 +211,27 @@ impl World {
                 {
                     return Err("snowclass.u8 invalid palette index".into());
                 }
-                let palette = list
+                let mut palette = list
                     .iter()
                     .map(|v| {
                         palette::preset(v.as_str().unwrap_or(""))
                             .ok_or_else(|| format!("snowclass.u8 unsupported preset {v}"))
                     })
                     .collect::<R<Vec<_>>>()?;
-                // Core reserves class 0 for the caller's pack. Shift package slots once.
+                // Stuben is core class 0. Preserve the legacy package offset for older maps.
+                package_zero = list[0] == "stuben";
+                let classes = if package_zero {
+                    palette.remove(0);
+                    raw
+                } else {
+                    raw.into_iter().map(|v| v + 1).collect()
+                };
                 map = Some(SnowMap::new(
                     base,
                     4.,
                     (nx - 3) / 2 + 1,
                     (ny - 3) / 2 + 1,
-                    raw.into_iter().map(|v| v + 1).collect(),
+                    classes,
                     palette,
                 ));
             } else if name == "obstacles.bin" {
@@ -236,6 +244,7 @@ impl World {
         }
         Ok(Self {
             schema,
+            package_zero,
             hash: hash.into(),
             origin,
             grid,

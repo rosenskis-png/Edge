@@ -339,6 +339,16 @@ fn real_million() {
         })
         .sum();
     assert!(sum.is_finite());
+    for at in [[304., -156.], [-196., -3482.], [624., 682.]] {
+        let r = w.try_region(at, 60., palette::stuben()).unwrap();
+        assert_eq!(r.obstacle_ids.len(), r.snow.obstacles.list.len());
+        assert!(r.plan_slope <= std::f64::consts::FRAC_PI_3);
+        eprintln!(
+            "region {at:?}: {} objects, {} deg",
+            r.obstacle_ids.len(),
+            r.plan_slope.to_degrees()
+        );
+    }
 }
 #[test]
 fn readers_share_handle() {
@@ -408,7 +418,9 @@ fn rotated_lip_crosses_tile() {
     for i in 0..80 {
         let x = 257. + 0.05 * i as f64;
         let n = world
-            .snow_region([x, 32.], 0.125, Snowpack::groomed())
+            .try_region([x, 32.], 0.125, Snowpack::groomed())
+            .unwrap()
+            .snow
             .obstacles
             .list
             .len();
@@ -416,9 +428,10 @@ fn rotated_lip_crosses_tile() {
     }
 }
 #[test]
-fn unmapped_physics_is_explicit() {
+fn corduroy_is_visual_and_post_keeps_id() {
     let mut f = Fixture::new();
     let mut raw = fs::read(f.dir.join(O)).unwrap();
+    raw[12..16].copy_from_slice(&6u32.to_le_bytes());
     raw[12 + 96..12 + 100].copy_from_slice(&5u32.to_le_bytes());
     f.put(O, &raw);
     let ridge = [
@@ -433,12 +446,99 @@ fn unmapped_physics_is_explicit() {
     f.save();
     let w = World::open(&f.dir).unwrap();
     assert!(w.try_region([2., 0.], 0.5, Snowpack::groomed()).is_ok());
-    for (p, why) in [([2., 0.], "ridge"), ([12., 4.], "painted")] {
-        assert!(
-            w.try_region(p, 2., Snowpack::groomed())
-                .err()
-                .unwrap()
-                .contains(why)
+    let r = w.try_region([2., 0.], 15., Snowpack::groomed()).unwrap();
+    assert!(matches!(r.snow.relief, Relief::None));
+    assert_eq!(r.obstacle_ids, vec![90]);
+    assert!(matches!(
+        r.snow.obstacles.list[0].shape,
+        edge_core::obstacle::Shape::Capsule { .. }
+    ));
+}
+#[test]
+fn tracks_and_class_zero() {
+    let mut f = Fixture::new();
+    f.meta["files"][M]["palette"] = json!(["stuben", "new_snow_10", "hard_piste"]);
+    let mut grid = vec![0; 66 * 33];
+    grid[1] = 1;
+    grid[2] = 2;
+    f.put(M, &grid);
+    f.save();
+    let w = World::open(&f.dir).unwrap();
+    let r = w.try_region([16., 2.], 1., Snowpack::groomed()).unwrap();
+    assert!(!matches!(r.snow.relief, Relief::None));
+    assert_eq!(r.snow.pack_of(0).name, "Stuben");
+    assert_eq!(r.snow.pack_of(1).name, Snowpack::new_snow_10().name);
+    assert_eq!(r.snow.pack_of(2).name, Snowpack::hard_piste().name);
+    let mut classes = [9; 3];
+    let xy = [0., 0., 4., 0., 8., 0.];
+    let h = f.open();
+    unsafe {
+        assert_eq!(
+            edge_world_snow_class(h, xy.as_ptr(), 3, classes.as_mut_ptr()),
+            0
         );
+    }
+    assert_eq!(classes, [0, 1, 2]);
+    edge_world_close(h);
+}
+#[test]
+fn covered_slope_is_local_and_capped() {
+    let mut f = Fixture::new();
+    let mut depth = vec![];
+    let mut z = vec![];
+    for k in 0..133 * 67 {
+        let x = (k % 133) as f64 * 2. - 2.;
+        let rise = |a: f64| libm::tan(a.to_radians());
+        z.push(
+            x.min(80.) * rise(75.)
+                + (x - 80.).clamp(0., 80.) * rise(30.)
+                + (x - 160.).max(0.) * rise(70.),
+        );
+        depth.extend(if x < 86. { 0f32 } else { 1f32 }.to_le_bytes());
+    }
+    f.put(S, &floats(&z));
+    f.put(D, &depth);
+    f.save();
+    let w = World::open(&f.dir).unwrap();
+    for (x, r, deg) in [(74., 30., 30.), (204., 15., 60.), (48., 5., 0.)] {
+        let q = w.try_region([x, 32.], r, palette::stuben()).unwrap();
+        assert!(
+            (q.plan_slope.to_degrees() - deg).abs() < 1e-7,
+            "{}",
+            q.plan_slope
+        );
+        assert_eq!(q.snow.columns.cell(), q.snow.pack.plan_cell(q.plan_slope));
+    }
+}
+#[test]
+fn authored_rib_vertex_bounds() {
+    // LE record 451137, direct survey 5e94430e. Measured in the independent
+    // C++ CottonCrag::Rib vertex sink (216 vertices in centimetres).
+    let hex=b"02000000000000001fbc76a2000000000000c8aaa93e72400000805bf84563c01adc65e4215bab404e14ea97fcd8f23f666666e0843d07406ae651adcba60a400f8372bd0feadebfec51b81e85ebd13f000000000000000085cd3df518e6f7ac0100000000000000";
+    let mut raw = vec![0, 0, 0, 0, 1, 0, 0, 0];
+    raw.extend(
+        hex.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|s| u8::from_str_radix(std::str::from_utf8(s).unwrap(), 16).unwrap()),
+    );
+    let g = Grid {
+        origin: [256., -256.],
+        nx: 129,
+        ny: 129,
+        step: 2.,
+        tiles: [1, 1],
+    };
+    let rec = features::obstacles(&raw, g, 2).unwrap().bins[0][0];
+    assert_eq!(rec.id, 12463683488639208837);
+    for material in [1, 5] {
+        let edge = EdgeObstacle { material, ..rec };
+        let edge_core::obstacle::Shape::RoundedBox { c, half, r, .. } =
+            edge.obstacle().unwrap().shape
+        else {
+            panic!("expected box")
+        };
+        assert!((c.z - half.z - r - 3498.234752492004).abs() < 0.01);
+        assert!((c.z + half.z + r - 3504.897638833218).abs() < 0.01);
     }
 }

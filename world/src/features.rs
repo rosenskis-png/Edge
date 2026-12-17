@@ -69,7 +69,13 @@ impl EdgeObstacle {
             (3, true) => Obstacle::rail(foot, tip, r),
             (3, false) => Obstacle::steel(shape),
             (4, _) => Obstacle::park_box(shape),
-            (5, _) => return Err("core lacks a painted-wood constructor".into()),
+            // The building signs in the current package are wall-mounted boxes.
+            // judgment call (physics, 2026-12-17): a building or sign is a crash; its friction is not read
+            (5, false) => Obstacle::rock(shape),
+            // judgment call (physics, 2026-12-17): a building or sign is a crash; its friction is not read
+            (5, true) if self.kind == 6 && x == a && y == b && h > z => {
+                Obstacle::tree(foot, h - z, r)
+            }
             _ => return Err("unsupported material/shape".into()),
         })
     }

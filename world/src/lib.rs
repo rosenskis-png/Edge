@@ -3,10 +3,11 @@ pub mod abi;
 mod features;
 mod load;
 pub mod palette;
+mod slope;
 use edge_core::{
     math::Vec3,
     snow::{
-        HeightField, Relief, Snow, Snowpack, Terrain,
+        Columns, HeightField, Relief, Snow, Snowpack, Terrain,
         cover::{Cover, SnowMap},
     },
 };
@@ -22,10 +23,12 @@ pub struct World {
     pub cover: Cover,
     pub map: SnowMap,
     grid: Grid,
+    package_zero: bool,
     objects: Index<EdgeObstacle>,
     features: Index<EdgeRelief>,
 }
 pub struct Region {
+    pub plan_slope: f64,
     pub snow: Snow,
     pub obstacle_ids: Vec<u64>,
 }
@@ -54,8 +57,14 @@ impl World {
             Vec3::new(self.origin[0], self.origin[1], 0.),
             self.surface.clone(),
         );
-        let slope = terrain.max_slope();
+        let slope = self.plan_slope(p, radius);
+        let pack = if self.package_zero {
+            palette::stuben()
+        } else {
+            pack
+        };
         let mut snow = Snow::new(terrain, pack);
+        snow.columns = Columns::new(snow.pack.plan_cell(slope));
         snow.cover = Some(self.cover.clone());
         snow.set_map(self.map.clone(), slope);
         let mut ids = vec![];
@@ -66,12 +75,7 @@ impl World {
         let mut relief = vec![];
         for a in self.relief_near(p, radius) {
             if a.kind == 1 {
-                let k = self.grid.knot(a.id);
-                if (0..2).any(|i| (p[i] - k[i]).abs() + radius > self.grid.step * 0.5) {
-                    return Err(
-                        "core needs finite ridge patches for a region crossing a groom knot".into(),
-                    );
-                }
+                continue;
             }
             relief.push(a.relief());
         }
@@ -81,16 +85,10 @@ impl World {
             _ => Relief::Sum(relief),
         };
         Ok(Region {
+            plan_slope: slope,
             snow,
             obstacle_ids: ids,
         })
-    }
-    /// For prevalidated regions only. Solver callers should use try_region to retain IDs.
-    /// Panics for unsupported material/relief semantics or invalid queries.
-    pub fn snow_region(&self, center: [f64; 2], radius: f64, pack: Snowpack) -> Snow {
-        self.try_region(center, radius, pack)
-            .expect("region requires physics review")
-            .snow
     }
 }
 #[cfg(test)]

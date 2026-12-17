@@ -1,60 +1,39 @@
 # Cottonwood • World ABI 1
 
-Read-only draft based on `0dd0e8ea8150d07071a41751a710c4dc90a31279`. The live proof used schema 2 with 15 payloads, content SHA-256 `0db031c2ba5959e60480d8adf34299d35910ac8e2efc9c794c4b9f3c38eafee9`. The legacy schema 1 layout has synthetic coverage. The new DLL has no step or force export.
+## Direct survey, review of 2026-12-17
 
-## Integration status
+Read-only draft based on `0dd0e8e`. Schema 2 content SHA-256 `5e94430ec3190f5a4340cd5ec83fd20e866bb083a3cf82ee6ce47229c7423bf6`, 15 files, 777,454 obstacles and 234,021 relief features. [Direct terrain audit](CLIFF-REVIEW.md).
 
-- The world can be opened and queried from C, C++ and Rust. Prefer `World::try_region` to retain IDs and handle unsupported contact semantics. The requested `snow_region` convenience method returns bare Snow and requires a supported region. It panics for unsupported inputs. It is never called across the C boundary.
-- **Hold solver integration** until the [core requests](REQUESTS.md) are resolved. In particular a normal skier-sized query across several groom knots cannot currently be represented faithfully. Fourteen painted-wood records are queryable but cannot become core obstacles. Stable IDs are paired by index with the constructed subset.
-- The 256 m tile search expands by the maximum reach of a record, then tests the actual planar footprint against the disk. A tile crossing does not duplicate an obstacle. Duplicated track records coalesce by kind and ID. Box extents are outer dimensions in the file. Subtract the rounding radius to obtain the inner half extents in core.
-- Absolute ENU coordinates, lengths in metres. Core slot zero is the fallback pack. Package slot k enters SnowMap as k+1. The C interface returns k. Cover is still a placeholder.
-- Current payload has 868,305 obstacles, including 625,744 trunks. There are 216,589 ridge patches and 17,432 distinct tracks. These records remain in the query index until region selection.
-- `Cottonwood.cmd -EdgeWorldDll` opts into the DLL. The mirror remains the default. Mesh workers collect positions and anchors for a single batched call per tile. There is no persistent sampled-height cache. Both matched capture runs passed nine lift trips.
+- Call `World::try_region` and keep its `Region`. The old panicking convenience method was removed. Stable ID at index i corresponds to `snow.obstacles.list[i]`.
+- The covered plan slope uses the query disk enlarged by obstacle reach. Every open 2 m cell with a positive cover control in its support has positive cover. Completely bare patches are excluded. Bound each gradient component with Bernstein ordinates reconstructed from core samples on the cell. Subdivide competing patches up to depth 14 (boundary cell width 0.122 mm), retaining the conservative upper estimate at that limit. Cap at 60 degrees. The 75° bare and 30° covered test returned 30°, and the 70° covered test returned 60°. The actual 60 m region at (304, −156) returned 51.79335°.
+- The approved package uses Stuben as both package and core class 0. The other slots are new snow and a provisional hard piste crust. Legacy manifests without Stuben in slot zero retain the earlier shifted representation. The base grid uses the base pack's plan cell. Core set_map builds the remaining grids.
+- Kind 1 groom records remain queryable for presentation and are ignored in regional assembly. Tracks remain. Building boxes and their seven flush sign boards use the rock constructor. Vertical painted post capsules use the tree constructor.
+- Absolute ENU metres. **For a box v[2] is the centre elevation. For a capsule it is the first endpoint (foot).** Box v[3..6] are outer half extents. Subtract the radius before calling the core constructor. Stable rib 12463683488639208837, record 451137, had 216 vertices in the C++ CottonCrag::Rib sink. Min and max Z measured 3498.234752492004 and 3504.897638833218 m. The test decodes that package record and checks both core bounds within 1 cm. Actual difference is below 1e−9 m.
 
-## Reproduction and results
+## Validation
 
-Run from the workspace root. Use the real package directory in EDGE_WORLD_PACKAGE only for the optional million-sample run. The regular suite generates tiny packages, including boundary-spanning trunks, a yawed lip, bad hashes and concurrent queries on one handle.
-
-| Command | Result |
+| Check | Result |
 | --- | --- |
-| `cargo test --release -p edge-world` | 23 passed, 0 failed, 1 ignored. Doc tests 0 |
-| `cargo test --release -p edge-world real_million -- --ignored --nocapture` | 1 passed, 0 failed. Open 1.422 s |
-| `cargo clippy --workspace --all-targets` | Finished, 0 warnings |
-| `bench/golden.sh threads` | thread count identical. Golden identical across 4 scenarios |
-| `cargo build --release -p edge-world` | rlib and cdylib built |
-| C17 header smoke test | C ABI pass, including both record queries and stale handle |
+| `cargo test --release -p edge-world` | 26 passed, 0 failed, 1 ignored |
+| `cargo test --release -p edge-world real_million -- --ignored --nocapture` | 1 passed, including three real regions |
+| `cargo clippy --workspace --all-targets` | Clean |
+| Release golden executable against bench/golden.txt | Identical at 1 and 4 threads |
+| [C17 ABI smoke test](../world/tests/abi_smoke.c) | Passed |
+| Standalone DLL vs mirror | 6,000,000/6,000,000 identical heights and gradients. Max 0 |
+| Open, standalone | 1.3504 s, 711 MiB peak working set |
 
-On a Windows x64 developer prompt, build the DLL first. Set EDGE_WORLD_PACKAGE to a UTF-8 package directory and compile the [C test](../world/tests/abi_smoke.c).
+Use the C17 program with the release import library and the package path as its argument. For the optional Rust test set EDGE_WORLD_PACKAGE to that directory. Use Cottonwood.cmd -EdgeWorldDll to select the DLL.
 
-```bat
-cl /nologo /TC /std:c17 /O2 /W4 /WX /Fo:target\release\abi.obj /Fe:target\release\abi.exe world\tests\abi_smoke.c /link target\release\edge_world.dll.lib
-target\release\abi.exe "%EDGE_WORLD_PACKAGE%"
-```
-
-## Sampling throughput
-
-The standalone process took 1.3632 s to open. Peak process working set through open was 722.99 MiB, before allocating comparison buffers or the separate mirror. In Unreal, open took 1.411 s. Each standalone row uses one million random XY points, seed 7813, best of four passes, 65,536 per DLL batch. Local squares extend 410 m either side of the centre. The final 5,250 m half-span exercises clamping too.
-
-| Centre E, N | DLL million/s | Mirror million/s | Bit-exact (z, dx, dy) |
-| --- | ---: | ---: | ---: |
-| −196, −3482 | 45.227 | 47.155 | 1,000,000 |
-| 2484, −2312 | 45.554 | 47.221 | 1,000,000 |
-| −96, −97 | 45.332 | 47.241 | 1,000,000 |
-| 890, −1516 | 44.605 | 47.027 | 1,000,000 |
-| 304, −156 | 45.302 | 47.137 | 1,000,000 |
-| 0, −1152, resort-wide | 8.345 | 8.305 | 1,000,000 |
-| Unreal ParallelFor | 565.444 | 606.569 | 4,194,304 |
-
-Maximum difference 0 in every component. Unreal ran 64 batches of 65,536 points across its worker pool, warmed both paths and alternated their order over six repetitions. This measures sampling throughput in the engine. It excludes triangulation, streaming and GPU drawing.
-
-## Tables for physics sign-off
-
-[Source of the preset table](../world/src/palette.rs)
+## Constructor tables
 
 ```rust
 // PHYSICS REVIEW
+pub fn stuben() -> Snowpack {
+    Snowpack::mossner("Stuben", 0.670e9)
+}
 pub fn preset(name: &str) -> Option<Snowpack> {
     Some(match name {
+        "stuben" => stuben(),
         "groomed" => Snowpack::groomed(),
         "hard_piste" => Snowpack::hard_piste(),
         "soft_piste" => Snowpack::soft_piste(),
@@ -67,8 +46,6 @@ pub fn preset(name: &str) -> Option<Snowpack> {
 }
 ```
 
-[Source of the constructor table](../world/src/features.rs)
-
 ```rust
         // PHYSICS REVIEW
         Ok(match (self.material, capsule) {
@@ -77,7 +54,13 @@ pub fn preset(name: &str) -> Option<Snowpack> {
             (3, true) => Obstacle::rail(foot, tip, r),
             (3, false) => Obstacle::steel(shape),
             (4, _) => Obstacle::park_box(shape),
-            (5, _) => return Err("core lacks a painted-wood constructor".into()),
+            // The building signs in the current package are wall-mounted boxes.
+            // judgment call (physics, 2026-12-17): a building or sign is a crash; its friction is not read
+            (5, false) => Obstacle::rock(shape),
+            // judgment call (physics, 2026-12-17): a building or sign is a crash; its friction is not read
+            (5, true) if self.kind == 6 && x == a && y == b && h > z => {
+                Obstacle::tree(foot, h - z, r)
+            }
             _ => return Err("unsupported material/shape".into()),
         })
 ```

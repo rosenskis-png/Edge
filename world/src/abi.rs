@@ -177,7 +177,7 @@ sample!(edge_world_sample_cover, f64, 1, |w: &World, x, y| [w
     .depth(x, y)]);
 sample!(edge_world_snow_class, u8, 1, |w: &World, x, y| {
     let k = w.map.class_at(x, y);
-    [k - 1]
+    [if w.package_zero { k } else { k - 1 }]
 });
 macro_rules! near {
     ($name:ident,$ty:ty,$query:ident) => {
