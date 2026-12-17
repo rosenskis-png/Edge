@@ -215,6 +215,12 @@ This reviews the Windows build's force code as published for review: `descent/sr
 - (1)–(5) stay as listed departures until the skier on legs balances (Open 2). Then the mount is replaced by `edge_core::skier`. A travel limit for the yaw rotor (3) is the first fix if the mount is kept meanwhile.
 - (12) and (13) stay game side, named.
 
+**Interim mount (the user, 2026-12-17).** Until the skier on legs balances (Open 2), Cottonwood runs on `main`'s physics with the game's mount from `single.rs` (7071c29) ported as written. It lives in `sim/src/mount.rs` of a new `edge-sim` crate, drafted by the game agent and reviewed here, physics-owned under AGENTS.md. It carries departures (1)–(5) above, listed, with three changes:
+- a yaw travel stop at ±90° between body and skis, computed from the bodies' poses inside the term;
+- the step chosen every step from `Snowpack::step_limit` on the actual edge angle (with look-ahead) for the snow under each ski;
+- a configurable sensing delay on the yaw rotor's slip feedback, 0 by default until measured.
+Snow, cell, rings and collisions are `main`'s, from the world package. Two skis are solved. The mount is replaced by `edge_core::skier` once balance exists.
+
 ## Next
 **The snow cover (2026-12-16, [0028](decisions/0028-snow-cover-and-ground.md), on `main` since 2026-12-16).** It departs from validated physics with marked judgment calls; the user chose to build the game integration on it. - **Stage 1, the ground under the snow:** a depth field over an implied ground, which is rigid where the crush front meets it, with friction from rock to snow through the crushed layer. The hard piste never reaches the ground under 20 mm. 5 cm of new snow rides on the ground with snow friction. A bare rock band in powder hits at 2.7 kN.
 - **Stage 2, snow by location:** a class map over a palette of snowpacks; each ski element takes one snow per step, and each snow has its own column grid at its own cell (one grid at the piste's cell made new snow over 40× dearer). Piste into new snow jolts at 1.9 W and then runs at the new snow's speed. New snow onto piste throws the skis up the 5 cm step.
