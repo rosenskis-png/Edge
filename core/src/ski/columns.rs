@@ -2552,7 +2552,6 @@ impl ColumnContact {
     /// depths), or a Newton iteration sees a jump where the evaluations
     /// switch between them. Prints any mismatch.
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn check_frozen(&self, e: usize, snow: &Snow, h: f64, pv: &[Vec3], vv: &[Vec3], fr: &Frozen, full: &Pass, frame: Option<Frame>) {
         let mut tmp = Pass::default();
         self.frozen_pass(e, snow, h, pv, vv, fr, &mut tmp, frame);
