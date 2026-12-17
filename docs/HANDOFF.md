@@ -7,6 +7,11 @@ This file is the current state only. History lives in the decision records ([ind
 ## Next thread: start here (2026-12-17)
 The user is opening a new thread to give Claude access to the game codebase (the Unreal project, so far off-repo and on the Windows machine). Where things stand:
 - **Branches.** `main` = `claude/snow-cover` = 35b043c: decision 0029 plus 0028 (stages 1–2 and "Two layers"), merged into `main` 2026-12-16 (the user: build the game integration on 0028). 0028's judgment calls stay marked as such; it is off unless a world has a cover, a snow map or a snow with a top. Checked on the merge (Windows, 2026-12-16): golden identical at 1 and 4+ threads, clippy clean, `cargo test --release --workspace` passes, native identity digest 88c73c2d810970c2 unchanged (the WASM half was not run: no node on that machine). `claude/column-contact` moved to `main`. A Windows checkout turned `bench/golden.txt` into CRLF and made golden.sh report a false change; `.gitattributes` now pins it to LF. The game's pushed branch is `codex/edge-replay` at cfe0a07, reviewed below ("The game: physics review"). The Windows machine is ahead on the unpushed `codex/pc-launch`.
+- **The Cottonwood runtime (later, 2026-12-17).**
+  - The game's edge-sim crate is on `codex/world-sim`, reviewed through Brief 6c below.
+  - Main has the core speed work: pieces gated to heavy elements, and `NewtonSettings::game()`.
+  - **Next: Brief 6d (item 17), one body on two legs.** Today's two skis are two independent skiers.
+  - The user's goal for snow is sliders with smooth transitions, not presets. It needs a decision on continuous snow.
 - **The game code review is done** (2026-12-17, "The game: physics review" below, `codex/pc-launch` at 7071c29). Fourteen departures are recorded. The Cottonwood integration takes none of the game's snow, cell or collision choices. `descent/CORE-DELTA.md` (requested from the game agent) will list the game branch's own core edits for possible ports.
 - **What the game still needs from the physics,** ranked under "Open" below. The big ones:
   - balance and crashing (today a fall only ends a run);
@@ -265,6 +270,29 @@ Brief 6b's fixes work: releases converge at the default tolerance, airborne angu
 - **Plan-cell bound: 45°, a numerical choice.** The package's 56° comes from snow on cliff faces, and it doubles the cost (Stuben cell 0.28 mm). plan_cell's grid is c·cos(bound) in plan, so snow steeper than the bound is resolved cos(bound)/cos(α) coarser along the fall line: 1.23× at 55°, only there.
 - **Accepted:** core retry depth 8 (it only splits failed steps, so steps stay legal; report how often depth > 5 is used), and track windowing at 2 m (bit-identical over 225 steps; 2 m ≫ a step's travel).
 - **Cost: still about 2.4× real time at best.** At the default tolerance the glide takes 6.8 Newton iterations per step and 2.6 line trials per iteration, and commit takes about a third of the time. The tolerance change should cut iterations. Line search and commit are core work for this side.
+
+### Brief 6c review (2026-12-17, `codex/world-sim` 407d4b9 / 7538610)
+Play (`NewtonSettings::game()`) is in. It saves 43% of wall time on Stuben at 8 threads and 14% on fresh snow at 16, with no subdivision but one in 31,136 steps. The 8- and 16-thread results are identical in all 20 pairs. No case reaches real time. The best are the Stuben glide (1.20×) and tree band (1.24×); the worst is the fresh 55° carve (10.4×). Every result is undermined by one fault, which is mine to fix.
+- **The two skis are two skiers.** The runtime builds two units at ±0.11 m, each a plate and its own 36 kg slider. Nothing couples them but the tree collider. The plates end 2.65 m apart after the 35° carve and 12–16 m apart in the stop, so no result is yet a skier's. The 0018 plan was always one body on two legs. **Item 17 (Brief 6d): one body on two legs.**
+  - **One body B** of 72 kg, the two sliders joined: I = diag(4.47, 3.60, 4.47) kg·m² in its frame (2×1.8 + 2×36×0.11² about x and z). Total mass stays 80 kg.
+  - **Hips** at r_i = R_B·(0, ±0.11, 0).
+  - **Each leg is the present mount between plate i and B,** with these changes:
+    - The guide's displacement is H_i − x_ai and its velocity (v_B + ω_B × r_i) − v_ai.
+    - The force still acts through the plate's centre on both bodies. The pair is collinear and B takes the moment (x_ai − x_B) × (−f_i), so a load difference between the legs rolls the body, as it should.
+    - Each leg's axial goal is m_B·g/2, as now.
+    - Twist, the stop, swing coupling and the drive are unchanged, per leg against B.
+    - Roll and pitch stay per plate (items 1–2).
+  - **One lean axis ℓ for B,** from the sum of the legs' forces on B, blended by |F|/(m_B·g).
+  - **Why not `Legs` (0017):** it needs balance (Open 2). When balance lands, `Legs` replaces this.
+- **Paired stop:** the skier's mass-centre speed below 0.5 m/s.
+- **Play against strict (2.3% carve speed, 3.7% radius): undecided until the skis are joined.** 3,000 steps at 1e-8 m/s cannot add up to 0.027 m/s, so the difference is amplified by a fixture free to diverge. Rerun with item 17, beside a control: strict against strict with one body's x moved one ulp at launch. A difference no more than about 3× the control's is the fixture's sensitivity, not the tolerance.
+- **The carver's ratio of 16 against the one-ulp control:** a shift re-rounds every operation in every step, while the control perturbs once, so the ratio is not a bound. End speeds agree to 5·10⁻⁶, which passes. Rerun with item 17, and check that the shift is a whole number of cells in every class grid.
+- **The package grid costs +30–70%** (45° bound: Stuben 0.354 mm against 0.476 at the start region's 17.8°). One grid per snow class serves the whole world. Open: a grid per region, or in the snow's frame.
+- **The fresh-snow commit is creep, and no cache helps it.** Profiled single-threaded on the fresh glide: of 52.8k loaded block columns per step, 49.5k are crushed further every step (the series element's creep). Each needs the nonlinear law's crossing solve and a crush solve, about 10 ms per step each; the reader takes 1.4 ms. A memory never stays the same, so a crossing cache keyed by memory never hits. What would help changes results at round-off: storing σ* at the raise, or warm starts. That is a deliberate change through the reference tier, not yet made.
+- **Snow by sliders (the user, 2026-12-17):** the goal is smooth transitions between snow states driven by sliders, not presets.
+  - A blend is generally nonlinear, so fresh snow's cost is the norm, and the linear law's fast path is the exception.
+  - Decision 0028's grid per class, each at its own cell, does not carry over to continuous snow. That needs one grid fine enough for the stiffest snow present, or a grid that varies, with parameters by place. A track pressed before the snow changes keeps its memory.
+  - Open: a decision on continuous snow.
 
 ## Next
 **The snow cover (2026-12-16, [0028](decisions/0028-snow-cover-and-ground.md), on `main` since 2026-12-16).** It departs from validated physics with marked judgment calls; the user chose to build the game integration on it. - **Stage 1, the ground under the snow:** a depth field over an implied ground, which is rigid where the crush front meets it, with friction from rock to snow through the crushed layer. The hard piste never reaches the ground under 20 mm. 5 cm of new snow rides on the ground with snow friction. A bare rock band in powder hits at 2.7 kN.
