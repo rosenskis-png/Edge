@@ -1,6 +1,6 @@
 # 0030: Continuous snow: a state by place and by time, set by sliders
 
-**Status:** proposed 2026-12-17. The user chose the four sliders below as the first set (2026-12-17). **Stage A (state by place) built and measured 2026-12-17 on `claude/continuous-snow`, not merged** (merging is the user's call). Stages B and C are not built.
+**Status:** proposed 2026-12-17. The user chose the four sliders below as the first set (2026-12-17). **Stage A (state by place) built and measured 2026-12-17 on `claude/continuous-snow`, and merged into `main` the same day** (the user: merge it). On main: golden identical at 1 and many threads, native identity unchanged, clippy clean, tests pass. Stages B and C are not built.
 - **Off unless a world sets state fields.** With none, every result is bit-identical: golden unchanged at 1 and many threads, and the native identity 88c73c2d810970c2 unchanged. The WASM half was not run (no node on that machine).
 - Where a world sets them, they take over 0028 stage 2's palette and top depth (0028 has a Standing line).
 - The values below are the laws' existing ones. Every new choice is marked as a judgment call or an open question.
@@ -133,7 +133,7 @@ Even a hundred elements' laws cost under 0.03 ms a step, against 4–15 ms for t
 - The top's law needs ρ₀ < ρ₁, where ρ₁ = max(317 kg/m³, ρ₀) is the density the skier's 3 kPa crushes it to (`Snowpack::new_snow_crushed`, Abele & Gow's envelope, 0021). Snow at 317 kg/m³ or denser is not crushed by a skier's base pressure, so there is no crush front.
 - The front's momentum ρ* = ρ₀ρ₁/(ρ₁ − ρ₀) grows without bound toward 317 (the table above).
 - So the new-snow weight slider stops below 317 kg/m³ (`state::density_max`, asserted), not at the ~500 the proposal gave.
-- Beyond it the onset alone would be 10.7, 23.2 and 42.9 kPa at 400, 450 and 490 kg/m³: such a top is a firm layer, not new snow. Open for the user ("What is left").
+- Beyond it the onset alone would be 10.7, 23.2 and 42.9 kPa at 400, 450 and 490 kg/m³: such a top is a firm layer, not new snow. Capped ("What is left").
 
 ### Measured: the skier on legs
 `perfsuite` `SET=skier`: absorb mode, h = 2 ms, 4 s. The straight run is at 15° and 10 m/s; the carve is flat at 35° edge and 8 m/s. A ramp `a;b;at;len` runs from state a to state b along the run between `at` and `at + len` m, rounded by the B-spline over about 1 m at each end. cost.exe was not running at the start or end of any run, and one run ran at a time; times vary about 10 % run to run.
@@ -214,10 +214,10 @@ Even a hundred elements' laws cost under 0.03 ms a step, against 4–15 ms for t
   - The carries add 0.3–0.5 ms a step to the imprint, averaged over the run. They fall in about 250 steps.
 
 ### Stage A: what is left
-- **For the user:**
-  - **The new-snow weight slider stops below 317 kg/m³.** The choices: cap the slider there; or give denser tops a law of their own (a firm layer: an onset of 10–43 kPa at 400–490 kg/m³ from the same envelope, with no crush front), which needs a source for how such a layer yields.
-  - **Merge stage A into `main`?** It is off unless a world sets fields.
-- **The D → 0 jump** (above): a change to 0028's two-layer law, for the user to decide.
+- **Decided 2026-12-17.** Claude recommended both, and the user approved the merge without objecting to either:
+  - **The new-snow weight slider stays capped below 317 kg/m³** (`state::density_max`). Dense, heavy snow comes from the firmness slider. A law of its own for denser tops (a firm layer: an onset of 10–43 kPa at 400–490 kg/m³ from the same envelope, with no crush front) waits for a source on how such a layer yields.
+  - **The D → 0 jump is left for now:** at most 52 µm, a 2.3% load dip for 0.1 s. It is fixed when 0028's two-layer law is next changed (the base yielding below the top's onset), through the reference tier.
+- **Merged into `main`** (2026-12-17, the user).
 - **The band rule ignores the edge.** An edged carve in 10 cm of new snow runs on the 2 mm band, as on 0028's palette. That is 2.7 % slower than at 0.5 mm, with more chatter and retries (C5). A band rule that knows the edge angle would cost more where skis are edged.
 - **Judgment calls to confirm:** the mean carry (indistinguishable from max in every run), the stamp rule, the per-tile law for lazily written patches, and tracks keeping their compaction (proposal 4: not yet exercised, since that needs fields moving over time, stage B).
 - **Cost:** thin tops (1–3 cm) cost 3–8× a 10 cm top or bare piste: 0028's open cost, which gradients now visit. A cheaper commit for the nonlinear law (HANDOFF Cost: σ* stored at the raise, or warm starts) would help everywhere.
