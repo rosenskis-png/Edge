@@ -421,8 +421,46 @@ fn memory_gs_15() {
         },
     )
 }
+#[test]
+#[ignore = "symmetric straight descent control for memory accounting"]
+fn memory_symmetric() {
+    // Reproduce the 12 degree GS descent on the nearest constant incline
+    // that puts both ski axes on cell boundaries. Change the terrain only,
+    // never plan_cell, station spacing, h, input or Newton settings.
+    let nominal = 12_f64.to_radians();
+    let half_stance = 0.11;
+    let count = (half_stance / stuben().plan_cell(nominal)).round();
+    let angle = det::acos(half_stance / (count * stuben().column_cell()));
+    eprintln!("incline {} deg cells {}", angle.to_degrees(), count);
+    memory(
+        angle.to_degrees(),
+        25.,
+        Config {
+            race: true,
+            ..Default::default()
+        },
+    )
+}
+#[test]
+#[ignore = "origin-off control for the 12 degree GS distance test"]
+fn memory_gs_reference() {
+    // The shifted 12 degree GS case failed at 2560.7 m. Compare the
+    // identical launch with an absolute origin, as for floating_origin.
+    let mut r = ramp(
+        12.,
+        25.,
+        Config {
+            race: true,
+            ..Default::default()
+        },
+    );
+    r.w.recentre = None;
+    measure_tiles(r);
+}
 fn memory(angle: f64, speed: f64, config: Config) {
-    let mut r = ramp(angle, speed, config);
+    measure_tiles(ramp(angle, speed, config));
+}
+fn measure_tiles(mut r: Runtime) {
     let mut peak = 0;
     let mut next = 0.;
     while r.position().x < 3000. {
