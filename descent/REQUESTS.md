@@ -1,3 +1,12 @@
+<!-- Brief 6b review at 4995f02 against main 75f08f5, 2026-12-17. -->
+# Runtime follow-up after Brief 6b
+
+See [the measurements and reproductions](SIM-6B-REVIEW.md). The items below supersede the earlier mount, plan-cell and recentering requests. The earlier review remains for provenance.
+
+1. **Reaction body and guide.** Review transverse angular momentum and how to define heading when the slider's forward axis approaches the surface normal. In `tests::carve55` the hidden bodies exceeded 160 rad/s before the 5.072 s fall. The simple transverse damper tested separately allowed metre-scale ski separation and was discarded. Please specify a passive guide and body representation that keeps both the angular momentum balance and a usable heading.
+2. **Paired stability.** Run `tests::replay_stress`, `tests::replay`, `tests::floating_origin` and `tests::memory_3km`. They fall before the requested endpoints. The no-shift baseline can fail on its own. A separate GS comparison passes the 1 km shift check, and a gentler 20 s input replays exactly. Determine whether the requested edge reversals at large slip should catch and how the independent skis are meant to stay together. Keep the original regressions.
+3. **Solver cost and tolerance.** No alternate tolerance tested satisfied both 35° carve gates, even though all satisfied the stop-distance gate. Measure the influence of subdivision history before choosing a tolerance. Eight levels of retry subdivision recovered both releases and the real survey without coarsening. The core's last-subsolve counters conceal earlier work. Aggregated iteration, line-trial and split counts on the full step would remove the need for a benchmark observer.
+
 <!-- Brief 6 review of 7071c29 on edge-core cf01b4e and world ABI 15d993d. Prior world requests retained below. -->
 # Simulation review, 2026-12-17
 

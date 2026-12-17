@@ -331,9 +331,28 @@ fn speed(r: &Runtime) -> f64 {
 }
 #[test]
 fn floating_origin() {
-    let mut a = incline(12., 25.);
-    let mut b = incline(12., 25.);
-    let mut c = incline(12., 25.);
+    compare_origins(false);
+}
+#[test]
+fn floating_origin_gs() {
+    // The original carver baseline falls before 1 km. Run all three arms
+    // on the 3 km GS fixture as a second, independent shift comparison.
+    compare_origins(true);
+}
+fn compare_origins(race: bool) {
+    let fixture = || {
+        ramp(
+            12.,
+            25.,
+            Config {
+                race,
+                ..Default::default()
+            },
+        )
+    };
+    let mut a = fixture();
+    let mut b = fixture();
+    let mut c = fixture();
     // Manually call the same core shift at its normal trigger to bracket
     // the coordinate change itself with exact pre- and post-shift checks.
     for r in [&mut a, &mut b, &mut c] {
